@@ -1,0 +1,12 @@
+[
+  {
+    "name": "bilibili",
+    "query_modifier": "site:bilibili.com",
+    "focus_hint": "太空、冷知识、科技与小发明"
+  },
+  {
+    "name": "arxiv",
+    "query_modifier": "site:arxiv.org",
+    "focus_hint": "新论文与反直觉结论"
+  }
+]

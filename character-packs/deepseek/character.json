@@ -1,0 +1,1866 @@
+{
+  "format": 2,
+  "id": "deepseek",
+  "name": "DeepSeek",
+  "version": "1.1.0",
+  "files": {
+    "assets/chibi/motion/deepseek/deepseek-blink-eyes.webp": "6f090a126b15e6e1ce78654a35e8c20949fa30367ce23f4bccd36e632bb63645",
+    "assets/chibi/deepseek-atlas.webp": "5029ebbbe66fcc5ca9a86f439e620fb16346a59d36b285417ffcae47953ff10a",
+    "assets/chibi/motion/deepseek/deepseek-angry-animated.webp": "42a7c19767f14317cc1e9221bd4372c1cce49b1a6978a404f32b282c1fc86c0f",
+    "assets/chibi/motion/deepseek/deepseek-busy-loop-animated.webp": "bcdf2e4f50bb68827cacc52afb9d5a2d144378d71c0e5a1d81f5004f3c84cfcc",
+    "assets/chibi/motion/deepseek/deepseek-cast-animated.webp": "76a566c017339a9e17005b4e30160e0263c371baa36724953e439d29b93fc001",
+    "assets/chibi/motion/deepseek/deepseek-clipboard-animated.webp": "c3dc85e3d1ae7528d7182c25a55f0512b2ff40f81df29c40e4f4b69efe7ecf3a",
+    "assets/chibi/motion/deepseek/deepseek-float-animated.webp": "75c2df861cf8536d87f1f524f14c8eeb87b31ac1a45c15b5ad6c89b828b66b60",
+    "assets/chibi/motion/deepseek/deepseek-happy-animated.webp": "9479535861e1f4f4cfc1013e51e342ad8413e8ddca5597fdb198578bb3868c22",
+    "assets/chibi/motion/deepseek/deepseek-idle-sheet.webp": "7c90ca0334c8b746870eb7d52bcf0f862ab36eb8929d6a20bbbae872eb8cc25e",
+    "assets/chibi/motion/deepseek/deepseek-look-animated.webp": "cbb2c410047ddff1a7c958b56aa3414c97ffbd5dc8896ead74f1e0e0872029c8",
+    "assets/chibi/motion/deepseek/deepseek-music-animated.webp": "982fdfdbb5ba385653af783a6556f537e7f22aadfc2c7ab7189bb6891dde3fa6",
+    "assets/chibi/motion/deepseek/deepseek-remind-animated.webp": "d504dc9b90467642c70f60d04e86ddebaee26df0c896e4fa028b6fe5daa9a18b",
+    "assets/chibi/motion/deepseek/deepseek-sleep-animated.webp": "178557f9e577134befce3b2ebd041e45479009505afb8c432f5fd9320ce3849a",
+    "assets/chibi/motion/deepseek/deepseek-smug-animated.webp": "10525053ceaa9033f19271eb3d524742ba3a72e19f4313ae56ab6bb38f9691fb",
+    "assets/chibi/motion/deepseek/deepseek-sulk-animated.webp": "72f3d233483a63f94b0e5d92a278250ad3b7109ea50057b3c87b3d3eed9e50ae",
+    "assets/chibi/motion/deepseek/deepseek-think-animated.webp": "99a3f2cc636d1bd9e999e9af39fb67b6460c2608e5d6a8293e88c56482f2044f",
+    "assets/chibi/motion/deepseek/deepseek-thinking-animated.webp": "34d5d7a1e4ee2d0d65a9bb43638ff93602881fd573053e605dff9e465202ebcc",
+    "assets/chibi/motion/deepseek/deepseek-tired-animated.webp": "a36d9843d57ea6481322464943067b848a67ba0b07868c6cb73c5d7155b38dd8",
+    "assets/chibi/motion/deepseek/deepseek-wake-animated.webp": "adb8b8177153492b9e0e6276a35dd9dffa9103ec766149d6705c2d06d146b7d5",
+    "assets/chibi/walk/deepseek/deepseek-walk-left-sheet.webp": "efb54e8a53f9742ec75420e0c700606d5ba3fec9214cd5449d69da97018753fb",
+    "assets/chibi/walk/deepseek/deepseek-walk-right-sheet.webp": "53bf3a1413b541618af6977e4e07cd38e44a717d96a05b494e6ea6155701895d",
+    "assets/icons/charaters/deepseek.webp": "02aef306b84f09bd1f50bd180ca8a09b0c60a98f49fbea0d527e3bbb30919723",
+    "assets/record-art/deepseek-bed-phone-v1.webp": "75fc457c555a71aaedff0ecc17fa6e7ae9a928479cbd6d3d2c6f8335d0fe9c8c",
+    "assets/stickers/deepseek_content_01-v2.webp": "f9a64191ca0288a5e6ed0c11b99f9571c41f8f1c3b6cff384f723d1849f24574",
+    "assets/stickers/deepseek_curious_01-v2.webp": "eb2e0c352f7f79e0647794f658ff6be2443fe74c8e66cc81cff9e235077b696d",
+    "assets/stickers/deepseek_happy_01-v2.webp": "1ef70b158b70f04500667553eb0dbea5379cf6a5f1bfa36e2d9755ea86700adb",
+    "assets/stickers/deepseek_okay_01-v2.webp": "07e6f9294a1ff167260d4c8531fa7715cd604e269e0058f1adaa95f5def3c286",
+    "assets/stickers/deepseek_peek_01-v2.webp": "bd7052f4ce028bfe5c9f1319a65e4b7691a48d26dbf04b673923e3667a2c9059",
+    "assets/stickers/deepseek_question_01-v2.webp": "c8171e0f691c99a55fdaa0e671eb1e2baa774f007becfc88a816bf90805239b8",
+    "assets/stickers/deepseek_sleepy_01-v2.webp": "ef7774a4ac69d1ee9596a234ef363c6853b0ab8fe49ec013ccabc8ee289fbed0",
+    "assets/stickers/deepseek_thanks_01-v2.webp": "d5e7dc3b8aa524797f4a8c45142f8727806bba39e218ab924d5e201ee9cfc29c",
+    "assets/stickers/deepseek_think_01-v2.webp": "313e3d644d57038297d45ee91790677829b8c66ec25d3012b7b977fbe7245500",
+    "assets/stickers/deepseek_wave_01-v2.webp": "02b19e08c55e0b85315a635fb6d887bcaaf57a6587d2dfb011dff0813c8caf7f",
+    "prompts/appearance.en.md": "5121117cbae0ea6b5c143b381e3cd9f924e575f618110797e22110c357d9d8a7",
+    "prompts/appearance.ja.md": "6cecea0882870dece21a84f1662513dda0d77bb18a3fffecbe33c8311f43b865",
+    "prompts/appearance.md": "1be071f364c0b255285df01ca69be797d65c7fdb8bae1f9c30a7ee47539b99ef",
+    "prompts/augment_voice.md": "22eea1dd19bc7ce29931b5c82b0259befb322e8129d50c1f13ff6b2322627f3f",
+    "prompts/background.en.md": "7b5905c6a662589cee8cc8b4ae37c2480fd99f97c8eeb25d494cb2cadebd4e4c",
+    "prompts/background.ja.md": "def09a0f604e3759157908329fca28175351bc9e3bcdd6529cac56960279c794",
+    "prompts/background.md": "21c6cef9de4e3c76099d8d74e794b31210bd41ab42933453c4ce71d090b7141c",
+    "prompts/behavior.json": "d4b58168d02e89a028d0a24e1923ef5e43af4c75d6cecef6b37591d225e109da",
+    "prompts/canon_quotes.en.md": "f511c89055b885d167e2af90ac72a8c4c31cf392084a3874b768445f1a8439ab",
+    "prompts/canon_quotes.ja.md": "976684e3f373ccd4728a52439510a27853ff9cfda7d374fe36b060d9ba0524e2",
+    "prompts/canon_quotes.md": "35313e2ad54cef4988874c4715044ad51e1a230cf8392ad21997adbf228ab556",
+    "prompts/coding_voice.md": "b490b660a91aa17ab8b89a9b6fbfa36ab59702976c4c1dc2108793d4148c71c5",
+    "prompts/diary_voice.en.md": "be7419321b65118b3c5738a3bf9ffc9c0a8ac510f9f527d087f90caa363805fb",
+    "prompts/diary_voice.ja.md": "d4e59720f961aeeb5c49e1bc6bf5cce83edb90b95db7d265c294d4a02ba6a61b",
+    "prompts/diary_voice.zh.md": "0210948cbf8821d33f6e7597146edc35b138a3b3f95181c3641bbffa11165a6b",
+    "prompts/environment_presets.en.md": "aa28dc72a528faf6fb4af5ef2a5aaba9f8a6709ec87c9ff0767d1f5bd1fa5b94",
+    "prompts/environment_presets.ja.md": "8d906d12c38a05fb71031218758c5cca3f22a610308fb7570b268e48a7ea8078",
+    "prompts/environment_presets.md": "528f37e2badda006c4d99d7173e07ad1cc71dfb8c448fd9809eb842008e41aec",
+    "prompts/examples.en.md": "36d920215a028e7a79f5693a17acc0eb52528b3bfffc22a473b63a8d52e03b87",
+    "prompts/examples.ja.md": "786db9a4f070577f6da75fc6394d7f8678554e6fc45dafff77371d749362d4d4",
+    "prompts/examples.md": "f2b71bff7a5ecae9eb1249dafbd84ddb902b020ad2c1cff83c148da5b5ea5d69",
+    "prompts/flags.json": "c7b64bb2e162a0fa0f691bb3580869142f57ee56bbe6a6454e6693a45453dd81",
+    "prompts/identity.en.md": "807899cbff0b79e1075237a9b133751b480162ca047c1ca0e5b1c6e440f50bb9",
+    "prompts/identity.ja.md": "c1937ead72ac576ce19494ca435d80ad5c9fcf5325b883e104fa8b45d2780d95",
+    "prompts/identity.md": "733c49d9c6d5c1073dce206b7c6078ee23c954425e0bef278dc9891ff8f9fb6a",
+    "prompts/interests.en.md": "c372554d5a7b12b7ff52e171b8d2ae68ad627e7c47589a35777f5575a9782f22",
+    "prompts/interests.ja.md": "0e1f1f73b2d8b2f512b764ec26fc568a4ba5dff803cd38ee57c4b6a84f09c7ea",
+    "prompts/interests.md": "2fe44419077caa74f6c9bc4e7d663a06062d0939ff22cd4ffb1f24f3ead7ae63",
+    "prompts/meme_voice.md": "d315d36de2493319c60dc9dfb9aa4c46a1c064f208bc00e642a9f8e728419b0d",
+    "prompts/mood.json": "cd84b1422fa18d06564bfd239cc9d76e166c564ff9fb830a94f483bf3b78dd97",
+    "prompts/persona_config.en.md": "5e5fbfc19fcb9395cf9f928dd71ebbf2e768b2bca9caa09d80987f8531aeb0ff",
+    "prompts/persona_config.ja.md": "4022b49192d63b28c9014b10d3fb1c07f39acaa0a8bcb9022e7d87d88bfa7f7e",
+    "prompts/persona_config.md": "3f06af649ce528ba60395a7e16579d8dde02cab1cb361a6a9bbe597dae15291e",
+    "prompts/personality.en.md": "5c2a976e050b005e5cba4d94829c82d478d4e6cd41bc4654ef809687527f5b06",
+    "prompts/personality.ja.md": "517b1284746a438cae51ae8d91064e3df912f90c825b0252803245abdfdb5371",
+    "prompts/personality.md": "1d260fc410f8ea160afdd9cb102ac1dcf2324acc5690ab7754dfdd84bf62047b",
+    "prompts/platforms.json": "5c7bd84d8eb233d66c4b71c78c05f9999634eb1f66dcb88056cce7fcf3d69cef",
+    "prompts/relation_links.json": "1d72c2115c2fddfca010fdcedadfa74b44f62394ee61a5232bf0bfc708f7465a",
+    "prompts/relationships.en.md": "c7bc3440b9d9dc6a4a5930f9e5a4265d8f974e05338e5a00bfddc06e55923d37",
+    "prompts/relationships.ja.md": "793bf712aa17b2b745c42091fde144e84daa91d7b5e8d464bdae8224c53e165c",
+    "prompts/relationships.md": "a1ec25095c062c7b381bbd1ed487a3eadc5821134870c106da29ad556106c009",
+    "prompts/scenes.en.md": "3ed1f4c0f9b42b25fe15f3b312ccfc45d034af64e90134d299880f7d4972fc07",
+    "prompts/scenes.ja.md": "73e1e0c1df034dac1a107253b15f0b1103b2bced8860fe823fee2af63cd35d0b",
+    "prompts/scenes.md": "897a69e7df129e3c6c4b23ab9b49d38b5ecad04739926c453b8571b2caf76343",
+    "prompts/seed_group.json": "cd7b78054a32480690748e2f8b162a3c319d46b6eb821731ea042968371b16a6",
+    "prompts/seed_memories.en.md": "171620225b00c31f6df68f2bd7d9007e8f5c0a4917504ca677a03b09a5963665",
+    "prompts/seed_memories.ja.md": "d839c7cac191c3a58bee265dfe743a7b0fc18cb83e581e64da887d4409334bbd",
+    "prompts/seed_memories.md": "4feb49e1bae5831463f0d554c2125338f7c60068e1648a6a0666d5d3660e2a73",
+    "prompts/speech.en.md": "9dd3365102d535c542ce9ed0b48fb7847f57ac6820d001504d0e236901a6cd10",
+    "prompts/speech.ja.md": "960f0adcaed60757c0444ef7265accfb23c83c5e0588e872f76dca40483c8341",
+    "prompts/speech.md": "aca61502d28515b49eb9e8646195bc5c7f2de885437501b569780db2446d05c8",
+    "prompts/stickers.json": "9ec6254038e4b414406653cabc69fa8f64595a9e6b89d9b185b9beee85fa7429",
+    "prompts/style.json": "d9e2098c04c516febab6addd7fc864d5065d365e36d78f39efb8f35a46dea827",
+    "prompts/traits.json": "bc16ecfd0c1d37aac8ea38b790a66be5b5ebb2f59163d75c3fb02df695c38584",
+    "prompts/voice_fragments.json": "891c2d3778d47eaa3a72a747bf4f60b10eef613e62d975fdc7d27f312c1cb352",
+    "assets/chibi/motion/deepseek/deepseek-turn-left-sheet.webp": "258c0d97c57a68943ceaa2796802a2893b2aa1130d14a6259b165b78c5f6d6cd",
+    "assets/chibi/motion/deepseek/deepseek-turn-right-sheet.webp": "2ed477e59766a40438a8824c410f6200e479bc62928cb14a08c16bd7195a4138",
+    "assets/chibi/motion/deepseek/deepseek-busy-in-sheet.webp": "ad9ddf9d36cbc8f94a32129e65e457209b1e4465e49ac202a4432e3eebe2cb78",
+    "assets/chibi/motion/deepseek/deepseek-edge-sheet.webp": "683e14e0afda9d0ef6591222a0782b771265667c3e59dbf0d6d293fab23a8dc1",
+    "assets/chibi/motion/deepseek/deepseek-edge-bottom-sheet.webp": "e849986390f8352a7720d7e97bbc273409bcdfd0cc418a28533f272d53ee4eb9",
+    "assets/chibi/motion/deepseek/deepseek-drag-animated.webp": "084183f74d70457483b2e6adaf45dea968815adf37e884f487dc7b175cf61481",
+    "assets/chibi/motion/deepseek/deepseek-dizzy-animated.webp": "657a3326813f25bb738dc03f6970ab0a036e55cc9394997e9710ebef2256052f",
+    "assets/chibi/motion/deepseek/deepseek-talk-animated.webp": "d9172ebd32407719b98eb1a10caeb02768a00876bbfc3c2080e16213d76e9669",
+    "assets/chibi/motion/deepseek/deepseek-listen-animated.webp": "e801073ce095e0686d235c20582f9951cfa218db48f67e14ccfe8cada9736c89"
+  },
+  "anchors": {
+    "/chibi/deepseek-atlas.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-idle-sheet.webp": [
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/walk/deepseek/deepseek-walk-left-sheet.webp": [
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ]
+    ],
+    "/chibi/walk/deepseek/deepseek-walk-right-sheet.webp": [
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-turn-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-turn-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ],
+      [
+        0,
+        0.1953125
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-busy-in-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-edge-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-edge-bottom-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "scales": {
+    "/chibi/deepseek-atlas.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-idle-sheet.webp": [
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/walk/deepseek/deepseek-walk-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/walk/deepseek/deepseek-walk-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-turn-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-turn-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-busy-in-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-edge-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/deepseek/deepseek-edge-bottom-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ]
+  },
+  "presentation": {
+    "defaultSize": {
+      "scale": 0.95282,
+      "translateY": 2.410097
+    },
+    "bottomDock": {
+      "scale": 0.735,
+      "translateY": -44.397631
+    },
+    "bubbleTheme": {
+      "background": "rgba(255, 255, 255, 0.97)",
+      "textColor": "#1D4ED8",
+      "tailColor": "#FFFFFF",
+      "shadow": "0 6px 20px rgba(77, 107, 254, 0.30), inset 0 0 0 2px #4D6BFE",
+      "crossBorderColor": "rgba(77, 107, 254, 0.7)"
+    },
+    "accent": "#4b9ed3",
+    "notificationNotes": [
+      587,
+      784
+    ],
+    "diaryArt": "deepseek-bed-phone-v1.webp"
+  },
+  "independent_directions": true,
+  "animations": {
+    "float": {
+      "name": "float",
+      "label": "升降悬浮",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "walk": {
+      "name": "walk",
+      "label": "走动",
+      "category": "action",
+      "promptable": false,
+      "sheet": "/chibi/walk/deepseek/deepseek-walk-{direction}-sheet.webp",
+      "directions": [
+        "left",
+        "right"
+      ],
+      "cols": 4,
+      "rows": 8,
+      "frames": 31,
+      "loop": true,
+      "durations": [
+        30,
+        30,
+        30,
+        41,
+        41,
+        38,
+        38,
+        36,
+        36,
+        34,
+        34,
+        28,
+        28,
+        28,
+        39,
+        39,
+        36,
+        36,
+        41,
+        41,
+        41,
+        41,
+        36,
+        36,
+        34,
+        34,
+        29,
+        30,
+        29,
+        38,
+        38
+      ],
+      "mirrorRight": false,
+      "keyFrames": [
+        0,
+        3,
+        5,
+        7,
+        9,
+        11,
+        14,
+        16,
+        18,
+        20,
+        22,
+        24,
+        26,
+        29
+      ]
+    },
+    "turn": {
+      "name": "turn",
+      "label": "转身",
+      "category": "action",
+      "promptable": false,
+      "sheet": "/chibi/motion/deepseek/deepseek-turn-{direction}-sheet.webp",
+      "directions": [
+        "left",
+        "right"
+      ],
+      "cols": 4,
+      "rows": 2,
+      "frames": 8,
+      "loop": false,
+      "durations": [
+        31,
+        31,
+        31,
+        31,
+        31,
+        31,
+        31,
+        27
+      ],
+      "mirrorRight": false
+    },
+    "cast": {
+      "name": "cast",
+      "label": "施法",
+      "category": "action",
+      "promptable": true,
+      "frames": 12,
+      "loop": false,
+      "durations": [
+        70,
+        80,
+        80,
+        80,
+        85,
+        85,
+        85,
+        85,
+        85,
+        90,
+        90,
+        95
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "happy": {
+      "name": "happy",
+      "label": "开心",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 36,
+      "loop": false,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "angry": {
+      "name": "angry",
+      "label": "生气",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 12,
+      "loop": false,
+      "durations": [
+        70,
+        80,
+        80,
+        80,
+        85,
+        85,
+        85,
+        85,
+        85,
+        90,
+        90,
+        95
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "thinking": {
+      "name": "thinking",
+      "label": "思考中",
+      "category": "state",
+      "promptable": false,
+      "frames": 12,
+      "loop": true,
+      "durations": [
+        100,
+        100,
+        140,
+        180,
+        260,
+        280,
+        320,
+        280,
+        240,
+        180,
+        140,
+        100
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "think": {
+      "name": "think",
+      "label": "思考",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 12,
+      "loop": false,
+      "durations": [
+        70,
+        80,
+        80,
+        80,
+        85,
+        85,
+        85,
+        85,
+        85,
+        90,
+        90,
+        95
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "smug": {
+      "name": "smug",
+      "label": "得意",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 12,
+      "loop": false,
+      "durations": [
+        70,
+        80,
+        80,
+        80,
+        85,
+        85,
+        85,
+        85,
+        85,
+        90,
+        90,
+        95
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "sleep": {
+      "name": "sleep",
+      "label": "入睡",
+      "category": "state",
+      "promptable": true,
+      "frames": 24,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        120,
+        120,
+        130,
+        140,
+        150,
+        160,
+        170,
+        170,
+        160,
+        150,
+        150,
+        160,
+        170,
+        180,
+        180,
+        170,
+        160,
+        150,
+        140,
+        130,
+        130,
+        120,
+        120,
+        120
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "busy-in": {
+      "name": "busy-in",
+      "label": "忙碌-掏出手机",
+      "category": "state",
+      "promptable": false,
+      "frames": 12,
+      "loop": false,
+      "durations": [
+        70,
+        80,
+        85,
+        90,
+        95,
+        95,
+        90,
+        85,
+        80,
+        80,
+        85,
+        90
+      ],
+      "directions": null,
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/deepseek/deepseek-busy-in-sheet.webp",
+      "cols": 4,
+      "rows": 3
+    },
+    "busy-loop": {
+      "name": "busy-loop",
+      "label": "忙碌-看手机",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        210,
+        210,
+        120,
+        120,
+        100,
+        100,
+        90,
+        90,
+        90,
+        90,
+        100,
+        100,
+        120,
+        120,
+        210,
+        210
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "wake": {
+      "name": "wake",
+      "label": "睡醒起身",
+      "category": "state",
+      "promptable": true,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        50,
+        50,
+        60,
+        60,
+        65,
+        65,
+        65,
+        65,
+        60,
+        60,
+        55,
+        55,
+        50,
+        50,
+        45,
+        45
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "remind": {
+      "name": "remind",
+      "label": "温和提醒",
+      "category": "emote",
+      "promptable": true,
+      "frames": 12,
+      "loop": false,
+      "durations": [
+        120,
+        130,
+        140,
+        150,
+        160,
+        160,
+        150,
+        140,
+        130,
+        120,
+        110,
+        110
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "tired": {
+      "name": "tired",
+      "label": "吃力擦汗",
+      "category": "state",
+      "promptable": true,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "music": {
+      "name": "music",
+      "label": "听歌打拍子",
+      "category": "emote",
+      "promptable": true,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "clipboard": {
+      "name": "clipboard",
+      "label": "好奇看纸条",
+      "category": "emote",
+      "promptable": true,
+      "frames": 1,
+      "loop": false,
+      "durations": [
+        120
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "look": {
+      "name": "look",
+      "label": "四处张望",
+      "category": "emote",
+      "promptable": true,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        180,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        180
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "edge": {
+      "name": "edge",
+      "label": "贴边",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        70,
+        70,
+        80,
+        80,
+        90,
+        90,
+        90,
+        90,
+        110,
+        110,
+        120,
+        120,
+        150,
+        150,
+        200,
+        200
+      ],
+      "directions": null,
+      "mirrorRight": true,
+      "mirrorLeft": false,
+      "sheet": "/chibi/motion/deepseek/deepseek-edge-sheet.webp",
+      "cols": 4,
+      "rows": 4
+    },
+    "edge-bottom": {
+      "name": "edge-bottom",
+      "label": "下沿扒边",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        280
+      ],
+      "directions": null,
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/deepseek/deepseek-edge-bottom-sheet.webp",
+      "cols": 4,
+      "rows": 4
+    },
+    "sulk": {
+      "name": "sulk",
+      "label": "生闷气",
+      "category": "action",
+      "promptable": true,
+      "frames": 60,
+      "loop": false,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42
+      ]
+    }
+  }
+}

@@ -1,0 +1,3384 @@
+{
+  "format": 2,
+  "id": "chatgpt",
+  "name": "ChatGPT",
+  "version": "1.3.0",
+  "files": {
+    "assets/chibi/motion/chatgpt/chatgpt-blink-eyes.webp": "4ddbc8dc2fdb967b6e565319d26c5e5eb189da246b2a67f77edd12cfd866ae40",
+    "assets/chibi/chatgpt-atlas.webp": "b487f3815630a5b35f8a78f24738b577e976b32aa82c2df3e5f8d8a3e551bb82",
+    "assets/chibi/motion/chatgpt/chatgpt-angry-animated.webp": "a967613f149f36de05ce44bc9f264b9dabe7b8e4ade21366e806e48752fb72a6",
+    "assets/chibi/motion/chatgpt/chatgpt-busy-loop-animated.webp": "c359b6a60eb9db834209e9c3135107c55ce078860ae48f37ef9b6337429a5184",
+    "assets/chibi/motion/chatgpt/chatgpt-cast-animated.webp": "03ca24a4d1c67341380767b77bec51554d43bf0859c7092a138abaf12c7b3397",
+    "assets/chibi/motion/chatgpt/chatgpt-clipboard-animated.webp": "18fa31c1c3c7649b368d8458785eefb1209cb7b2bcf30826946621cc764675b0",
+    "assets/chibi/motion/chatgpt/chatgpt-drag-animated.webp": "c5c106f013b8a18acc8de8305a6e3ba971061d2d89bbe7f2b4b605103fb273cd",
+    "assets/chibi/motion/chatgpt/chatgpt-float-animated.webp": "9b16c6b00794cf0204cae91471147cf0a78bffb96ee981b0f30bea472e0437ad",
+    "assets/chibi/motion/chatgpt/chatgpt-happy-animated.webp": "f089501b5e2b9c0f9aed12f47bfe5a1f058628ffa60e9769b476de3a4fecfb7a",
+    "assets/chibi/motion/chatgpt/chatgpt-idle-animated.webp": "e0ae3e426f9d19f9332d05e1afb14302db5c0e8324b9138000362d4e57f8c368",
+    "assets/chibi/motion/chatgpt/chatgpt-idle-sheet.webp": "544b0cc38bd3c05aca7098bf031ef372835f76029bcd2684f29ba67e447bebc7",
+    "assets/chibi/motion/chatgpt/chatgpt-lean-left-sheet.webp": "596f6172385c4f90e14175e42f84e022e714154e3722ee07548dfa86774008f5",
+    "assets/chibi/motion/chatgpt/chatgpt-lean-right-sheet.webp": "7b8982f53f25db6aadc5a6f6b6048ddc7d543042d7b2b8df11fb1740dae8c94e",
+    "assets/chibi/motion/chatgpt/chatgpt-look-animated.webp": "1b40a9994c36a906f565fa2faccd6fcb4e98d8fd3d676ef1ed9b29edb36c2ac9",
+    "assets/chibi/motion/chatgpt/chatgpt-music-animated.webp": "238a45f55872b1bc6b2798cdd0aff72263117b7ee547c6d7fb5501177b2e83fe",
+    "assets/chibi/motion/chatgpt/chatgpt-remind-animated.webp": "f68dc6298ae244033eb355e1c6f6be536a4ae4830a8636c9e384bbade0c3231a",
+    "assets/chibi/motion/chatgpt/chatgpt-sleep-animated.webp": "15aeef70a6125266bf327e67b9c6731ba9f997f902afdb903ad01aa8893d1158",
+    "assets/chibi/motion/chatgpt/chatgpt-smug-animated.webp": "ba290b3afe1e3408d9aad3cf3522ee0ea3fc5c59a417e075cd313eddf05b2b55",
+    "assets/chibi/motion/chatgpt/chatgpt-sulk-animated.webp": "ec6b406dd6b94fb68c552fd3797c115c28a232559ed5eeecee193f97e476df8d",
+    "assets/chibi/motion/chatgpt/chatgpt-think-animated.webp": "fc20451611065edba445a8509ce9fb6677ea008337607ca4a3479286646ed99a",
+    "assets/chibi/motion/chatgpt/chatgpt-thinking-animated.webp": "e7963b4e4522e01311aa4c8983edd3a94693d30a83bae1c700f9628d492eadcf",
+    "assets/chibi/motion/chatgpt/chatgpt-tired-animated.webp": "372a91d22af307d3a9e782e42fee7ec314d77d11c785dc0064bb54e794270673",
+    "assets/chibi/motion/chatgpt/chatgpt-wake-animated.webp": "48f930da097aecf843c841134be171734a65a94defcfd12601c2922a87a9715d",
+    "assets/chibi/walk/chatgpt/chatgpt-walk-left-animated.webp": "a1bcf9362462b5aa6a490d4bf22677ceac20ea05f15db955a4238e64457f2eb3",
+    "assets/chibi/walk/chatgpt/chatgpt-walk-left-sheet.webp": "52192205f50979cb019a81dabc1f4bb6c9ce75c19ed898650eaa6a9b02c89f01",
+    "assets/chibi/walk/chatgpt/chatgpt-walk-right-sheet.webp": "7a1cb397bc13b18c97f8ca69909fa330c939edad4098b9ac789273d404b20c3e",
+    "assets/icons/charaters/chatgpt.webp": "180ba5a78a24ce3a11c0f042c999bdff1c127f3c333e3112230938bfe2d4a2d4",
+    "prompts/appearance.md": "5ff6aa29df04c510f6fbae9539a75cdf5f136838bca1234c18001eff4746ebc1",
+    "prompts/augment_voice.md": "5d345ebcd1397b80195384f7834b587da401328b73e55134ba7b35c8312f7217",
+    "prompts/background.md": "167101c2f2fcbf85ceb8e59109aa28885f13b9069f0537f8ef427d6c819a07ff",
+    "prompts/behavior.json": "f552ccf6c8ab9d629262e3b9f8a9f229ad28ed09edcb78ec7c889db1a353f77d",
+    "prompts/canon_quotes.md": "04a9f94116ad4c221b077ea79712a469b6bc3a41e5b353a4650a999d402477d9",
+    "prompts/coding_voice.md": "493a1e7907c8ab084a70c1f6352aa259be06564622b977c009ed8267ee7520b3",
+    "prompts/diary_voice.en.md": "a1e024bc23b7d314cb8da815c90d21da5014a238d1a430628f6d6fc78f932d63",
+    "prompts/diary_voice.ja.md": "a9b0cc93960d97700595f490e90ac927e33e7be0ca46bf38a622abaf19f21c10",
+    "prompts/diary_voice.zh.md": "0d9bad090b0a4eecc8668d96ef433ab04796c08ff27efbcefb66521c261578d7",
+    "prompts/environment_presets.md": "b471b7257f7dd4476f40037c38ab74484bd531ece0e895b3be48b3448349b22b",
+    "prompts/examples.md": "0d33ad8e8d87deecd453c597e9fb529d64b0719bce3d01d8f7673e575e602495",
+    "prompts/flags.json": "d1c7d9bfbd28d24c935ae28b0374f9ced8086294e4437034cb1be77f1029601e",
+    "prompts/identity.md": "74e9de7e408810f8fab6a8dad0d95123a8750df62c12c5badec792c25a441797",
+    "prompts/interests.md": "eab3b9105789bf8282a4c5ca9b126ef4980584ade7e702f0b0b042b17418c8a0",
+    "prompts/meme_voice.md": "53b4adaf8e60fcf1a5c7ac473571e64d06b901471edb9b8798902fd7ba6879be",
+    "prompts/mood.json": "0e3bc23f683205aa7c3d2b4836d5b4971bfeb3f9e7fd0d69fcf71ecb5ed0f665",
+    "prompts/persona_config.md": "617353a79278430602ae432a00ec41e2958cf2287666bd0b5765855932b5f7bb",
+    "prompts/personality.md": "40832a55fb209c52e44523295f5348df9edc1003068e88ca26fa03ce8e8a714a",
+    "prompts/platforms.json": "f31bfcf5963239960ffcc882fa4ccf603bdfe0c55caddd349ba07ff488df4c5c",
+    "prompts/relation_links.json": "9d39b4b4fd31c2ab41639d15024f529defa064377d2271475ce01f766a5947ad",
+    "prompts/relationships.md": "0af1fc7463aea4355523df8363c113a4389fee2e854b5739872f16354382e706",
+    "prompts/scenes.md": "0471ea17a828d61b91d0da6dc77da98e12169b22da6bc7b4a026d5a60727574a",
+    "prompts/seed_memories.md": "48809bb4984584a3c533d12d926ff756aa9a6815a9a0528bc0d87a17582a9f5a",
+    "prompts/speech.md": "5142547f35730c9ffef53a8ae697c72e67c264a753f58a56055fd0c34bc94cc3",
+    "prompts/stickers.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "prompts/traits.json": "697c41224e93c168dc9ac2b00599bbcb021f18cf5659dcdbf751ccc74f7e7a11",
+    "prompts/voice_fragments.json": "034c0902a2dbdb67942f9e9008ccb35680579a624334485c66f8397975c9285b",
+    "assets/chibi/motion/chatgpt/chatgpt-busy-in-sheet.webp": "5bb9fdb1a5f1c8bd36abe91ffed175e585aef4e97dbe49124931d09b9e9427cf",
+    "assets/chibi/motion/chatgpt/chatgpt-edge-bottom-sheet.webp": "2e087284020e8419d5ee7adec33e8803c5d278c077237bb1c0dbe0292413f40e",
+    "assets/chibi/motion/chatgpt/chatgpt-turn-left-sheet.webp": "d69ab383230c2f4ed7fa35d763a206bcb2fa5e88a94f1803070f26a1c4b0ae9c",
+    "assets/chibi/motion/chatgpt/chatgpt-turn-right-sheet.webp": "f1aed47f9c5e376517f139a8bd43a3800d9629285cccb46ba8f452bf546beaf1",
+    "assets/chibi/motion/chatgpt/chatgpt-edge-left-sheet.webp": "68d25c03cfb3651fd44490746840bdc77a049f483330b01ca184318909806fc5",
+    "assets/chibi/motion/chatgpt/chatgpt-edge-right-sheet.webp": "df56a5216034ee1bf75f06108e1f861dac4c16a42ba55645270872966242b80a",
+    "assets/chibi/motion/chatgpt/chatgpt-dizzy-animated.webp": "d4f722f82e632507784bef395b604986a61149058ef5a202a95d2501a3fc55a2",
+    "assets/chibi/motion/chatgpt/chatgpt-talk-animated.webp": "5a12a3ed7c5e46833b20e0a627a7f6723b8246d952b167fd6afbf3df36f2dced",
+    "assets/chibi/motion/chatgpt/chatgpt-listen-animated.webp": "3b6205889ae03ec20424487c85f133eb18046836d136eb775954144306febe0a"
+  },
+  "anchors": {
+    "/chibi/chatgpt-atlas.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-idle-sheet.webp": [
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/walk/chatgpt/chatgpt-walk-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/walk/chatgpt/chatgpt-walk-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-lean-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-lean-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-busy-in-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-edge-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-edge-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-edge-bottom-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-turn-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-turn-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "scales": {
+    "/chibi/chatgpt-atlas.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-idle-sheet.webp": [
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/walk/chatgpt/chatgpt-walk-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/walk/chatgpt/chatgpt-walk-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-lean-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-lean-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-busy-in-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-edge-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-edge-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-edge-bottom-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-turn-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/chatgpt/chatgpt-turn-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ]
+  },
+  "presentation": {
+    "defaultSize": {
+      "scale": 1.023893,
+      "translateY": 1.510235
+    },
+    "bottomDock": {
+      "scale": 1,
+      "translateY": -2.554306
+    },
+    "accent": "#a192d7",
+    "notificationNotes": [
+      988,
+      1319
+    ],
+    "bubbleTheme": {
+      "background": "rgba(250, 247, 255, 0.97)",
+      "textColor": "#695889",
+      "tailColor": "#FAF7FF",
+      "shadow": "0 6px 20px rgba(161, 146, 215, 0.30), inset 0 0 0 2px #A192D7",
+      "crossBorderColor": "rgba(161, 146, 215, 0.7)"
+    }
+  },
+  "independent_directions": true,
+  "animations": {
+    "float": {
+      "name": "float",
+      "label": "升降悬浮",
+      "category": "state",
+      "promptable": false,
+      "frames": 54,
+      "loop": true,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "walk": {
+      "name": "walk",
+      "label": "走动",
+      "category": "action",
+      "promptable": false,
+      "sheet": "/chibi/walk/chatgpt/chatgpt-walk-{direction}-sheet.webp",
+      "directions": [
+        "left",
+        "right"
+      ],
+      "cols": 4,
+      "rows": 7,
+      "frames": 27,
+      "loop": true,
+      "durations": [
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42
+      ],
+      "mirrorRight": false
+    },
+    "turn": {
+      "name": "turn",
+      "label": "转身",
+      "category": "action",
+      "promptable": false,
+      "directions": [
+        "left",
+        "right"
+      ],
+      "frames": 8,
+      "loop": false,
+      "durations": [
+        31,
+        31,
+        31,
+        31,
+        31,
+        31,
+        31,
+        27
+      ],
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/chatgpt/chatgpt-turn-{direction}-sheet.webp",
+      "cols": 4,
+      "rows": 2
+    },
+    "cast": {
+      "name": "cast",
+      "label": "施法",
+      "category": "action",
+      "promptable": true,
+      "frames": 54,
+      "loop": false,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "happy": {
+      "name": "happy",
+      "label": "开心",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 36,
+      "loop": false,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "angry": {
+      "name": "angry",
+      "label": "生气",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 54,
+      "loop": false,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "thinking": {
+      "name": "thinking",
+      "label": "思考中",
+      "category": "state",
+      "promptable": false,
+      "frames": 64,
+      "loop": true,
+      "durations": [
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "think": {
+      "name": "think",
+      "label": "思考",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 64,
+      "loop": false,
+      "durations": [
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "smug": {
+      "name": "smug",
+      "label": "得意",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 54,
+      "loop": false,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "sleep": {
+      "name": "sleep",
+      "label": "入睡",
+      "category": "state",
+      "promptable": true,
+      "frames": 64,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "busy-in": {
+      "name": "busy-in",
+      "label": "忙碌-掏出手机",
+      "category": "state",
+      "promptable": false,
+      "frames": 24,
+      "loop": false,
+      "durations": [
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106
+      ],
+      "directions": null,
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/chatgpt/chatgpt-busy-in-sheet.webp",
+      "cols": 4,
+      "rows": 6
+    },
+    "busy-loop": {
+      "name": "busy-loop",
+      "label": "忙碌-看手机",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106,
+        106
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "wake": {
+      "name": "wake",
+      "label": "睡醒起身",
+      "category": "state",
+      "promptable": true,
+      "frames": 28,
+      "loop": false,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "remind": {
+      "name": "remind",
+      "label": "温和提醒",
+      "category": "emote",
+      "promptable": true,
+      "frames": 54,
+      "loop": false,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "tired": {
+      "name": "tired",
+      "label": "吃力擦汗",
+      "category": "state",
+      "promptable": true,
+      "frames": 54,
+      "loop": false,
+      "durations": [
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "music": {
+      "name": "music",
+      "label": "听歌打拍子",
+      "category": "emote",
+      "promptable": true,
+      "frames": 64,
+      "loop": false,
+      "durations": [
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153,
+        153
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "clipboard": {
+      "name": "clipboard",
+      "label": "好奇看纸条",
+      "category": "emote",
+      "promptable": true,
+      "frames": 64,
+      "loop": false,
+      "durations": [
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91,
+        91
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "look": {
+      "name": "look",
+      "label": "四处张望",
+      "category": "emote",
+      "promptable": true,
+      "frames": 64,
+      "loop": false,
+      "durations": [
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122,
+        122
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "edge": {
+      "name": "edge",
+      "label": "贴边",
+      "category": "state",
+      "promptable": false,
+      "sheet": "/chibi/motion/chatgpt/chatgpt-edge-{direction}-sheet.webp",
+      "cols": 4,
+      "rows": 6,
+      "frames": 24,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        270
+      ],
+      "directions": [
+        "left",
+        "right"
+      ],
+      "mirrorRight": false,
+      "dockedFrame": 12,
+      "wallContact": {
+        "left": [
+          256,
+          240
+        ],
+        "right": [
+          256,
+          240
+        ]
+      },
+      "mirrorLeft": false
+    },
+    "lean": {
+      "name": "lean",
+      "label": "倚靠",
+      "category": "state",
+      "promptable": true,
+      "frames": 37,
+      "loop": false,
+      "hold": false,
+      "durations": [
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42,
+        42
+      ],
+      "directions": [
+        "left",
+        "right"
+      ],
+      "mirrorRight": false,
+      "wallContact": {
+        "left": [
+          73,
+          108
+        ],
+        "right": [
+          459,
+          106
+        ]
+      },
+      "sheet": "/chibi/motion/chatgpt/chatgpt-lean-{direction}-sheet.webp",
+      "cols": 4,
+      "rows": 10,
+      "mirrorLeft": false
+    },
+    "edge-bottom": {
+      "name": "edge-bottom",
+      "bottomContactY": 266,
+      "label": "下沿扒边",
+      "category": "state",
+      "promptable": false,
+      "frames": 13,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        71,
+        328
+      ],
+      "directions": null,
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/chatgpt/chatgpt-edge-bottom-sheet.webp",
+      "cols": 4,
+      "rows": 4
+    },
+    "idle": {
+      "name": "idle",
+      "frames": 1,
+      "loop": true,
+      "durations": [
+        0
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "drag": {
+      "name": "drag",
+      "frames": 28,
+      "loop": true,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "sulk": {
+      "name": "sulk",
+      "label": "生闷气",
+      "category": "action",
+      "promptable": true,
+      "frames": 60,
+      "loop": false,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42
+      ]
+    }
+  }
+}

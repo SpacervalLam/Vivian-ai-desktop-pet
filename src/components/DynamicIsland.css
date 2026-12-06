@@ -1,0 +1,151 @@
+/* Compact leading/trailing regions reserve the center for the camera housing. */
+.dynamic-island {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(126px, calc(100% - 216px));
+  max-width: calc(100% - 24px);
+  height: 36px;
+  border-radius: 22px;
+  background: #000;
+  color: #fff;
+  z-index: 100;
+  overflow: hidden;
+  pointer-events: none;
+  box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 12%);
+  transition: width 380ms cubic-bezier(.22, 1, .36, 1), height 380ms cubic-bezier(.22, 1, .36, 1), border-radius 380ms ease, box-shadow 300ms ease;
+}
+.dynamic-island.is-live {
+  width: min(168px, calc(100% - 216px));
+  pointer-events: auto;
+  cursor: pointer;
+}
+.dynamic-island.is-live:is(:hover, :focus-visible, :focus-within) {
+  width: min(352px, calc(100% - 22px));
+  height: 78px;
+  border-radius: 34px;
+  box-shadow: 0 14px 32px rgb(0 0 0 / 28%), inset 0 0.5px 0 rgb(255 255 255 / 16%);
+}
+.dynamic-island:focus-visible { outline: 2px solid #9b8afb; outline-offset: 2px; }
+.dynamic-island.is-busy { cursor: progress; }
+.dynamic-island-compact {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 9px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.dynamic-island.is-live .dynamic-island-compact { opacity: 1; }
+.dynamic-island.is-live:is(:hover, :focus-visible, :focus-within) .dynamic-island-compact { opacity: 0; pointer-events: none; }
+.dynamic-island-content {
+  position: absolute;
+  inset: 13px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px) scale(.97);
+  transition: opacity 120ms ease, transform 250ms ease;
+}
+.dynamic-island.is-live:is(:hover, :focus-visible, :focus-within) .dynamic-island-content {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  transition-delay: 90ms;
+}
+.dynamic-island-track {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.dynamic-island-track:focus-visible {
+  outline: 2px solid rgb(255 255 255 / 55%);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+.dynamic-island-art {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #8f6cae, #b54e75);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
+}
+.dynamic-island-compact .dynamic-island-art { width: 22px; height: 22px; border-radius: 6px; box-shadow: none; }
+.dynamic-island-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dynamic-island-eq { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; height: 18px; color: #e488b8; }
+.dynamic-island-eq i { display: block; width: 2px; height: 100%; border-radius: 2px; background: currentColor; transform: scaleY(.25); }
+.dynamic-island-eq i:nth-child(2) { transform: scaleY(.65); }
+.dynamic-island-eq i:nth-child(3) { transform: scaleY(.4); }
+.dynamic-island-meta { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; text-align: left; gap: 2px; }
+.dynamic-island-title, .dynamic-island-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dynamic-island-title { font-size: 13.5px; font-weight: 600; line-height: 1.28; letter-spacing: -0.01em; }
+.dynamic-island-sub { font-size: 11.5px; line-height: 1.28; color: rgb(255 255 255 / 58%); }
+.dynamic-island-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.dynamic-island-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgb(255 255 255 / 86%);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.dynamic-island-btn.is-primary {
+  width: 32px;
+  height: 32px;
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
+}
+.dynamic-island-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 22%);
+  color: #fff;
+}
+.dynamic-island-btn:active:not(:disabled) {
+  transform: scale(0.9);
+}
+.dynamic-island-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* Expanded content replaces the status bar rather than colliding with its icons. */
+.chat-phone-status > * { transition: opacity 140ms ease; }
+:has(> .dynamic-island.is-live:is(:hover, :focus-visible, :focus-within)) > .chat-phone-status > * { opacity: 0; }
+@keyframes dynamic-island-eq { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(.9); } }
+@media (prefers-reduced-motion: no-preference) {
+  .dynamic-island.is-playing .dynamic-island-eq i { animation: dynamic-island-eq 900ms ease-in-out infinite; }
+  .dynamic-island.is-playing .dynamic-island-eq i:nth-child(2) { animation-duration: 760ms; animation-delay: 120ms; }
+  .dynamic-island.is-playing .dynamic-island-eq i:nth-child(3) { animation-duration: 1040ms; animation-delay: 240ms; }
+  .dynamic-island.is-playing .dynamic-island-eq i:nth-child(4) { animation-delay: 360ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dynamic-island, .dynamic-island-compact, .dynamic-island-content, .chat-phone-status > * { transition: none; }
+}

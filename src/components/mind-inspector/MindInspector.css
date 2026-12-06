@@ -1,0 +1,736 @@
+/* ==========================================================================
+   Mind Inspector 外壳 — 精致暖纸精装手账 + 现代克制桌面外壳
+   依赖 CodeAgentPage.css 中 .codex-theme 与 ClaudeTheme.css 提供的主题变量。
+   ========================================================================== */
+
+/* 整个心智观察器窗口的手账纸面（纵向：封面条 + 主体） */
+.mind-scrapbook-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 顶部封面条（轻薄毛玻璃纸卡 + 清晰层级） */
+.mind-sb-cover {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  padding: 0 16px;
+  margin: 10px 14px 10px;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--codex-paper-card) 92%, transparent);
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--codex-accent) 6%, transparent) 0%, transparent 100%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--codex-line-light);
+  box-shadow: var(--codex-shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  z-index: 5;
+  gap: 12px;
+  transition: box-shadow 0.2s ease,
+    border-color 0.2s ease,
+    transform .42s cubic-bezier(.22, 1, .36, 1),
+    margin-bottom .42s cubic-bezier(.22, 1, .36, 1),
+    opacity .28s ease, visibility 0s;
+  box-sizing: border-box;
+  height: 50px;
+}
+
+.mind-sb-cover:hover {
+  box-shadow: var(--codex-shadow-md), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+.mind-sb-cover-title {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  color: var(--codex-ink);
+}
+
+.mind-cover-context {
+  color: var(--codex-ink-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  line-height: 1.2;
+}
+
+.mind-cover-context::after {
+  content: '/';
+  margin-left: 9px;
+  opacity: 0.4;
+}
+
+.mind-cover-page {
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mind-cover-page {
+    animation: mind-cover-page-in 210ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+}
+
+@keyframes mind-cover-page-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.mind-cover-context, .mind-cover-page {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 封面条右侧：页面注入工具栏 + 日期徽章 + 窗口控制 */
+.mind-sb-cover-extra {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 75%;
+}
+
+/* 封面右侧日期徽章（克制沉静的胶囊读数） */
+.mind-sb-cover-seal {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--codex-ink-soft);
+  background: color-mix(in srgb, var(--codex-paper-deep) 75%, transparent);
+  border: 1px solid var(--codex-line-light);
+  user-select: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 封面条右侧窗口控制按钮（最小化 / 关闭） */
+.mind-sb-cover-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 8px;
+  margin-left: 2px;
+  border-left: 1px solid var(--codex-line-light);
+  flex-shrink: 0;
+}
+
+.mind-sb-cover-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--codex-ink-soft);
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.12s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.mind-sb-cover-btn:hover {
+  background: color-mix(in srgb, var(--codex-ink) 8%, transparent);
+  color: var(--codex-ink);
+  border-color: var(--codex-line-light);
+}
+
+.mind-sb-cover-btn.close:hover {
+  background: var(--codex-danger, #c4533f);
+  border-color: transparent;
+  color: #fffaf0;
+}
+
+/* 封面条「进入公寓」入口 */
+.mind-sb-cover-apartment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--codex-accent-deep);
+  background: var(--codex-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--codex-accent) 28%, transparent);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.mind-sb-cover-apartment:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--codex-shadow-sm);
+  border-color: color-mix(in srgb, var(--codex-accent) 52%, transparent);
+  background: color-mix(in srgb, var(--codex-accent) 16%, transparent);
+}
+
+.mind-sb-cover-apartment:active {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+/* 主体（导航 + 内容） */
+.mind-sb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+  padding-left: 16px;
+}
+
+/* 左缘呼出热区 */
+.mind-nav-dock {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 24px;
+  z-index: 40;
+  pointer-events: auto;
+  transition: opacity .28s ease, transform .42s cubic-bezier(.22, 1, .36, 1), visibility 0s;
+}
+
+.mind-nav-dock.is-revealed {
+  width: 118px;
+}
+
+.mind-nav-hotspot {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 24px;
+  z-index: 1;
+}
+
+/* 左侧导航轨道（悬浮毛玻璃 Dock） */
+.mind-nav-rail {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 14px;
+  width: 72px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 10px 0 20px;
+  pointer-events: none;
+  z-index: 30;
+  transform: translateX(-135%) scale(0.96);
+  opacity: 0;
+  transition:
+    transform 0.32s var(--ease-spring-soft, cubic-bezier(0.22, 1.18, 0.36, 1)),
+    opacity 0.2s ease;
+}
+
+.mind-nav-dock.is-revealed .mind-nav-rail {
+  transform: translateX(0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 悬浮毛玻璃导航卡 */
+.mind-nav-card {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 68px;
+  padding: 10px 8px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--codex-paper-card) 92%, transparent);
+  border: 1px solid var(--codex-line);
+  box-shadow: var(--codex-shadow-lg), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  font-family: var(--codex-font);
+  pointer-events: auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* 浮动弹簧滑块 */
+.mind-nav-glider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--codex-accent) 14%, var(--codex-paper-card));
+  border: 1px solid color-mix(in srgb, var(--codex-accent) 28%, transparent);
+  box-shadow: var(--codex-shadow-sm);
+  opacity: 0;
+  transform-origin: center center;
+  will-change: transform, width, height;
+  transition: opacity 150ms ease;
+}
+
+.mind-nav-glider-bar {
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  transform-origin: center center;
+  width: 3px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--codex-accent);
+  will-change: transform;
+}
+
+/* 导航按钮（图标 + 文字标签竖排） */
+.mind-nav-btn {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 9px 4px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--codex-ink-soft);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.16s var(--ease-spring, ease),
+    box-shadow 0.15s ease;
+}
+
+.mind-nav-btn svg {
+  display: block;
+  flex-shrink: 0;
+  transition: transform 0.2s var(--ease-spring, ease);
+}
+
+.mind-nav-btn:hover:not(.active) svg {
+  transform: translateY(-1px) scale(1.06);
+}
+
+.mind-nav-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  letter-spacing: 0.01em;
+}
+
+.mind-nav-btn:hover {
+  background: color-mix(in srgb, var(--codex-accent) 10%, transparent);
+  color: var(--codex-accent-deep);
+}
+
+.mind-nav-btn.active {
+  background: color-mix(in srgb, var(--codex-accent) 14%, var(--codex-paper-card));
+  color: var(--codex-accent-deep);
+  border-color: color-mix(in srgb, var(--codex-accent) 28%, transparent);
+  box-shadow: var(--codex-shadow-sm);
+}
+
+.mind-nav-card.has-spring-glider .mind-nav-btn.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.mind-nav-card.has-spring-glider .mind-nav-btn .mind-nav-active-bar {
+  display: none;
+}
+
+/* 激活态左侧精致竖向指示条 */
+.mind-nav-btn .mind-nav-active-bar {
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--codex-accent);
+}
+
+/* 右侧内容主区域 */
+.mind-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  margin-left: 0;
+  transition: margin-left 0.28s var(--codex-ease, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+/* 导航展开时为主内容让出空间 */
+.mind-inspector-root[data-nav-revealed='true'] .mind-main {
+  margin-left: 84px;
+}
+
+/* Expanded browser/file previews use the entire inspector, including its cover area. */
+.mind-inspector-root:has(.workbench-root.preview-full-view) > .mind-sb-cover,
+.mind-inspector-root:has(.workbench-root.preview-full-view) .mind-nav-dock { display: none; }
+.mind-inspector-root:has(.workbench-root.preview-full-view) .mind-main { margin-left: 0; }
+
+/* 页面内容滚动区 */
+.mind-page-content {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 0 22px 22px 8px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mind-page-content {
+    animation: mind-page-enter 220ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+}
+
+@keyframes mind-page-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ===================== 子页面手账 Tab 栏（圆润胶囊贴纸） ===================== */
+.mind-tabs {
+  display: inline-flex;
+  gap: 5px;
+  padding: 4px;
+  width: fit-content;
+  border-radius: var(--radius-pill);
+  background: var(--codex-paper-card);
+  border: 1px solid var(--codex-line-light);
+  box-shadow: var(--codex-shadow-sm);
+  margin-bottom: 10px;
+  position: relative;
+}
+
+.mind-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 15px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--codex-ink-soft);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
+}
+
+.mind-tab:hover {
+  background: color-mix(in srgb, var(--codex-accent) 10%, transparent);
+  color: var(--codex-accent-deep);
+}
+
+.mind-tab.active {
+  background: color-mix(in srgb, var(--codex-accent) 16%, var(--codex-paper-card));
+  color: var(--codex-accent-deep);
+  box-shadow: var(--codex-shadow-sm);
+}
+
+/* ===================== 统一悬浮高亮 ===================== */
+.mind-hover {
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.12s ease;
+}
+
+.mind-hover:hover {
+  background: var(--sticker-sky-soft) !important;
+  color: var(--codex-accent-deep) !important;
+  border-color: var(--codex-accent) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 4px 14px rgba(83, 125, 150, 0.16) !important;
+}
+
+/* ===================== 记忆窗口外壳 ===================== */
+.mind-memory-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ===================== 页面级渲染崩溃兜底 ===================== */
+.mind-page-error {
+  margin: 40px auto;
+  max-width: 420px;
+  padding: 28px 26px;
+  text-align: center;
+  background: var(--codex-paper-card);
+  border: 1px solid var(--codex-line);
+  border-radius: 16px;
+  box-shadow: var(--codex-shadow-md);
+  color: var(--codex-ink);
+}
+.mind-page-error-icon {
+  width: 38px;
+  height: 38px;
+  margin: 0 auto 12px;
+  border-radius: 999px;
+  background: var(--codex-warm);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 38px;
+}
+.mind-page-error-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0 0 8px;
+}
+.mind-page-error-msg {
+  font-size: 12px;
+  color: var(--codex-ink-soft);
+  margin: 0 0 16px;
+  word-break: break-word;
+}
+.mind-page-error-retry {
+  padding: 7px 18px;
+  border: 1px solid var(--codex-accent);
+  border-radius: 999px;
+  background: var(--codex-accent-soft);
+  color: var(--codex-accent-deep);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* ===================== 深色模式适配 ===================== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .codex-theme .mind-nav-card,
+  :root[data-theme="dark"] .codex-theme .mind-nav-card {
+    background: rgba(43, 36, 30, 0.92);
+    box-shadow: var(--codex-shadow-lg), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  :root:not([data-theme="light"]) .codex-theme .mind-sb-cover,
+  :root[data-theme="dark"] .codex-theme .mind-sb-cover {
+    background: rgba(43, 36, 30, 0.9);
+    box-shadow: var(--codex-shadow-md), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  :root:not([data-theme="light"]) .codex-theme .mind-tabs,
+  :root[data-theme="dark"] .codex-theme .mind-tabs {
+    background: rgba(43, 36, 30, 0.92);
+  }
+}
+
+:root[data-theme="dark"] .codex-theme .mind-nav-card {
+  background: rgba(43, 36, 30, 0.92);
+  box-shadow: var(--codex-shadow-lg), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+:root[data-theme="dark"] .codex-theme .mind-sb-cover {
+  background: rgba(43, 36, 30, 0.9);
+  box-shadow: var(--codex-shadow-md), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+:root[data-theme="dark"] .codex-theme .mind-tabs { background: rgba(43, 36, 30, 0.92); }
+
+/* 深色激活导航按页面主题区分：办公手账用青蓝，记录四页用陶土橙 */
+:root[data-theme="dark"] .mind-inspector-root.is-work-page .mind-nav-card:not(.has-spring-glider) .mind-nav-btn.active,
+:root[data-theme="dark"] .mind-inspector-root.is-work-page .mind-nav-glider {
+  background: color-mix(in srgb, #8fb4cc 20%, #2b241e);
+  border-color: color-mix(in srgb, #8fb4cc 36%, transparent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+:root[data-theme="dark"] .mind-inspector-root.is-work-page .mind-nav-btn.active {
+  color: #d5e7f2;
+}
+:root[data-theme="dark"] .mind-inspector-root.is-claude .mind-nav-card:not(.has-spring-glider) .mind-nav-btn.active,
+:root[data-theme="dark"] .mind-inspector-root.is-claude .mind-nav-glider {
+  background: color-mix(in srgb, var(--claude-clay) 20%, var(--claude-surface));
+  border-color: color-mix(in srgb, var(--claude-clay) 38%, transparent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+:root[data-theme="dark"] .mind-inspector-root.is-claude .mind-nav-btn.active {
+  color: var(--claude-clay);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mind-inspector-root.is-work-page .mind-nav-card:not(.has-spring-glider) .mind-nav-btn.active,
+  :root:not([data-theme="light"]) .mind-inspector-root.is-work-page .mind-nav-glider {
+    background: color-mix(in srgb, #8fb4cc 20%, #2b241e);
+    border-color: color-mix(in srgb, #8fb4cc 36%, transparent);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  }
+  :root:not([data-theme="light"]) .mind-inspector-root.is-work-page .mind-nav-btn.active {
+    color: #d5e7f2;
+  }
+  :root:not([data-theme="light"]) .mind-inspector-root.is-claude .mind-nav-card:not(.has-spring-glider) .mind-nav-btn.active,
+  :root:not([data-theme="light"]) .mind-inspector-root.is-claude .mind-nav-glider {
+    background: color-mix(in srgb, var(--claude-clay) 20%, var(--claude-surface));
+    border-color: color-mix(in srgb, var(--claude-clay) 38%, transparent);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  }
+  :root:not([data-theme="light"]) .mind-inspector-root.is-claude .mind-nav-btn.active {
+    color: var(--claude-clay);
+  }
+}
+
+.mind-nav-btn:focus-visible,
+.mind-sb-cover button:focus-visible {
+  outline: 2px solid var(--codex-accent);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mind-inspector-root .mind-page-content {
+    animation: mind-inspector-page-enter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes mind-inspector-page-enter {
+  from { opacity: .72; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mind-inspector-root :is(.mind-nav-rail, .mind-nav-dock, .mind-main, .mind-nav-btn) {
+    transition: none;
+  }
+  .mind-nav-btn:hover { transform: none; }
+}
+
+.mind-inspector-root .mind-main .codex-sidebar {
+  border-right: 1px solid var(--codex-line-light);
+}
+
+.mind-inspector-root .mind-main .codex-inspector {
+  border-left: 1px solid var(--codex-line-light);
+}
+
+/* 收起态要把这条边框收掉 —— 但**基类那条 `.codex-inspector.collapsed
+   { border-left-width: 0 }` 压不住它**：上面这条选择器是 (0,3,0)，
+   基类只有 (0,2,0)，而且用的是 `border-left` **简写**（会把 width 一起写回 1px）。
+   于是右栏收起后仍占 1px、右缘留一条竖线。
+   修法是在**同一个作用域**里把收起态也写出来（(0,4,0) 稳赢），而不是去基类上加
+   `!important` —— 谁设的边框谁负责清，出问题就在这两行旁边能看到。 */
+.mind-inspector-root .mind-main .codex-inspector.collapsed {
+  border-left-width: 0;
+}
+
+.mind-inspector-root .mind-main .codex-topbar {
+  border-bottom: 1px solid var(--codex-line-light);
+}
+
+.mind-inspector-root .mind-main .codex-new-btn { border-width: 1px; }
+.mind-inspector-root .mind-main .codex-info-card { box-shadow: none; }
+
+.mind-inspector-root .mind-main.is-work-page .mind-page-content {
+  padding: 0 14px 16px 4px;
+  overflow: hidden;
+}
+
+.mind-inspector-root :is(select, optgroup) { font-family: inherit; }
+
+.mind-inspector-root .workbench-root button:focus-visible,
+.mind-inspector-root .workbench-root [role="button"]:focus-visible,
+.mind-inspector-root .workbench-root textarea:focus-visible,
+.mind-inspector-root .workbench-root input:focus-visible {
+  outline: 2px solid var(--codex-accent);
+  outline-offset: 2px;
+}
+
+/* 例外：工作页里「装在一张纸卡片里的输入框」不画这圈 accent 描边。
+   它们本身就是卡片的一块内里，焦点提示已经由更合适的东西承担——
+   `.codex-composer` 有 `:focus-within`（描边 + 阴影），
+   `.codex-pinned-input` / `-select` 有 `:focus { border-color }`。
+   再加一圈 2px accent 就像卡片里凭空多出一个蓝框（手账主题的 accent 是印章青蓝，
+   看着尤其像浏览器默认焦点框）。选择器要压过上面那条（0,3,1），故多带一层类。 */
+.mind-inspector-root .workbench-root .codex-composer-textarea:focus-visible,
+.mind-inspector-root .workbench-root .codex-pinned-input:focus-visible,
+.mind-inspector-root .workbench-root .codex-pinned-select:focus-visible {
+  outline: none;
+}
+
+.mind-inspector-root .codex-topbar-context {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.mind-inspector-root .codex-topbar-title,
+.mind-inspector-root .codex-topbar-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mind-inspector-root .codex-topbar-title {
+  color: var(--codex-ink);
+  font-family: var(--codex-font);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.mind-inspector-root .codex-topbar-path {
+  margin-top: 2px;
+  color: var(--codex-ink-faint);
+  font-family: var(--codex-font);
+  font-size: 10px;
+}
+
+.mind-inspector-root .mind-main .codex-sidebar::before {
+  opacity: .48;
+  box-shadow: none;
+}
+
+.mind-inspector-root .mind-main .codex-inspector::before { opacity: .42; }
+
+.mind-inspector-root .mind-main .codex-composer::before {
+  width: 110px;
+  height: 18px;
+  opacity: .52;
+}
+
+.mind-inspector-root .mind-main .codex-pre {
+  box-shadow: none;
+}
+
+@media (max-width: 720px) {
+  .mind-sb-cover-apartment span { display: none; }
+
+  .mind-inspector-root.is-work-page .workbench-root .codex-chat { --codex-chat-pad-x: 14px; }
+  .mind-inspector-root.is-work-page .workbench-root .codex-composer-wrap { --codex-composer-pad-x: 10px; }
+}

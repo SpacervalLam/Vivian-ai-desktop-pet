@@ -1,0 +1,607 @@
+/* ==========================================================================
+   iOS 26 Liquid Glass Design System
+   - Separated floating glass droplets (circular orbs + capsules) over content
+   - Crystal-clear translucent body + vibrant backdrop saturation + SVG lens refraction
+   - Directional 135deg specular bevel rim (::before masked border-box, preserving ::after for contact light)
+   - Progressive Scroll Edge Effects behind top/bottom floating chrome
+   ========================================================================== */
+
+.chat-device-screen {
+  --ios-content: #f2f2f7;
+  --ios-surface: #ffffff;
+  --ios-label: #141418;
+  --ios-secondary: #6e6e77;
+  --ios-fill: #e6e6ee;
+
+  /* Light Liquid Glass: crystal-clear low-opacity optical glass, never muddy white */
+  --ios-glass-bg: rgba(255, 255, 255, 0.44);
+  --ios-glass-bg-elevated: rgba(255, 255, 255, 0.62);
+  --ios-glass-rim-hi: rgba(255, 255, 255, 0.96);
+  --ios-glass-rim-mid: rgba(255, 255, 255, 0.22);
+  --ios-glass-rim-lo: rgba(255, 255, 255, 0.72);
+  --ios-glass-rim-stroke: rgba(15, 23, 42, 0.08);
+  --ios-glass-specular: rgba(255, 255, 255, 0.58);
+  --ios-glass-inner-top: rgba(255, 255, 255, 0.88);
+  --ios-glass-inner-bot: rgba(15, 23, 42, 0.07);
+  --ios-glass-shadow: 0 8px 24px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --ios-glass-shadow-sm: 0 5px 16px rgba(15, 23, 42, 0.10), 0 1px 4px rgba(15, 23, 42, 0.06);
+  --ios-glass-filter: blur(18px) saturate(1.95) brightness(1.04);
+
+  /* Legacy tokens mapped cleanly */
+  --ios-glass: var(--ios-glass-bg);
+  --ios-glass-rim: var(--ios-glass-rim-hi);
+  --ios-shadow: rgba(15, 23, 42, 0.12);
+  --wx-battery-knockout: #ffffff;
+  --wx-bg: var(--ios-content);
+  --wx-bg-surface: var(--ios-surface);
+  --wx-bg-active: var(--ios-fill);
+  --wx-bg-hover: rgba(120, 120, 128, 0.09);
+  --wx-text: var(--ios-label);
+  --wx-text-secondary: var(--ios-secondary);
+  --wx-text-tertiary: #8e8e96;
+  --wx-icon: #7d7d86;
+  --wx-border: rgba(60, 60, 67, 0.14);
+  --wx-border-light: rgba(60, 60, 67, 0.08);
+  --wx-input-bg: var(--ios-surface);
+  --wx-search-bg: rgba(118, 118, 128, 0.12);
+  --wx-bubble-user: #007aff;
+  --wx-bubble-user-text: #fff;
+  --wx-bubble-ai: #e9e9ef;
+  --wx-bubble-ai-hover: #dfdfe8;
+  --wx-bubble-ai-text: var(--ios-label);
+  --wx-bubble-error: rgba(255, 69, 58, 0.14);
+  --wx-accent: #007aff;
+  --wx-pill-bg: #007aff;
+  --wx-pill-text: #fff;
+  --wx-cursor: currentColor;
+  --wx-thinking: #8e8e93;
+  --wx-home-indicator: var(--ios-label);
+  --wx-toolbar-icon: #007aff;
+  --wx-menu-bg: var(--ios-glass-bg-elevated);
+  --wx-menu-shadow: rgba(15, 23, 42, 0.16);
+  --wx-shadow: rgba(15, 23, 42, 0.06);
+}
+
+:root[data-theme=dark] .chat-device-screen {
+  --ios-content: #0b0b0d;
+  --ios-surface: #1c1c1e;
+  --ios-label: #f5f5f7;
+  --ios-secondary: #98989f;
+  --ios-fill: #2c2c2f;
+
+  /* Dark Liquid Glass: deep obsidian translucent glass with razor-sharp specular bevel */
+  --ios-glass-bg: rgba(34, 34, 40, 0.42);
+  --ios-glass-bg-elevated: rgba(38, 38, 44, 0.62);
+  --ios-glass-rim-hi: rgba(255, 255, 255, 0.46);
+  --ios-glass-rim-mid: rgba(255, 255, 255, 0.07);
+  --ios-glass-rim-lo: rgba(255, 255, 255, 0.24);
+  --ios-glass-rim-stroke: rgba(255, 255, 255, 0.12);
+  --ios-glass-specular: rgba(255, 255, 255, 0.18);
+  --ios-glass-inner-top: rgba(255, 255, 255, 0.28);
+  --ios-glass-inner-bot: rgba(0, 0, 0, 0.48);
+  --ios-glass-shadow: 0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --ios-glass-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.42), 0 1px 4px rgba(0, 0, 0, 0.28);
+  --ios-glass-filter: blur(20px) saturate(2.1) brightness(1.06);
+
+  --ios-glass: var(--ios-glass-bg);
+  --ios-glass-rim: var(--ios-glass-rim-hi);
+  --ios-shadow: rgba(0, 0, 0, 0.42);
+  --wx-battery-knockout: #0b0b0d;
+  --wx-bg-hover: rgba(255, 255, 255, 0.07);
+  --wx-border: rgba(255, 255, 255, 0.13);
+  --wx-border-light: rgba(255, 255, 255, 0.08);
+  --wx-search-bg: rgba(118, 118, 128, 0.24);
+  --wx-bubble-ai: #26262a;
+  --wx-bubble-ai-hover: #323237;
+  --wx-bubble-user: #0a84ff;
+  --wx-accent: #0a84ff;
+  --wx-pill-bg: #0a84ff;
+  --wx-pill-text: #fff;
+  --wx-toolbar-icon: #0a84ff;
+  --wx-thinking: #98989f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) .chat-device-screen {
+    --ios-content: #0b0b0d;
+    --ios-surface: #1c1c1e;
+    --ios-label: #f5f5f7;
+    --ios-secondary: #98989f;
+    --ios-fill: #2c2c2f;
+    --ios-glass-bg: rgba(34, 34, 40, 0.42);
+    --ios-glass-bg-elevated: rgba(38, 38, 44, 0.62);
+    --ios-glass-rim-hi: rgba(255, 255, 255, 0.46);
+    --ios-glass-rim-mid: rgba(255, 255, 255, 0.07);
+    --ios-glass-rim-lo: rgba(255, 255, 255, 0.24);
+    --ios-glass-rim-stroke: rgba(255, 255, 255, 0.12);
+    --ios-glass-specular: rgba(255, 255, 255, 0.18);
+    --ios-glass-inner-top: rgba(255, 255, 255, 0.28);
+    --ios-glass-inner-bot: rgba(0, 0, 0, 0.48);
+    --ios-glass-shadow: 0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.32);
+    --ios-glass-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.42), 0 1px 4px rgba(0, 0, 0, 0.28);
+    --ios-glass-filter: blur(20px) saturate(2.1) brightness(1.06);
+    --ios-glass: var(--ios-glass-bg);
+    --ios-glass-rim: var(--ios-glass-rim-hi);
+    --ios-shadow: rgba(0, 0, 0, 0.42);
+    --wx-battery-knockout: #0b0b0d;
+    --wx-bg-hover: rgba(255, 255, 255, 0.07);
+    --wx-border: rgba(255, 255, 255, 0.13);
+    --wx-border-light: rgba(255, 255, 255, 0.08);
+    --wx-search-bg: rgba(118, 118, 128, 0.24);
+    --wx-bubble-ai: #26262a;
+    --wx-bubble-ai-hover: #323237;
+    --wx-bubble-user: #0a84ff;
+    --wx-accent: #0a84ff;
+    --wx-pill-bg: #0a84ff;
+    --wx-pill-text: #fff;
+    --wx-toolbar-icon: #0a84ff;
+    --wx-thinking: #98989f;
+  }
+}
+
+/* On lock & home screens, status bar icons are white; battery text knocks out dark. */
+.chat-device-screen:is(.is-phone-home, .is-lock-screen) .chat-phone-status {
+  --wx-battery-knockout: #111216;
+}
+
+/* Hide lock/home wallpaper behind opaque in-app views so 1px subpixel corner bleed never appears. */
+.chat-device-screen:not(.is-phone-home):not(.is-lock-screen) .chat-phone-wallpaper {
+  opacity: 0;
+}
+
+/* ==========================================================================
+   Reusable Official iOS 26 Liquid Glass Material Primitives
+   (.ios-glass-pill, .ios-glass-orb, .chat-app-menu, .chat-bottom-tray, .chat-scroll-bottom-pill)
+   ========================================================================== */
+.chat-device-screen :is(.ios-glass-pill, .ios-glass-orb, .chat-app-menu, .chat-bottom-tray, .chat-scroll-bottom-pill) {
+  position: relative;
+  isolation: isolate;
+  border: 0.5px solid var(--ios-glass-rim-stroke) !important;
+  background:
+    radial-gradient(115% 110% at var(--glass-light-x, 28%) var(--glass-light-y, 0%), var(--ios-glass-specular), transparent 58%),
+    linear-gradient(165deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, 0.10) 100%),
+    var(--ios-glass-bg) !important;
+  backdrop-filter: var(--ios-glass-filter) url(#ios-liquid-glass-lens) !important;
+  -webkit-backdrop-filter: var(--ios-glass-filter) !important;
+  box-shadow:
+    inset 0 1px 0.5px var(--ios-glass-inner-top),
+    inset 0 -1px 1.5px var(--ios-glass-inner-bot),
+    var(--ios-glass-shadow) !important;
+}
+
+/* Directional 135deg Specular Rim Bevel (uses ::before so ::after stays free for pointer contact light) */
+.chat-device-screen :is(.ios-glass-pill, .ios-glass-orb, .chat-app-menu, .chat-bottom-tray, .chat-scroll-bottom-pill)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    138deg,
+    var(--ios-glass-rim-hi) 0%,
+    var(--ios-glass-rim-mid) 36%,
+    var(--ios-glass-rim-mid) 64%,
+    var(--ios-glass-rim-lo) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Elevated menus & trays need slightly higher tint for instant text legibility */
+.chat-device-screen :is(.chat-app-menu, .chat-bottom-tray) {
+  background:
+    radial-gradient(125% 115% at var(--glass-light-x, 28%) var(--glass-light-y, 0%), var(--ios-glass-specular), transparent 58%),
+    var(--ios-glass-bg-elevated) !important;
+}
+
+/* ==========================================================================
+   iOS 26 Floating Navigation Bar: Separated Glass Droplets (NO monolithic bar!)
+   ========================================================================== */
+.chat-device-screen .chat-app-navigation {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  margin: 4px 12px 8px;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.chat-device-screen .chat-app-navigation > * {
+  pointer-events: auto;
+}
+
+.chat-device-screen .ios-glass-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 999px !important;
+  color: var(--ios-label) !important;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow:
+    inset 0 1px 0.5px var(--ios-glass-inner-top),
+    inset 0 -1px 1.5px var(--ios-glass-inner-bot),
+    var(--ios-glass-shadow-sm) !important;
+  transition: transform 150ms cubic-bezier(.2, .9, .2, 1), filter 150ms ease;
+}
+
+.chat-device-screen .ios-glass-orb.has-badge {
+  padding: 0 11px 0 8px;
+  gap: 5px;
+}
+
+.chat-device-screen .ios-glass-orb:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.chat-device-screen .ios-glass-title-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  max-width: 58%;
+  padding: 0 16px;
+  border-radius: 999px;
+  color: var(--ios-label);
+}
+
+.chat-device-screen .ios-glass-title-pill.has-avatar {
+  padding: 0 14px 0 7px;
+}
+
+.chat-device-screen .ios-glass-title-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.chat-device-screen .ios-glass-title-pill.has-avatar .ios-glass-title-copy {
+  align-items: flex-start;
+}
+
+/* Immersive full-bleed stage for private & group chats */
+.chat-page-content.is-immersive-chat > .chat-app-navigation {
+  position: absolute;
+  top: 4px;
+  left: 12px;
+  right: 12px;
+  margin: 0;
+}
+
+/* iOS 26 Progressive Scroll Edge Effects (top & bottom soft gradient veil behind floating glass droplets) */
+.chat-page-content.is-immersive-chat:not(.has-custom-wallpaper)::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 62px;
+  background: linear-gradient(
+    180deg,
+    var(--wx-bg) 0%,
+    color-mix(in srgb, var(--wx-bg) 72%, transparent) 48%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 12;
+}
+
+.chat-page-content.is-immersive-chat:not(.has-custom-wallpaper)::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 58px;
+  background: linear-gradient(
+    0deg,
+    var(--wx-bg) 0%,
+    color-mix(in srgb, var(--wx-bg) 68%, transparent) 45%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 12;
+}
+
+.chat-page-content.is-immersive-chat > .chat-composer-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.chat-page-content.is-immersive-chat > .chat-composer-dock > * {
+  pointer-events: auto;
+}
+
+.chat-device-screen .chat-app-menu {
+  padding: 6px !important;
+  border-radius: 24px !important;
+  transform-origin: top right;
+  animation: phone-menu-materialize 220ms cubic-bezier(.2, .9, .2, 1);
+}
+
+.chat-device-screen .chat-app-menu button {
+  border-radius: 17px !important;
+  padding: 10px 12px !important;
+}
+
+/* ===== Conversation List (Home) ===== */
+.chat-device-screen .chat-conversation-search {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 2px 16px 10px !important;
+}
+
+.chat-device-screen .chat-conversation-search > div {
+  border: 0 !important;
+  border-radius: 22px !important;
+  height: 38px !important;
+  padding: 0 13px !important;
+}
+
+.chat-device-screen .chat-conversation-search input {
+  font-size: 14px !important;
+}
+
+.chat-device-screen .chat-conversation-row {
+  padding: 11px 16px !important;
+  margin: 1px 8px;
+  width: calc(100% - 16px) !important;
+  border-radius: 18px;
+  border-bottom: 0 !important;
+}
+
+.chat-device-screen .chat-conversation-row img {
+  border-radius: 50% !important;
+}
+
+/* ===== iMessage Bubble Grouping & Radii ===== */
+.chat-device-screen .chat-thread-bubble {
+  padding: 9px 14px !important;
+  border-radius: 20px !important;
+  box-shadow: none !important;
+  font-size: 15px !important;
+  line-height: 1.48 !important;
+}
+
+.chat-device-screen .chat-thread-bubble.is-user {
+  border-bottom-right-radius: 5px !important;
+}
+.chat-device-screen .chat-thread-bubble.is-user.is-group-next {
+  border-bottom-right-radius: 8px !important;
+}
+.chat-device-screen .chat-thread-bubble.is-user.is-group-prev {
+  border-top-right-radius: 8px !important;
+}
+
+.chat-device-screen .chat-thread-bubble:not(.is-user) {
+  border-bottom-left-radius: 5px !important;
+}
+.chat-device-screen .chat-thread-bubble:not(.is-user).is-group-next {
+  border-bottom-left-radius: 8px !important;
+}
+.chat-device-screen .chat-thread-bubble:not(.is-user).is-group-prev {
+  border-top-left-radius: 8px !important;
+}
+
+.chat-device-screen .chat-bubble-tail {
+  display: none;
+}
+
+/* ==========================================================================
+   iOS 26 Separated Floating Liquid Glass Composer
+   (Standalone Left '+' Glass Orb + Standalone Floating Glass Input Capsule!)
+   ========================================================================== */
+.chat-device-screen .chat-composer {
+  margin: 4px 12px 6px;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+
+.chat-device-screen .chat-composer > * {
+  pointer-events: auto;
+}
+
+.chat-device-screen .chat-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px !important;
+  padding: 0 !important;
+  position: relative;
+}
+
+.chat-device-screen .chat-composer-pill {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  padding: 3px 5px 3px 14px;
+}
+
+.chat-device-screen .chat-composer-pill-inner {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 36px;
+}
+
+.chat-device-screen .vivian-chat-input {
+  border-radius: 0 !important;
+  padding: 7px 2px 7px 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+}
+
+.chat-device-screen .chat-send-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--wx-accent);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 3px 10px rgba(0, 122, 255, 0.35);
+  transition: transform 140ms cubic-bezier(.2, .9, .2, 1), filter 140ms ease;
+}
+
+.chat-device-screen .chat-send-btn:hover {
+  filter: brightness(1.08);
+}
+
+.chat-device-screen .chat-send-btn:active {
+  transform: scale(0.9);
+}
+
+.chat-device-screen .chat-bottom-tray {
+  margin: 0 12px 6px;
+  border-radius: 26px;
+  overflow: hidden;
+  animation: phone-tray-rise 200ms cubic-bezier(.22, 1, .36, 1);
+}
+
+@keyframes phone-tray-rise {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+.chat-device-screen .chat-scroll-bottom-pill {
+  align-self: flex-end;
+  margin: 0 16px 8px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  color: var(--ios-label);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(.2, .9, .2, 1);
+}
+
+.chat-device-screen .chat-scroll-bottom-pill:hover {
+  transform: translateY(-1px);
+}
+
+.chat-device-screen .chat-scroll-bottom-pill:active {
+  transform: scale(0.94);
+}
+
+/* ===== iOS Switch ===== */
+.ios-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 26px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ios-fill);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 180ms ease;
+}
+
+.ios-switch[aria-checked="true"] {
+  background: #34c759;
+}
+
+.ios-switch-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 180ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.ios-switch[aria-checked="true"] .ios-switch-thumb {
+  transform: translateX(18px);
+}
+
+/* ===== Assistant & SNS Subpages ===== */
+.chat-device .chat-device-screen .desktop-assistant {
+  --a-base: var(--ios-content); --a-text: var(--ios-label); --a-dim: var(--ios-secondary);
+  --a-surface: var(--ios-surface); --a-surface-raised: var(--ios-surface); --a-well: var(--ios-fill);
+  --a-rim: #80808a18; --a-rim-strong: #80808a24; --a-inset: none; --a-shadow-1: none;
+  --a-r-lg: 25px; --a-r-md: 18px; --a-accent: #007aff; --a-accent-ink: #fff;
+}
+.chat-device-screen .desktop-assistant .assistant-primary { border-radius: 24px; background: #007aff; color: #fff; box-shadow: inset 0 1px #ffffff4d; }
+.chat-device-screen .sns-subpage { background: var(--ios-content); }
+.chat-device-screen .sns-subpage :is(input, textarea) { border-radius: 15px; }
+.chat-device-screen .sns-subpage .sns-primary { border-radius: 25px; background: var(--wx-accent); color: #fff; border: 0; }
+.chat-device-screen .sns-member input { accent-color: var(--wx-accent); }
+.chat-device-screen .sns-group-row { border-radius: 18px; margin: 1px 8px; width: calc(100% - 16px); }
+
+@keyframes phone-menu-materialize { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-device-screen .chat-app-menu,
+  .chat-device-screen .chat-bottom-tray { animation: none; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .chat-device-screen :is(.ios-glass-pill, .ios-glass-orb, .chat-app-menu, .chat-bottom-tray, .chat-scroll-bottom-pill) {
+    background: var(--ios-surface) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* Contact illumination stays inside the lens; it adds no extra rim or ripple ring. */
+.chat-device [data-glass-surface] { isolation: isolate; }
+.chat-device [data-glass-surface]::after {
+  content: ''; position: absolute; inset: 0; border: 0; border-radius: inherit;
+  pointer-events: none; z-index: 3; opacity: 0;
+  background: radial-gradient(ellipse farthest-corner at var(--glass-contact-x, 50%) var(--glass-contact-y, 50%), #fff6, #ffffff16 45%, transparent 78%);
+  transition: opacity 360ms cubic-bezier(.2,.8,.2,1);
+}
+.chat-device [data-glass-hovered]:not(:disabled, [aria-disabled="true"], [data-glass-pressed])::after {
+  background: radial-gradient(ellipse at 32% 0%, #fff7, #ffffff1f 62%, transparent), linear-gradient(180deg, #ffffff1a, #24304a1a);
+  opacity: .8;
+  transition-duration: 150ms;
+}
+.chat-device [data-glass-surface][data-glass-pressed]::after { opacity: 1; transition-duration: 70ms; }
+/* The individual scale/translate animation must not stack with generic button presses. */
+.chat-device [data-glass-control]:active:not(:disabled) { transform: none; filter: none; }
+.chat-device .phone-home-dock [data-glass-control] .phone-app-art { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-device :is([data-glass-surface], [data-glass-hovered])::after { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .chat-device [data-glass-surface]::after { background: #ffffff16; }
+  .chat-device [data-glass-hovered]:not(:disabled, [aria-disabled="true"], [data-glass-pressed])::after { background: #80808a40; }
+}

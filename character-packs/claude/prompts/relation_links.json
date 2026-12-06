@@ -1,0 +1,22 @@
+[
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "kind": "authored_background"
+  },
+  {
+    "id": "vivian",
+    "name": "Vivian",
+    "kind": "authored_background"
+  },
+  {
+    "id": "nana",
+    "name": "Nana",
+    "kind": "authored_background"
+  },
+  {
+    "id": "chatgpt",
+    "name": "ChatGPT",
+    "kind": "authored_background"
+  }
+]

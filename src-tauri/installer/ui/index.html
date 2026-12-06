@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Vivian 安装程序</title>
+<style>
+  :root {
+    --paper: #faf7f2;
+    --card: #fffdf9;
+    --well: #f3eee6;
+    --line: #e7dfd4;
+    --line-strong: #cfc4b5;
+    --ink: #2f2a25;
+    --soft: #756c62;
+    --muted: #a3998e;
+    --accent: #52677a;
+    --ok: #507a62;
+    --warn: #a6743b;
+    --danger: #b5544e;
+    --sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --serif: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+    --mono: "Cascadia Mono", Consolas, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--paper);
+    border: 1px solid var(--line);
+  }
+
+  /* Minimal Titlebar */
+  .titlebar {
+    height: 40px;
+    padding: 0 10px 0 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .brand img {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+  }
+
+  .brand-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .brand-ver {
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+
+  .win-controls {
+    display: flex;
+    gap: 2px;
+  }
+
+  .win-btn {
+    width: 28px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+  }
+
+  .win-btn:hover {
+    background: var(--well);
+    color: var(--ink);
+  }
+
+  .win-btn.close:hover {
+    background: #d86c66;
+    color: #fff;
+  }
+
+  .win-btn:disabled {
+    opacity: 0.3;
+    pointer-events: none;
+  }
+
+  /* Views */
+  .view {
+    flex: 1;
+    min-height: 0;
+    display: none;
+    flex-direction: column;
+    padding: 8px 26px 20px;
+    animation: fadeIn 0.18s ease;
+  }
+
+  .view.active {
+    display: flex;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  /* Heading */
+  .head-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .heading {
+    font-family: var(--serif);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: var(--ink);
+  }
+
+  .hint-inline {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  /* 5 Character Cards — ultra clean */
+  .char-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .char-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 8px 11px;
+    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    cursor: pointer;
+    transition: border-color 0.15s, transform 0.15s, opacity 0.15s;
+  }
+
+  .char-card:hover {
+    border-color: var(--line-strong);
+    transform: translateY(-1px);
+  }
+
+  .char-card.selected {
+    border-color: var(--ink);
+  }
+
+  .char-card.missing {
+    background: transparent;
+    border-style: dashed;
+  }
+
+  .char-card.missing img {
+    opacity: 0.42;
+    filter: grayscale(40%);
+  }
+
+  .char-check {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transition: opacity 0.14s, background 0.14s;
+  }
+
+  .char-card.selected .char-check {
+    opacity: 1;
+    border-color: var(--ink);
+    background: var(--ink);
+    color: #fffdf9;
+  }
+
+  .char-check svg {
+    width: 9px;
+    height: 9px;
+  }
+
+  .char-card img {
+    width: 54px;
+    height: 54px;
+    border-radius: 12px;
+    object-fit: cover;
+    display: block;
+    margin-bottom: 8px;
+    background: var(--well);
+  }
+
+  .char-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .char-action {
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: var(--muted);
+    background: none;
+    border: none;
+    font-family: inherit;
+    cursor: pointer;
+    padding: 1px 4px;
+    border-radius: 4px;
+    transition: color 0.14s, opacity 0.14s;
+  }
+
+  .char-card:not(.missing) .char-action {
+    opacity: 0;
+  }
+
+  .char-card:not(.missing):hover .char-action {
+    opacity: 1;
+  }
+
+  .char-action:hover {
+    color: var(--ink);
+    text-decoration: underline;
+  }
+
+  /* Slim options & path */
+  .meta-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px dashed var(--line);
+    margin-bottom: auto;
+  }
+
+  .opt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .row-label {
+    font-size: 12px;
+    color: var(--soft);
+    width: 64px;
+    flex-shrink: 0;
+  }
+
+  .opt-pills {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .opt-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    font-size: 12px;
+    color: var(--soft);
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+
+  .opt-pill:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+
+  .opt-pill.selected {
+    border-color: var(--ink);
+    color: var(--ink);
+  }
+
+  .opt-pill.missing {
+    background: transparent;
+    border-style: dashed;
+    color: var(--muted);
+  }
+
+  .pill-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    border: 1.5px solid var(--line-strong);
+    transition: all 0.14s;
+  }
+
+  .opt-pill.selected .pill-dot {
+    border-color: var(--ink);
+    background: var(--ink);
+  }
+
+  .path-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .path-text {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink);
+    padding: 6px 10px;
+    border-radius: 7px;
+    background: var(--well);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .link-btn {
+    border: none;
+    background: none;
+    color: var(--soft);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 6px;
+    transition: color 0.14s, background 0.14s;
+    flex-shrink: 0;
+  }
+
+  .link-btn:hover {
+    color: var(--ink);
+    background: var(--well);
+  }
+
+  /* Footer */
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 14px;
+    margin-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .summary {
+    font-size: 12px;
+    color: var(--soft);
+  }
+
+  .summary.warn {
+    color: var(--warn);
+  }
+
+  .primary-btn {
+    height: 34px;
+    padding: 0 24px;
+    border: none;
+    border-radius: 999px;
+    background: var(--ink);
+    color: #fffdf9;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    letter-spacing: 0.4px;
+    cursor: pointer;
+    transition: opacity 0.14s, transform 0.14s;
+  }
+
+  .primary-btn:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  .primary-btn:disabled {
+    opacity: 0.28;
+    cursor: not-allowed;
+  }
+
+  /* Installing / Complete / Error */
+  .center-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 0 36px;
+  }
+
+  .avatar-parade {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+
+  .parade-item {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    padding: 3px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    animation: bob 2.2s ease-in-out infinite;
+  }
+
+  .parade-item:nth-child(2) { animation-delay: 0.2s; }
+  .parade-item:nth-child(3) { animation-delay: 0.4s; }
+  .parade-item:nth-child(4) { animation-delay: 0.6s; }
+  .parade-item:nth-child(5) { animation-delay: 0.8s; }
+
+  .parade-item img {
+    width: 100%;
+    height: 100%;
+    border-radius: 9px;
+    object-fit: cover;
+    display: block;
+  }
+
+  @keyframes bob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-5px); }
+  }
+
+  .stage-heading {
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+
+  .stage-desc {
+    font-size: 12.5px;
+    color: var(--soft);
+    margin-bottom: 20px;
+    max-width: 420px;
+    line-height: 1.6;
+  }
+
+  .progress-wrap {
+    width: 100%;
+    max-width: 380px;
+  }
+
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--soft);
+    margin-bottom: 7px;
+  }
+
+  .progress-pct {
+    font-family: var(--mono);
+    color: var(--ink);
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--well);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--ink);
+    transition: width 0.25s ease;
+  }
+
+  .stamp {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ok);
+    color: var(--ok);
+    display: grid;
+    place-items: center;
+    margin-bottom: 14px;
+  }
+
+  .stamp.err {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+
+  .launch-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: var(--soft);
+    margin-bottom: 18px;
+    cursor: pointer;
+  }
+
+  .launch-check input {
+    accent-color: var(--ink);
+  }
+
+  .btn-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  /* Drag overlay */
+  .drop-overlay {
+    position: absolute;
+    inset: 40px 0 0 0;
+    background: rgba(250, 247, 242, 0.92);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 30;
+    padding: 20px;
+  }
+
+  .drop-overlay.active {
+    display: flex;
+  }
+
+  .drop-box {
+    width: 100%;
+    height: 100%;
+    border: 1.5px dashed var(--line-strong);
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    color: var(--soft);
+  }
+
+  /* Toast */
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 62px;
+    transform: translate(-50%, 6px);
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--ink);
+    color: #fffdf9;
+    font-size: 11.5px;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.18s ease;
+    z-index: 40;
+    max-width: 85%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="titlebar" id="titlebar">
+    <div class="brand">
+      <img src="/assets/icon.png" alt="Vivian" />
+      <span class="brand-name">Vivian</span>
+      <span class="brand-ver" id="versionBadge">1.0.19</span>
+    </div>
+    <div class="win-controls">
+      <button class="win-btn" id="btnMin" title="最小化" aria-label="最小化">
+        <svg width="10" height="10" viewBox="0 0 12 12"><rect x="1.5" y="5.5" width="9" height="1.2" rx="0.6" fill="currentColor"/></svg>
+      </button>
+      <button class="win-btn close" id="btnClose" title="关闭" aria-label="关闭">
+        <svg width="10" height="10" viewBox="0 0 12 12"><path d="M2.2 2.2L9.8 9.8M9.8 2.2L2.2 9.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Setup -->
+  <div class="view active" id="viewSetup">
+    <div class="head-row">
+      <div class="heading">选择桌宠</div>
+      <div class="hint-inline">可拖入角色 ZIP</div>
+    </div>
+
+    <div class="char-grid" id="charGrid"></div>
+
+    <div class="meta-rows">
+      <div class="opt-row">
+        <span class="row-label">可选资源</span>
+        <div class="opt-pills" id="resPills"></div>
+      </div>
+      <div class="path-row">
+        <span class="row-label">安装位置</span>
+        <span class="path-text" id="installDirText"></span>
+        <button class="link-btn" id="btnBrowseDir" type="button">更改</button>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="summary" id="summaryText"></div>
+      <button class="primary-btn" id="btnInstall" disabled>安装</button>
+    </div>
+  </div>
+
+  <!-- Installing -->
+  <div class="view" id="viewInstalling">
+    <div class="center-stage">
+      <div class="avatar-parade" id="paradeBox"></div>
+      <div class="stage-heading">正在安装</div>
+      <div class="progress-wrap" style="margin-top:16px;">
+        <div class="progress-meta">
+          <span id="stageText">正在准备...</span>
+          <span class="progress-pct" id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Complete -->
+  <div class="view" id="viewComplete">
+    <div class="center-stage">
+      <div class="stamp">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      </div>
+      <div class="stage-heading">安装完成</div>
+      <div class="stage-desc" id="completeDesc"></div>
+      <label class="launch-check" id="launchLabel">
+        <input type="checkbox" id="chkLaunch" checked />
+        <span>立即启动 Vivian</span>
+      </label>
+      <button class="primary-btn" id="btnFinish">完成</button>
+    </div>
+  </div>
+
+  <!-- Error -->
+  <div class="view" id="viewError">
+    <div class="center-stage">
+      <div class="stamp err">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </div>
+      <div class="stage-heading">安装失败</div>
+      <div class="stage-desc" id="errorText"></div>
+      <div class="btn-row">
+        <button class="link-btn" id="btnErrClose">退出</button>
+        <button class="primary-btn" id="btnRetry">返回</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="drop-overlay" id="dropOverlay">
+    <div class="drop-box">松开以导入 ZIP</div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+  const state = {
+    version: "1.0.19",
+    installDir: "",
+    previewMode: false,
+    installing: false,
+    characters: [],
+    resources: [],
+  };
+
+  function post(payload) {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  }
+
+  let toastTimer = null;
+  function showToast(message) {
+    const el = document.getElementById("toast");
+    el.textContent = message;
+    el.className = "toast show";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function showView(id) {
+    for (const el of document.querySelectorAll(".view")) {
+      el.classList.toggle("active", el.id === id);
+    }
+    const busy = id === "viewInstalling";
+    state.installing = busy;
+    document.getElementById("btnClose").disabled = busy;
+  }
+
+  function render() {
+    document.getElementById("versionBadge").textContent = state.version;
+    document.getElementById("installDirText").textContent = state.installDir;
+    document.getElementById("installDirText").title = state.installDir;
+
+    const charGrid = document.getElementById("charGrid");
+    charGrid.innerHTML = "";
+    for (const ch of state.characters) {
+      const hasFile = Boolean(ch.path);
+      const card = document.createElement("div");
+      card.className = "char-card" + (ch.checked && hasFile ? " selected" : "") + (!hasFile ? " missing" : "");
+      card.title = hasFile ? ch.path : "选择 " + ch.filename;
+
+      card.innerHTML = `
+        <div class="char-check">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 8.5 6.5 12 13 4.5"/></svg>
+        </div>
+        <img src="/assets/${ch.id}.webp" alt="${ch.name}" />
+        <div class="char-name">${ch.name}</div>
+        <button class="char-action" type="button">${hasFile ? "更换" : "选择 ZIP"}</button>
+      `;
+
+      card.addEventListener("click", (e) => {
+        if (e.target.closest(".char-action")) return;
+        if (hasFile) {
+          ch.checked = !ch.checked;
+          render();
+        } else {
+          post({ cmd: "browseCharacter", id: ch.id });
+        }
+      });
+
+      card.querySelector(".char-action").addEventListener("click", (e) => {
+        e.stopPropagation();
+        post({ cmd: "browseCharacter", id: ch.id });
+      });
+
+      charGrid.appendChild(card);
+    }
+
+    const resPills = document.getElementById("resPills");
+    resPills.innerHTML = "";
+    for (const res of state.resources) {
+      const hasFile = Boolean(res.path);
+      const shortLabel = res.label.replace(/包$/, "");
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "opt-pill" + (res.checked && hasFile ? " selected" : "") + (!hasFile ? " missing" : "");
+      pill.title = hasFile ? res.path : "选择 " + res.filename;
+      pill.innerHTML = `<span class="pill-dot"></span><span>${shortLabel}${hasFile ? "" : "（选择 ZIP）"}</span>`;
+
+      pill.addEventListener("click", () => {
+        if (hasFile) {
+          res.checked = !res.checked;
+          render();
+        } else {
+          post({ cmd: "browseResource", id: res.id });
+        }
+      });
+
+      resPills.appendChild(pill);
+    }
+
+    const chosenChars = state.characters.filter((c) => c.checked && c.path);
+    const chosenRes = state.resources.filter((r) => r.checked && r.path);
+    const summary = document.getElementById("summaryText");
+    const btnInstall = document.getElementById("btnInstall");
+
+    if (chosenChars.length === 0) {
+      summary.textContent = "请至少选择 1 位桌宠";
+      summary.className = "summary warn";
+      btnInstall.disabled = true;
+    } else {
+      const extra = chosenRes.length > 0 ? ` · ${chosenRes.length} 项资源` : "";
+      summary.textContent = `已选 ${chosenChars.length} 位桌宠${extra}`;
+      summary.className = "summary";
+      btnInstall.disabled = false;
+    }
+  }
+
+  document.getElementById("titlebar").addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.target.closest(".win-controls")) return;
+    post({ cmd: "drag" });
+  });
+
+  document.getElementById("btnMin").addEventListener("click", () => post({ cmd: "minimize" }));
+  document.getElementById("btnClose").addEventListener("click", () => {
+    if (!state.installing) post({ cmd: "close" });
+  });
+  document.getElementById("btnBrowseDir").addEventListener("click", () => {
+    post({ cmd: "browseInstallDir", current: state.installDir });
+  });
+
+  document.getElementById("btnInstall").addEventListener("click", () => {
+    const chosenChars = state.characters.filter((c) => c.checked && c.path);
+    const chosenRes = state.resources.filter((r) => r.checked && r.path);
+    if (chosenChars.length === 0) return;
+
+    document.getElementById("paradeBox").innerHTML = chosenChars
+      .map((c) => `<div class="parade-item"><img src="/assets/${c.id}.webp" alt="${c.name}" /></div>`)
+      .join("");
+
+    document.getElementById("progressFill").style.width = "4%";
+    document.getElementById("progressPct").textContent = "4%";
+    document.getElementById("stageText").textContent = "正在准备...";
+    showView("viewInstalling");
+
+    post({
+      cmd: "startInstall",
+      installDir: state.installDir,
+      characters: chosenChars.map((c) => ({ id: c.id, path: c.path })),
+      resources: chosenRes.map((r) => ({ id: r.id, path: r.path })),
+    });
+  });
+
+  document.getElementById("btnFinish").addEventListener("click", () => {
+    if (!state.previewMode && document.getElementById("chkLaunch").checked) {
+      post({ cmd: "launchApp", installDir: state.installDir });
+    } else {
+      post({ cmd: "close" });
+    }
+  });
+
+  document.getElementById("btnRetry").addEventListener("click", () => showView("viewSetup"));
+  document.getElementById("btnErrClose").addEventListener("click", () => post({ cmd: "close" }));
+
+  window.__onInstallerEvent = function (evt) {
+    const { type, data } = evt || {};
+    if (type === "init") {
+      state.version = data.version;
+      state.installDir = data.installDir;
+      state.previewMode = Boolean(data.previewMode);
+      state.characters = data.characters || [];
+      state.resources = data.resources || [];
+      render();
+    } else if (type === "characterSelected") {
+      const ch = state.characters.find((c) => c.id === data.id);
+      if (ch) {
+        ch.path = data.path;
+        ch.checked = true;
+        render();
+      }
+    } else if (type === "resourceSelected") {
+      const res = state.resources.find((r) => r.id === data.id);
+      if (res) {
+        res.path = data.path;
+        res.checked = true;
+        render();
+      }
+    } else if (type === "installDirSelected") {
+      state.installDir = data.installDir;
+      render();
+    } else if (type === "dragHover") {
+      if (!state.installing) {
+        document.getElementById("dropOverlay").classList.toggle("active", Boolean(data.active));
+      }
+    } else if (type === "filesDropped") {
+      if (state.installing) return;
+      let count = 0;
+      for (const item of data.characters || []) {
+        const ch = state.characters.find((c) => c.id === item.id);
+        if (ch) { ch.path = item.path; ch.checked = true; count++; }
+      }
+      for (const item of data.resources || []) {
+        const res = state.resources.find((r) => r.id === item.id);
+        if (res) { res.path = item.path; res.checked = true; count++; }
+      }
+      render();
+      if (count > 0) showToast(`已导入 ${count} 个 ZIP`);
+      else if (data.unmatched && data.unmatched.length > 0) showToast(`文件名不匹配：${data.unmatched[0]}`);
+    } else if (type === "installProgress") {
+      const pct = Math.max(0, Math.min(100, Number(data.percent || 0)));
+      document.getElementById("progressFill").style.width = pct + "%";
+      document.getElementById("progressPct").textContent = pct + "%";
+      if (data.stage) document.getElementById("stageText").textContent = data.stage;
+    } else if (type === "installComplete") {
+      document.getElementById("completeDesc").textContent = data.installDir;
+      document.getElementById("launchLabel").style.display = data.previewMode ? "none" : "";
+      showView("viewComplete");
+    } else if (type === "installError") {
+      document.getElementById("errorText").textContent = data.message || "安装失败";
+      showView("viewError");
+    } else if (type === "toast") {
+      showToast(data.message);
+    }
+  };
+
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => e.preventDefault());
+
+  post({ cmd: "ready" });
+</script>
+</body>
+</html>

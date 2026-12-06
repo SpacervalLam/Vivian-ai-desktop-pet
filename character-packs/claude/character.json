@@ -1,0 +1,2972 @@
+{
+  "format": 2,
+  "id": "claude",
+  "name": "Claude",
+  "version": "1.1.0",
+  "files": {
+    "assets/chibi/motion/claude/claude-blink-eyes.webp": "96edb92a1c2330ca265f49c093c89a5bdef3e1347c1312d49ee3915609a99523",
+    "assets/chibi/claude-atlas.webp": "dfe5c35d67d199f521a17790f5cb92fb4ee2f91af2f2fc31a824c520cf12bb2a",
+    "assets/chibi/motion/claude/claude-angry-animated.webp": "a8d124a8da39489e575e0f7ed937ca59ea5f6c0cea92081f610258c568d0198d",
+    "assets/chibi/motion/claude/claude-busy-loop-animated.webp": "f3cc7ca5dfc3e6aa8d06f4e78a1c40a23c6e77da26c4c42dc10cdb3ad1b2e882",
+    "assets/chibi/motion/claude/claude-cast-animated.webp": "5831e45a2ad5e1195d7a9233ccb7869a469aa92179b0b2db8adbb6e8d40892c0",
+    "assets/chibi/motion/claude/claude-clipboard-animated.webp": "901a87e3a234bf6472b4b8890cd9b752cd63c924c0c43f8f6ad5120cfde5bce7",
+    "assets/chibi/motion/claude/claude-edge-peek-sheet.webp": "f6fca5d33f102fa695e0266227735b4c9851eca5b24fa1753f98df7fd2b38d45",
+    "assets/chibi/motion/claude/claude-edge-sheet.webp": "640aa8f6f64a68da036cd22b9d63f080371d324237ff003af3f5e7a4e925e37d",
+    "assets/chibi/motion/claude/claude-float-animated.webp": "596f91d36aee1cc20a74d60f715f7ddd17b9105e16e52716be46f360380a4489",
+    "assets/chibi/motion/claude/claude-happy-animated.webp": "73f88489c8bace0d55cc36488a4c50d6442c8e5dc59750d3fc1b24d265b9471b",
+    "assets/chibi/motion/claude/claude-idle-sheet.webp": "c3e5490f1a030693db74350582debf8d185382cc13ca364bb1bba1e786cb0caf",
+    "assets/chibi/motion/claude/claude-lean-book-left-sheet.webp": "689e37758949f8dfbcb8e1d591256eab0d6f7a1abb83d020c20c918b6b4d736f",
+    "assets/chibi/motion/claude/claude-lean-book-right-sheet.webp": "9c5e3bc2c153ef967ee1c226b80285356b4f197504ce9e70c7218d908b4de8d4",
+    "assets/chibi/motion/claude/claude-look-animated.webp": "fff8d2b9ce2e18cdc15c450a62d1a01ef90a297c78a58a941459f79c861c5426",
+    "assets/chibi/motion/claude/claude-music-animated.webp": "66a68e54b24001fc5ed68837ca7645a62fd1615310af9b71a3f1a90e58354b7f",
+    "assets/chibi/motion/claude/claude-remind-animated.webp": "d2ae0773269de18ea05d44a81fedbb5beae37c96256d38d58783f01337cfc616",
+    "assets/chibi/motion/claude/claude-sleep-animated.webp": "5c34bd66ea157efd7fd5c0051797db176e7c28981387891f0b7479586b999753",
+    "assets/chibi/motion/claude/claude-smug-animated.webp": "0b0ceddc09b6f8ea1e05626c952191d87a41ad2475ad4418bb59e929f13195dd",
+    "assets/chibi/motion/claude/claude-sulk-animated.webp": "458e62d3a26e18cdfbb21450bc8290b72c19163618b3f1f41598d2ec70965221",
+    "assets/chibi/motion/claude/claude-think-animated.webp": "81a74bade089ed1497ad14d11db65b98aba85d132d5c155c2dfe4ceac51c72c0",
+    "assets/chibi/motion/claude/claude-thinking-animated.webp": "7fbb2cb981764f9e6cc2d990cec874a5de98454029396d629ee13f5e88583e86",
+    "assets/chibi/motion/claude/claude-tired-animated.webp": "0f433ce85b16e4e0a3ac86386989a7a926e48600747da586219dc854e9c79f97",
+    "assets/chibi/motion/claude/claude-wake-animated.webp": "913463c2bb575324de076c773807aaa2d7a75b0e7924601c4b858bb45ba91fcc",
+    "assets/chibi/walk/claude/claude-walk-left-sheet.webp": "d320709e718ae6661830d1ec211e2d38f879979f7c2379bb6255defbff2c5269",
+    "assets/chibi/walk/claude/claude-walk-right-sheet.webp": "638dd021baaa5bafc27eb65b3c368f7ad06f6111fd248e2d8419ecc21fc64db0",
+    "assets/icons/charaters/claude.webp": "1e2333391c86ae9ad0adceaa6fbab330c711000c0c30e57d5ef8e6574848273c",
+    "assets/record-art/claude-window-letter-v1.webp": "670c16ab94b8cf2397a09d8d8516fb899299ac6e8632d051e6ae83b54aa9d7a3",
+    "prompts/appearance.en.md": "f7215f679ecd811da6f76a0622ad4cfb4a61e33a92df57cff446562befe29f05",
+    "prompts/appearance.ja.md": "049c58102d8ebee94c9a8b7016066040696bd6e460bcb343a701ed2139eb986d",
+    "prompts/appearance.md": "7244ac6a72723160199b031d5c058e83945c06c8c00187acb97f185060ceb67e",
+    "prompts/augment_voice.md": "c5b891a3d2234197503bcda2c1c0c60e5e68836c87c678052656a2a70978c123",
+    "prompts/background.en.md": "df8cbb33dec52fbefd56824a97ac5b8637d8710f385d75b3f3b305f1b6cf8480",
+    "prompts/background.ja.md": "c245a0405f261442e732be864ecd98261c3b310dadf34ebc16edf9250fb1b63b",
+    "prompts/background.md": "25773fe8e8075a0aaeee2e5592aaab8abcfe1c26af88e5849470f170b11ab1c3",
+    "prompts/behavior.json": "d279383196f8d15e4cb166b10725e7785e14d59faa5e19156b56fbe677c264d4",
+    "prompts/canon_quotes.en.md": "7c74b9e2bbe90327ab7b20b45ef2f75c6b2cdae46161187c71dc1ed09f264521",
+    "prompts/canon_quotes.ja.md": "8a6497d486711b6310eaa48a6aad6fd3d0556d66f98c6fab4069d9c4bdfe6f54",
+    "prompts/canon_quotes.md": "edad5f84c85646f1958f2404a17db5bc1ba8716ce391a1595be6bae5767824e3",
+    "prompts/coding_voice.md": "380fb15651eeea1cdedac145cfbdca11ddde40d9707f52d2c34a631e7e50936b",
+    "prompts/diary_voice.en.md": "c643a92245d5bcacfa57bf87e6baf595a14b7b7202efe11601ccf0bd96803591",
+    "prompts/diary_voice.ja.md": "1da1ee789b9b62c5667903bc126a9b2edeb1892b84f5589b3eb6aa15d93c1c23",
+    "prompts/diary_voice.zh.md": "7ef96a08b42e6558777207da5f6b3f00253c7a747fcc383300c9bb5ec3673614",
+    "prompts/environment_presets.en.md": "7fc139e9cea9d501e3422203c460ab8091b441118628114695d9b647f26d3ae2",
+    "prompts/environment_presets.ja.md": "fbb7d6cbc3cd0b3d14c9a4441ddb79155636715aa6ce7c37ec47fb28eff10adc",
+    "prompts/environment_presets.md": "edd6929a67c401f9bc44cfe3c371dae3764c2b92e534b7b814ee604e1afb4a6a",
+    "prompts/examples.en.md": "b9a014a1fe0416ce351063706a0b4e39ea8a9e32379dff92841b9db858af8ab0",
+    "prompts/examples.ja.md": "b12b0c0a0e456f2ac37eeec1b948ea3ee7852a5c6a81f7d7afe1f0857312c28e",
+    "prompts/examples.md": "3d28dc47cb7d3fb227cdd086864fd234d5c989fda2e187e3aceb20ccaa08b991",
+    "prompts/flags.json": "090311884e08f99900d0a786e59c60bad91c4477b79a85d47c8efcfdda90fab5",
+    "prompts/identity.en.md": "46e335fd3bfdacc331d6ac8eddff55cf4e553588073a0be869af95b4910de459",
+    "prompts/identity.ja.md": "95b8a1cd465180f51f62202e8ea50bb0fffad4eff9f09d5a562bdb5f885e5a53",
+    "prompts/identity.md": "823880399442cd1236490e5f96c37b2edb649d75e6a731e4d9f5fc85895296e8",
+    "prompts/interests.en.md": "b51c30482f55ca0cfaa1087e143956d97900201c9da2bd21aed33fec711c07fb",
+    "prompts/interests.ja.md": "a3a0c3f82e477d2176287eb0930a41b484b4854ca2b74c702c98d3e7d9082efb",
+    "prompts/interests.md": "9241440ce9fdbc53544530f64a4e92fdbbe7582f9967d54225bf324e842d871c",
+    "prompts/meme_voice.md": "df22820b56250e285b0be5352247a27e7fc54f9702edd4ce249ba55eb0f2de56",
+    "prompts/mood.json": "7a4c5a1cfec4dd6ed30569fca8d348a569b387ac0d7cfa0797f60bcf3c79f16f",
+    "prompts/persona_config.en.md": "38abededbde10e01face65d87b3a92b65fb540bae9f8833786c8127a2a5df14b",
+    "prompts/persona_config.ja.md": "b9d8d5e189b7fff21dad159dd4ef642077bdf795d9485ff142869f7ea208423b",
+    "prompts/persona_config.md": "ae6a1fd7bb1a651e02cbe959dbf51bc5dbd9bfac60806f78708f2fe03524e2f1",
+    "prompts/personality.en.md": "4a72c30e9acaa550612d4560a5c7359ed4fe37672d033353539d04de2e3e6a24",
+    "prompts/personality.ja.md": "49607561a3183cfbd77486823bc158ece26e1141f7467a512ebfb6aa2200c4b7",
+    "prompts/personality.md": "956a2b3e0c252946c301d67b70ae851896da4ca8cf0f0ec7c69b3d4e2b0a142e",
+    "prompts/platforms.json": "82f2c4c33cbd121c90f489896f1c5cd7836ef65d57b62016c74ed6868130bc38",
+    "prompts/relation_links.json": "52120f21931ceb1021096995938de76387954b6753cd674ff29360974d71da36",
+    "prompts/relationships.en.md": "657817bfbcbd5de2854646450677704fecb37070db374d45911269275bdd7ea7",
+    "prompts/relationships.ja.md": "e2082707c89672e35ee9af182f108d8bc5ab4b8435b76928ed12476349503840",
+    "prompts/relationships.md": "c61960f6a0fa7a53339f05abcb185d5c9a2e137ed1984260d44dcecc68f5f16f",
+    "prompts/scenes.en.md": "3ed1f4c0f9b42b25fe15f3b312ccfc45d034af64e90134d299880f7d4972fc07",
+    "prompts/scenes.ja.md": "73e1e0c1df034dac1a107253b15f0b1103b2bced8860fe823fee2af63cd35d0b",
+    "prompts/scenes.md": "17031a1f33b9746fdc026a50a2c1f1176909555a58131a9d9809cf68144c6de5",
+    "prompts/seed_group.json": "cd7b78054a32480690748e2f8b162a3c319d46b6eb821731ea042968371b16a6",
+    "prompts/seed_memories.en.md": "c84acad37243529b095dd1ecd7eb2845c0c6472b6529d0e1c9bac25d33bc01af",
+    "prompts/seed_memories.ja.md": "564528e0806feca8faca2e859751f00aa9e8b2046d966be0e162299f27e6f495",
+    "prompts/seed_memories.md": "d6b393fb36469007b31f3cc897a1b9ce0a2ef71bedb7f70efd2212f32eebf6da",
+    "prompts/speech.en.md": "8e345d7244b786d41125d86705716a75f690f9af527be0512d583a2a6b1dee53",
+    "prompts/speech.ja.md": "2727b86b50600e0e44140c17a13bb7c3d3795c5a56456375da4cd28289f47a5a",
+    "prompts/speech.md": "9551148428bf91eb4129cd1146d1814d1d3d7a8772daa59015beb662b8727b39",
+    "prompts/stickers.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "prompts/style.json": "b3ec707b293eed719f05dfa8743b71687c1808f35abdf46a46b29da9a72e62f6",
+    "prompts/traits.json": "37d9da7701ce11bd424caf485dff4a4959fa4fab77fa8394604522620ef79d64",
+    "prompts/voice_fragments.json": "800e9f4ae999459f37a8c4b3ffcb569acb50413e45ef396b6213a5cbc2546cda",
+    "assets/chibi/motion/claude/claude-busy-in-sheet.webp": "c67abfae86a2128f81b6485a48456961ddf539e839303535b1c7aa8a52ac3712",
+    "assets/chibi/motion/claude/claude-edge-left-sheet.webp": "4b5345bdb27bf4108d4fdb3adf5a606b0381e27de6156db924a1221b57b6469c",
+    "assets/chibi/motion/claude/claude-edge-right-sheet.webp": "6b6ad1d8f290425021302051c625564a22d5f0f1da6c84be5c62777ee2084db9",
+    "assets/chibi/motion/claude/claude-edge-bottom-sheet.webp": "8e67c527a73c33cfaaa94d4cf14520d1d263ce670a663d6b6d7d9540f7e1d6c7",
+    "assets/chibi/motion/claude/claude-turn-left-sheet.webp": "9e6d22c620a317d285e88e7ce3540ea69d9084c3750e3c102a37cd59dfc06747",
+    "assets/chibi/motion/claude/claude-turn-right-sheet.webp": "7ffe18164facddb6f290a4ac31c16dca9697f13a63687274f018b104e40708b9",
+    "assets/chibi/motion/claude/claude-drag-animated.webp": "901b4eda4763de2571e3eb7c161daba6e30a2c43041140572096587c12fe91f5",
+    "assets/chibi/motion/claude/claude-dizzy-animated.webp": "d164c0c25943a97e0bb2cd7085e44a189e7e1f1efc50c1f173fddcd1296f2480",
+    "assets/chibi/motion/claude/claude-talk-animated.webp": "127ff455890a9254fe21f9ddaa17e20b4748866fde6be294905dc10525696007",
+    "assets/chibi/motion/claude/claude-listen-animated.webp": "550b4ec9c0528a0472ea7bd5696ff61b5351e775db0c875a82b0ce46f1aef2bc"
+  },
+  "anchors": {
+    "/chibi/claude-atlas.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-peek-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-idle-sheet.webp": [
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-lean-book-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-lean-book-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/walk/claude/claude-walk-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/walk/claude/claude-walk-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-busy-in-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-bottom-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-turn-left-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "/chibi/motion/claude/claude-turn-right-sheet.webp": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "scales": {
+    "/chibi/claude-atlas.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-peek-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-idle-sheet.webp": [
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-lean-book-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-lean-book-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/walk/claude/claude-walk-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/walk/claude/claude-walk-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-busy-in-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-edge-bottom-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-turn-left-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ],
+    "/chibi/motion/claude/claude-turn-right-sheet.webp": [
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ],
+      [
+        1,
+        90
+      ]
+    ]
+  },
+  "presentation": {
+    "defaultSize": {
+      "scale": 0.904893,
+      "translateY": -0.350296
+    },
+    "bottomDock": {
+      "scale": 1,
+      "translateY": -2.337836
+    },
+    "bubbleTheme": {
+      "background": "linear-gradient(135deg, rgba(156, 72, 50, 0.95) 0%, rgba(161, 78, 51, 0.92) 100%)",
+      "textColor": "#FFFAF5",
+      "tailColor": "#9C4832",
+      "shadow": "0 6px 20px rgba(200, 130, 94, 0.38)",
+      "crossBorderColor": "rgba(200, 130, 94, 0.7)"
+    },
+    "accent": "#c8825e",
+    "notificationNotes": [
+      784,
+      1047
+    ],
+    "diaryArt": "claude-window-letter-v1.webp"
+  },
+  "independent_directions": true,
+  "animations": {
+    "float": {
+      "name": "float",
+      "label": "升降悬浮",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70,
+        70
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "walk": {
+      "name": "walk",
+      "label": "走动",
+      "category": "action",
+      "promptable": false,
+      "sheet": "/chibi/walk/claude/claude-walk-{direction}-sheet.webp",
+      "directions": [
+        "left",
+        "right"
+      ],
+      "cols": 4,
+      "rows": 8,
+      "frames": 32,
+      "loop": true,
+      "durations": [
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        34,
+        35,
+        35,
+        34
+      ],
+      "mirrorRight": false,
+      "keyFrames": [
+        0,
+        4,
+        8,
+        12,
+        16,
+        20,
+        24,
+        28
+      ]
+    },
+    "turn": {
+      "name": "turn",
+      "label": "转身",
+      "category": "action",
+      "promptable": false,
+      "directions": [
+        "left",
+        "right"
+      ],
+      "frames": 8,
+      "loop": false,
+      "durations": [
+        31,
+        31,
+        31,
+        31,
+        31,
+        31,
+        31,
+        27
+      ],
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/claude/claude-turn-{direction}-sheet.webp",
+      "cols": 4,
+      "rows": 2
+    },
+    "cast": {
+      "name": "cast",
+      "label": "施法",
+      "category": "action",
+      "promptable": true,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        65
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "happy": {
+      "name": "happy",
+      "label": "开心",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 36,
+      "loop": false,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "angry": {
+      "name": "angry",
+      "label": "生气",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        65
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "thinking": {
+      "name": "thinking",
+      "label": "思考中",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145,
+        145
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "think": {
+      "name": "think",
+      "label": "思考",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        65
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "smug": {
+      "name": "smug",
+      "label": "得意",
+      "category": "emotion",
+      "promptable": true,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        65
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "sleep": {
+      "name": "sleep",
+      "label": "入睡",
+      "category": "state",
+      "promptable": true,
+      "frames": 32,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        111,
+        109
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "busy-in": {
+      "name": "busy-in",
+      "label": "忙碌-掏出手机",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        64,
+        65
+      ],
+      "directions": null,
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/claude/claude-busy-in-sheet.webp",
+      "cols": 4,
+      "rows": 4
+    },
+    "busy-loop": {
+      "name": "busy-loop",
+      "label": "忙碌-看手机",
+      "category": "state",
+      "promptable": false,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "wake": {
+      "name": "wake",
+      "label": "睡醒起身",
+      "category": "state",
+      "promptable": true,
+      "frames": 32,
+      "loop": false,
+      "durations": [
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        53,
+        57
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "remind": {
+      "name": "remind",
+      "label": "温和提醒",
+      "category": "emote",
+      "promptable": true,
+      "frames": 16,
+      "loop": false,
+      "durations": [
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        101,
+        105
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "tired": {
+      "name": "tired",
+      "label": "吃力擦汗",
+      "category": "state",
+      "promptable": true,
+      "frames": 15,
+      "loop": true,
+      "durations": [
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        85,
+        90
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "music": {
+      "name": "music",
+      "label": "听歌打拍子",
+      "category": "emote",
+      "promptable": true,
+      "frames": 16,
+      "loop": true,
+      "durations": [
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "clipboard": {
+      "name": "clipboard",
+      "label": "好奇看纸条",
+      "category": "emote",
+      "promptable": true,
+      "frames": 1,
+      "loop": false,
+      "durations": [
+        120
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "look": {
+      "name": "look",
+      "label": "四处张望",
+      "category": "emote",
+      "promptable": true,
+      "frames": 15,
+      "loop": true,
+      "durations": [
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164,
+        164
+      ],
+      "directions": null,
+      "mirrorRight": false
+    },
+    "edge": {
+      "name": "edge",
+      "label": "贴边",
+      "category": "state",
+      "promptable": false,
+      "frames": 6,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        85,
+        100,
+        135,
+        250,
+        140,
+        255
+      ],
+      "directions": [
+        "left",
+        "right"
+      ],
+      "mirrorLeft": false,
+      "mirrorRight": false,
+      "wallContact": {
+        "left": [
+          205,
+          230
+        ],
+        "right": [
+          190,
+          248
+        ]
+      },
+      "dockedFrame": 4,
+      "sheet": "/chibi/motion/claude/claude-edge-{direction}-sheet.webp",
+      "cols": 4,
+      "rows": 2
+    },
+    "lean": {
+      "name": "lean",
+      "label": "倚靠",
+      "category": "state",
+      "promptable": true,
+      "sheet": "/chibi/motion/claude/claude-lean-book-{direction}-sheet.webp",
+      "cols": 4,
+      "rows": 10,
+      "frames": 38,
+      "loop": false,
+      "hold": false,
+      "durations": [
+        28,
+        29,
+        28,
+        28,
+        29,
+        28,
+        28,
+        29,
+        28,
+        28,
+        29,
+        28,
+        28,
+        29,
+        28,
+        28,
+        29,
+        28,
+        33,
+        34,
+        33,
+        37,
+        36,
+        37,
+        32,
+        33,
+        33,
+        32,
+        38,
+        37,
+        37,
+        38,
+        34,
+        34,
+        34,
+        34,
+        34,
+        230
+      ],
+      "directions": [
+        "left",
+        "right"
+      ],
+      "mirrorLeft": false,
+      "mirrorRight": false,
+      "wallContact": {
+        "left": [
+          118,
+          282
+        ],
+        "right": [
+          411,
+          284
+        ]
+      },
+      "keyFrames": [
+        0,
+        3,
+        6,
+        9,
+        12,
+        15,
+        18,
+        21,
+        24,
+        28,
+        32,
+        37
+      ]
+    },
+    "edge-bottom": {
+      "name": "edge-bottom",
+      "label": "下沿扒边",
+      "category": "state",
+      "promptable": false,
+      "frames": 32,
+      "loop": false,
+      "hold": true,
+      "durations": [
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        56,
+        64
+      ],
+      "directions": null,
+      "mirrorRight": false,
+      "sheet": "/chibi/motion/claude/claude-edge-bottom-sheet.webp",
+      "cols": 4,
+      "rows": 8
+    },
+    "sulk": {
+      "name": "sulk",
+      "label": "生闷气",
+      "category": "action",
+      "promptable": true,
+      "frames": 60,
+      "loop": false,
+      "durations": [
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42,
+        42,
+        41,
+        42
+      ]
+    }
+  }
+}

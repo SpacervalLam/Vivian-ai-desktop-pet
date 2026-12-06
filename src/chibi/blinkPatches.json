@@ -1,0 +1,140 @@
+{
+  "vivian:idle": {
+    "x": 170,
+    "y": 154,
+    "row": 0,
+    "rows": 3
+  },
+  "vivian:edge": {
+    "x": 127,
+    "y": 162,
+    "row": 1,
+    "rows": 3
+  },
+  "vivian:edge-bottom": {
+    "x": 170,
+    "y": 162,
+    "row": 2,
+    "rows": 3
+  },
+  "nana:idle": {
+    "x": 188,
+    "y": 152,
+    "row": 0,
+    "rows": 6
+  },
+  "nana:edge:left": {
+    "x": 231,
+    "y": 165,
+    "row": 1,
+    "rows": 6
+  },
+  "nana:edge:right": {
+    "x": 110,
+    "y": 169,
+    "row": 2,
+    "rows": 6
+  },
+  "nana:edge-bottom": {
+    "x": 177,
+    "y": 158,
+    "row": 3,
+    "rows": 6
+  },
+  "nana:lean:left": {
+    "x": 163,
+    "y": 165,
+    "row": 4,
+    "rows": 6
+  },
+  "nana:lean:right": {
+    "x": 168,
+    "y": 167,
+    "row": 5,
+    "rows": 6
+  },
+  "claude:idle": {
+    "x": 182,
+    "y": 126,
+    "row": 0,
+    "rows": 6
+  },
+  "claude:edge:left": {
+    "x": 165,
+    "y": 116,
+    "row": 1,
+    "rows": 6
+  },
+  "claude:edge:right": {
+    "x": 107,
+    "y": 116,
+    "row": 2,
+    "rows": 6
+  },
+  "claude:edge-bottom": {
+    "x": 178,
+    "y": 132,
+    "row": 3,
+    "rows": 6
+  },
+  "claude:lean:left": {
+    "x": 154,
+    "y": 128,
+    "row": 4,
+    "rows": 6
+  },
+  "claude:lean:right": {
+    "x": 213,
+    "y": 128,
+    "row": 5,
+    "rows": 6
+  },
+  "deepseek:idle": {
+    "x": 188,
+    "y": 144,
+    "row": 0,
+    "rows": 3
+  },
+  "deepseek:edge": {
+    "x": 248,
+    "y": 173,
+    "row": 1,
+    "rows": 3
+  },
+  "deepseek:edge-bottom": {
+    "x": 183,
+    "y": 367,
+    "row": 2,
+    "rows": 3
+  },
+  "chatgpt:idle": {
+    "x": 168,
+    "y": 164,
+    "row": 0,
+    "rows": 5
+  },
+  "chatgpt:edge:left": {
+    "x": 223,
+    "y": 174,
+    "row": 1,
+    "rows": 5
+  },
+  "chatgpt:edge:right": {
+    "x": 122,
+    "y": 174,
+    "row": 2,
+    "rows": 5
+  },
+  "chatgpt:edge-bottom": {
+    "x": 174,
+    "y": 158,
+    "row": 3,
+    "rows": 5
+  },
+  "chatgpt:lean:left": {
+    "x": 120,
+    "y": 159,
+    "row": 4,
+    "rows": 5
+  }
+}

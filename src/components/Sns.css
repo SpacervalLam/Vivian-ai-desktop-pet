@@ -1,0 +1,98 @@
+/* SNS 子页与 SNS 群聊页（统一 iOS 液态玻璃与 Inset Grouped 视觉规范） */
+.sns-subpage { position:relative; flex:1; min-height:0; display:flex; flex-direction:column; background:var(--wx-bg); color:var(--wx-text); font-family:inherit; }
+/* 群聊覆盖层嵌入 iPhone 屏幕安全区内，保留顶部状态栏/灵动岛与底部 Home Indicator */
+.sns-page { position:absolute; inset:54px 0 24px; z-index:25; display:flex; flex-direction:column; min-height:0; background:var(--wx-bg); color:var(--wx-text); font-family:inherit; }
+.sns-glass-header { position:absolute !important; top:4px; left:12px; right:12px; margin:0 !important; display:flex; align-items:center; justify-content:space-between; }
+.sns-header-pill strong { font-size:15px; font-weight:650; line-height:1.18; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sns-header-pill small { font-size:10.5px; color:var(--wx-text-secondary); line-height:1.18; }
+.sns-subpage button { font-family:inherit; cursor:pointer; border:0; border-radius:10px; color:var(--wx-text); background:var(--wx-bg-active); padding:9px 12px; }
+.sns-page button:disabled,.sns-subpage button:disabled { opacity:.45; cursor:default; }
+
+/* ── 子页表单：iOS Inset Grouped 分组卡片 ── */
+.sns-form { flex:1; min-height:0; overflow:auto; padding:18px 16px 32px; }
+.sns-card { background:var(--wx-bg-surface); border-radius:16px; padding:0 15px; margin:0 0 18px; border:0.5px solid var(--wx-border-light); }
+.sns-card-title { margin:0; padding:12px 0 4px; font-size:13px; font-weight:500; color:var(--wx-text-secondary); }
+.sns-field { display:block; margin:0; padding:11px 0; font-size:13px; font-weight:500; color:var(--wx-text-secondary); }
+.sns-field + .sns-field,.sns-card-title + .sns-member,.sns-member + .sns-member,.sns-field + .sns-hint-inline,.sns-hint-inline + .sns-field { border-top:0.5px solid var(--wx-border-light); }
+.sns-field + .sns-hint-inline { padding-top:10px; }
+.sns-form input:not([type=checkbox]),.sns-form textarea { display:block; box-sizing:border-box; width:100%; font:inherit; color:var(--wx-text); background:transparent; border:0; border-radius:0; padding:7px 0 0; margin:0; outline:none; }
+.sns-form input::placeholder,.sns-form textarea::placeholder { color:var(--wx-text-tertiary); }
+.sns-form input[readonly] { opacity:.65; }
+.sns-form textarea { resize:none; line-height:1.6; min-height:150px; }
+
+/* 头像区 */
+.sns-avatar-editor { display:flex; align-items:center; gap:18px; margin:0 0 18px; }
+.sns-subpage .sns-avatar,.sns-subpage .sns-upload { flex-shrink:0; width:72px; height:72px; border-radius:50%; padding:0; }
+.sns-subpage .sns-avatar { border:0; background:none; overflow:hidden; }
+.sns-subpage .sns-avatar img { display:block; width:100%; height:100%; object-fit:cover; }
+.sns-subpage .sns-avatar:active { opacity:.85; }
+.sns-subpage .sns-upload { display:grid; place-items:center; border:1px dashed var(--wx-icon); background:var(--wx-bg-active); color:var(--wx-icon); transition:background .15s ease; }
+.sns-subpage .sns-upload:hover { background:var(--wx-bg-hover); }
+.sns-file-input { display:none; }
+
+/* 群成员选择 */
+.sns-member { display:flex; align-items:center; gap:12px; margin:0; padding:11px 0; font-size:15px; font-weight:400; color:var(--wx-text); }
+.sns-member img { width:36px; height:36px; border-radius:50%; object-fit:cover; flex-shrink:0; }
+.sns-member span { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sns-member input { margin:0 0 0 auto; width:18px; height:18px; accent-color:var(--wx-accent, #007aff); flex-shrink:0; }
+
+/* 群聊设置页：成员网格 */
+.sns-member-grid { display:grid; grid-template-columns:repeat(5,1fr); gap:16px 6px; margin:0 0 20px; }
+.sns-grid-cell { display:flex; flex-direction:column; align-items:center; gap:6px; min-width:0; }
+.sns-grid-cell img { width:48px; height:48px; border-radius:50%; object-fit:cover; }
+.sns-grid-cell span { max-width:100%; font-size:11px; line-height:1.3; color:var(--wx-text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sns-subpage .sns-grid-add { width:48px; height:48px; padding:0; border-radius:50%; border:1px dashed var(--wx-icon); background:transparent; color:var(--wx-icon); display:grid; place-items:center; }
+.sns-subpage .sns-grid-add:hover { background:var(--wx-bg-active); }
+.sns-settings-row { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 0; margin:0; font-size:15px; font-weight:400; color:var(--wx-text); }
+.sns-settings-row input { flex:1; min-width:0; text-align:right; font-size:15px; }
+
+.sns-subpage .sns-primary { display:inline-flex; align-items:center; justify-content:center; gap:8px; width:100%; height:46px; border-radius:24px; border:0; background:var(--wx-accent, #007aff); color:#fff; font-size:16px; font-weight:600; }
+.sns-subpage .sns-primary:active { filter:brightness(0.95); }
+.sns-hint { color:var(--wx-text-secondary); font-size:12px; line-height:1.6; margin:5px 0 18px; }
+.sns-hint-inline { margin:0; padding:0 0 12px; }
+.sns-error { color:#ff453a; font-size:12.5px; line-height:1.5; padding:8px 14px; margin:0 12px 6px; border-radius:12px; background:rgba(255,69,58,0.1); overflow-wrap:anywhere; }
+.sns-delete { margin:20px 0 0; padding-top:16px; border-top:0.5px solid var(--wx-border-light); }
+.sns-delete-hint { margin:0 0 10px; color:var(--wx-text-secondary); font-size:12px; line-height:1.7; }
+.sns-delete-actions { display:flex; gap:12px; }
+.sns-delete-actions button { flex:1; height:46px; border-radius:23px; font-size:15px; font-weight:500; padding:0; background:var(--wx-bg-surface); border:0.5px solid var(--wx-border-light); text-align:center; }
+.sns-delete-actions button:active { opacity:.7; }
+.sns-subpage .sns-danger { color:#ff453a; }
+.sns-subpage .sns-ghost { color:var(--wx-text); }
+
+/* 头像大图预览 */
+.sns-avatar-modal { position:absolute; inset:0; z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:28px; background:rgba(0,0,0,.92); }
+.sns-avatar-modal-img { max-width:76%; max-height:60%; border-radius:18px; object-fit:contain; }
+.sns-subpage .sns-avatar-modal-action { padding:11px 28px; border-radius:23px; background:rgba(255,255,255,.14); color:#fff; font-size:15px; }
+.sns-subpage .sns-avatar-modal-action:hover { background:rgba(255,255,255,.22); }
+
+/* ── 群聊页（SnsGroupChat：iMessage 液态玻璃形态） ── */
+.sns-transcript { flex:1; min-height:0; overflow:auto; padding:66px 14px 76px; }
+.sns-older-btn { padding:5px 14px; border-radius:999px; border:0.5px solid var(--wx-border); background:var(--wx-bg-surface); color:var(--wx-text-secondary); font-size:12px; cursor:pointer; }
+.sns-message { display:flex; gap:8px; margin:0 0 12px; align-items:flex-end; }
+.sns-message.is-grouped { margin-bottom:4px; }
+.sns-message.user { flex-direction:row-reverse; }
+.sns-message img.sns-speaker-avatar { width:32px; height:32px; border-radius:50%; object-fit:cover; flex-shrink:0; box-shadow:0 0 0 0.5px var(--wx-border); }
+.sns-avatar-spacer { width:32px; height:32px; flex-shrink:0; }
+.sns-message>div { max-width:76%; min-width:0; display:flex; flex-direction:column; align-items:flex-start; }
+.sns-message.user>div { align-items:flex-end; }
+.sns-message small { display:block; font-size:11px; color:var(--wx-text-tertiary); margin:0 6px 3px; }
+.sns-bubble { background:var(--wx-bubble-ai); color:var(--wx-bubble-ai-text); border-radius:20px 20px 20px 5px; padding:9px 14px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; line-height:1.48; }
+.sns-message.is-grouped .sns-bubble { border-bottom-left-radius:8px; }
+.sns-message.user .sns-bubble { background:var(--wx-bubble-user, #007aff); color:#fff; border-radius:20px 20px 5px 20px; }
+.sns-message.user.is-grouped .sns-bubble { border-bottom-right-radius:8px; }
+.sns-bubble img { display:block; max-width:100%; max-height:220px; border-radius:14px; margin-bottom:4px; }
+.sns-page .sns-input { position:absolute; left:12px; right:12px; bottom:6px; z-index:16; padding:0; pointer-events:none; }
+.sns-input-row { display:flex; gap:8px; align-items:flex-end; pointer-events:none; }
+.sns-input-row > * { pointer-events:auto; }
+.sns-attach-orb { color:var(--wx-toolbar-icon, #007aff) !important; }
+.sns-composer-pill { flex:1; min-width:0; border-radius:24px; padding:3px 5px 3px 13px; display:flex; flex-direction:column; }
+.sns-composer-pill-inner { display:flex; align-items:center; gap:6px; min-height:36px; }
+.sns-input textarea { flex:1; min-width:0; box-sizing:border-box; font:inherit; font-size:13.5px; line-height:20px; color:var(--wx-text); background:transparent; border:0; border-radius:0; padding:8px 0; margin:0; resize:none; height:36px; min-height:36px; max-height:96px; outline:none; }
+.sns-send-circle:disabled { background:var(--wx-bg-active) !important; color:var(--wx-text-tertiary) !important; box-shadow:none !important; cursor:default; }
+.sns-image-draft { display:flex; justify-content:space-between; align-items:center; font-size:12px; padding:4px 10px 6px; color:var(--wx-text-secondary); }
+.sns-image-draft button { width:22px; height:22px; border-radius:50%; border:0; background:var(--wx-bg-active); color:var(--wx-text); display:grid; place-items:center; padding:0; cursor:pointer; }
+.sns-group-row { display:flex; width:100%; gap:12px; align-items:center; padding:11px 16px; background:transparent; border:0; text-align:left; color:var(--wx-text); cursor:pointer; font:inherit; transition:background .15s ease; }
+.sns-group-row:hover { background:var(--wx-bg-hover); }
+.sns-group-icon { width:46px; height:46px; display:grid; place-items:center; border-radius:50%; background:linear-gradient(145deg,#5ac8fa,#007aff); color:white; font-size:22px; flex-shrink:0; box-shadow:inset 0 1px 0 rgba(255,255,255,.35); }
+.sns-group-row strong { font-size:15px; font-weight:600; }
+.sns-group-row small { display:block; color:var(--wx-text-secondary); font-size:12.5px; margin-top:3px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

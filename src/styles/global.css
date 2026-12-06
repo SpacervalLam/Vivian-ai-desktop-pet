@@ -1,0 +1,803 @@
+@font-face {
+  font-family: 'Ma Shan Zheng';
+  src: url('/fonts/ma-shan-zheng.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* ===== CSS Reset ===== */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  filter: brightness(0.95);
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  outline: none;
+  border: none;
+  background: none;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+/* ===== Base ===== */
+body {
+  background: transparent;
+  margin: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: system-ui, -apple-system, 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#root {
+  position: relative;
+}
+
+/* ===== Theme Variables ===== */
+:root {
+  --scrapbook-font: 'Ma Shan Zheng', 'STKaiti', 'KaiTi', '楷体', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --ease-spring: cubic-bezier(0.34, 1.46, 0.64, 1);
+  --ease-spring-soft: cubic-bezier(0.22, 1.18, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --accent: #537D96;
+  --bg-overlay: rgba(30, 30, 40, 0.95);
+  --text-primary: #ffffff;
+  --text-secondary: rgba(255, 255, 255, 0.65);
+  --text-tertiary: rgba(255, 255, 255, 0.4);
+  --separator: rgba(255, 255, 255, 0.1);
+  --error: #ff6b6b;
+  --success: #51cf66;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+
+/* ===== 清新手账贴纸色板（低饱和插画风，深色默认） =====
+   心智观察器 + 设置窗共用；浅色跟随/强制覆盖见下 */
+:root {
+  --sticker-pink: #E8A9A2;
+  --sticker-pink-soft: rgba(232, 169, 162, 0.16);
+  --sticker-lilac: #B9A7D9;
+  --sticker-lilac-soft: rgba(185, 167, 217, 0.16);
+  --sticker-mint: #8FC0A9;
+  --sticker-mint-soft: rgba(143, 192, 169, 0.16);
+  --sticker-sky: #8FB4CC;
+  --sticker-sky-soft: rgba(143, 180, 204, 0.16);
+  --sticker-butter: #D8B45F;
+  --sticker-butter-soft: rgba(216, 180, 95, 0.18);
+  --sticker-peach: #D98E7A;
+  --sticker-peach-soft: rgba(217, 142, 122, 0.16);
+  --sticker-paper-card: #FBF7EE;
+  --sticker-paper-edge: #F0E9DB;
+}
+
+/* ===== 微信聊天窗口主题变量（深色默认，跟随系统浅色切换） ===== */
+:root {
+  --wx-bg: #111111;
+  --wx-bg-surface: #1C1C1E;
+  --wx-bg-elevated: #2C2C2E;
+  --wx-bg-hover: rgba(255, 255, 255, 0.04);
+  --wx-bg-active: rgba(255, 255, 255, 0.08);
+  --wx-text: #E7E7E7;
+  --wx-text-secondary: rgba(255, 255, 255, 0.4);
+  --wx-text-tertiary: rgba(255, 255, 255, 0.3);
+  --wx-icon: #8C8C8C;
+  --wx-toolbar-icon: #E7E7E7;
+  --wx-border: rgba(255, 255, 255, 0.08);
+  --wx-border-light: rgba(255, 255, 255, 0.04);
+  --wx-search-bg: rgba(255, 255, 255, 0.06);
+  --wx-bubble-user: #95EC69;
+  --wx-bubble-user-text: #000000;
+  --wx-bubble-ai: #3D3D3D;
+  --wx-bubble-ai-hover: #3A3A3A;
+  --wx-bubble-ai-text: #E7E7E7;
+  --wx-bubble-error: #3D2222;
+  --wx-input-bg: #2C2C2E;
+  --wx-phone-border: rgba(255, 255, 255, 0.18);
+  --wx-shadow: rgba(0, 0, 0, 0.2);
+  --wx-code-bg: #1F1F1F;
+  --wx-code-inline: #FF6B8A;
+  --wx-home-indicator: rgba(255, 255, 255, 0.3);
+  --wx-overlay: rgba(0, 0, 0, 0.5);
+  --wx-placeholder: #8C8C8C;
+  --wx-cursor: #E7E7E7;
+  --wx-thinking: #8e8e93;
+  --wx-menu-shadow: rgba(0, 0, 0, 0.5);
+  --wx-recording-bg: rgba(255, 69, 58, 0.14);
+  --wx-recording-bg-hover: rgba(255, 69, 58, 0.2);
+  --wx-btn-disabled: #3A3A3C;
+  --wx-menu-bg: rgba(40, 40, 40, 0.92);
+  --wx-pill-bg: #3A3A3C;
+  --wx-pill-text: #D0D0D0;
+}
+
+/* 跟随系统浅色（data-theme="dark" 强制深色时跳过；两个浅色块须保持同步） */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    /* 清新贴纸色板 · 浅色（低饱和、轻盈明亮） */
+    --sticker-pink: #F2C4BE;
+    --sticker-pink-soft: rgba(242, 196, 190, 0.5);
+    --sticker-lilac: #D5C6EA;
+    --sticker-lilac-soft: rgba(213, 198, 234, 0.5);
+    --sticker-mint: #B6D8C3;
+    --sticker-mint-soft: rgba(182, 216, 195, 0.5);
+    --sticker-sky: #B7D2E2;
+    --sticker-sky-soft: rgba(183, 210, 226, 0.5);
+    --sticker-butter: #E9CD8D;
+    --sticker-butter-soft: rgba(233, 205, 141, 0.55);
+    --sticker-peach: #EDB49F;
+    --sticker-peach-soft: rgba(237, 180, 159, 0.5);
+    --sticker-paper-card: #FFFDF6;
+    --sticker-paper-edge: #F0E9DB;
+    --wx-bg: #EDEDED;
+    --wx-bg-surface: #F7F7F7;
+    --wx-bg-elevated: #FFFFFF;
+    --wx-bg-hover: rgba(0, 0, 0, 0.04);
+    --wx-bg-active: rgba(0, 0, 0, 0.08);
+    --wx-text: #111111;
+    --wx-text-secondary: rgba(0, 0, 0, 0.4);
+    --wx-text-tertiary: rgba(0, 0, 0, 0.3);
+    --wx-icon: #666666;
+    --wx-toolbar-icon: #181818;
+    --wx-border: rgba(0, 0, 0, 0.08);
+    --wx-border-light: rgba(0, 0, 0, 0.04);
+    --wx-search-bg: rgba(0, 0, 0, 0.05);
+    --wx-bubble-user: #95EC69;
+    --wx-bubble-user-text: #000000;
+    --wx-bubble-ai: #FFFFFF;
+    --wx-bubble-ai-hover: #F2F2F2;
+    --wx-bubble-ai-text: #111111;
+    --wx-bubble-error: #FFF0F0;
+    --wx-input-bg: #FFFFFF;
+    --wx-phone-border: rgba(0, 0, 0, 0.12);
+    --wx-shadow: rgba(0, 0, 0, 0.06);
+    --wx-code-bg: #F5F5F5;
+    --wx-code-inline: #E01E5A;
+    --wx-home-indicator: rgba(0, 0, 0, 0.2);
+    --wx-overlay: rgba(0, 0, 0, 0.3);
+    --wx-placeholder: #999999;
+    --wx-cursor: #111111;
+    --wx-thinking: #999999;
+    --wx-menu-shadow: rgba(0, 0, 0, 0.15);
+    --wx-recording-bg: rgba(255, 69, 58, 0.1);
+    --wx-recording-bg-hover: rgba(255, 69, 58, 0.16);
+    --wx-btn-disabled: #D1D1D6;
+    --wx-menu-bg: rgba(255, 255, 255, 0.92);
+    --wx-pill-bg: #D6D6D6;
+    --wx-pill-text: #111111;
+  }
+}
+
+/* 强制浅色（设置中选择"浅色"时由 JS 设置 data-theme="light"） */
+:root[data-theme="light"] {
+  /* 清新贴纸色板 · 浅色（低饱和、轻盈明亮） */
+  --sticker-pink: #F2C4BE;
+  --sticker-pink-soft: rgba(242, 196, 190, 0.5);
+  --sticker-lilac: #D5C6EA;
+  --sticker-lilac-soft: rgba(213, 198, 234, 0.5);
+  --sticker-mint: #B6D8C3;
+  --sticker-mint-soft: rgba(182, 216, 195, 0.5);
+  --sticker-sky: #B7D2E2;
+  --sticker-sky-soft: rgba(183, 210, 226, 0.5);
+  --sticker-butter: #E9CD8D;
+  --sticker-butter-soft: rgba(233, 205, 141, 0.55);
+  --sticker-peach: #EDB49F;
+  --sticker-peach-soft: rgba(237, 180, 159, 0.5);
+  --sticker-paper-card: #FFFDF6;
+  --sticker-paper-edge: #F0E9DB;
+  --wx-bg: #EDEDED;
+  --wx-bg-surface: #F7F7F7;
+  --wx-bg-elevated: #FFFFFF;
+  --wx-bg-hover: rgba(0, 0, 0, 0.04);
+  --wx-bg-active: rgba(0, 0, 0, 0.08);
+  --wx-text: #111111;
+  --wx-text-secondary: rgba(0, 0, 0, 0.4);
+  --wx-text-tertiary: rgba(0, 0, 0, 0.3);
+  --wx-icon: #666666;
+  --wx-toolbar-icon: #181818;
+  --wx-border: rgba(0, 0, 0, 0.08);
+  --wx-border-light: rgba(0, 0, 0, 0.04);
+  --wx-search-bg: rgba(0, 0, 0, 0.05);
+  --wx-bubble-user: #95EC69;
+  --wx-bubble-user-text: #000000;
+  --wx-bubble-ai: #FFFFFF;
+  --wx-bubble-ai-hover: #F2F2F2;
+  --wx-bubble-ai-text: #111111;
+  --wx-bubble-error: #FFF0F0;
+  --wx-input-bg: #FFFFFF;
+  --wx-phone-border: rgba(0, 0, 0, 0.12);
+  --wx-shadow: rgba(0, 0, 0, 0.06);
+  --wx-code-bg: #F5F5F5;
+  --wx-code-inline: #E01E5A;
+  --wx-home-indicator: rgba(0, 0, 0, 0.2);
+  --wx-overlay: rgba(0, 0, 0, 0.3);
+  --wx-placeholder: #999999;
+  --wx-cursor: #111111;
+  --wx-thinking: #999999;
+  --wx-menu-shadow: rgba(0, 0, 0, 0.15);
+  --wx-recording-bg: rgba(255, 69, 58, 0.1);
+  --wx-recording-bg-hover: rgba(255, 69, 58, 0.16);
+  --wx-btn-disabled: #D1D1D6;
+  --wx-menu-bg: rgba(255, 255, 255, 0.92);
+  --wx-pill-bg: #D6D6D6;
+  --wx-pill-text: #111111;
+}
+
+/* ===== 设置 / 笔记本面板主题变量（暖纸暗调，深色默认） ===== */
+:root {
+  --panel-bg: #231E1A;
+  --panel-surface: #2D2722;
+  --panel-card: #332C26;
+  --panel-elevated: #38312A;
+  --panel-bg-hover: rgba(236, 226, 212, 0.06);
+  --panel-bg-active: rgba(236, 226, 212, 0.11);
+  --panel-bg-surface: rgba(236, 226, 212, 0.045);
+  --panel-bg-surface-elevated: rgba(236, 226, 212, 0.08);
+  --panel-bar-bg: rgba(236, 226, 212, 0.07);
+  --panel-text: #EDE5D8;
+  --panel-text-secondary: rgba(237, 229, 216, 0.68);
+  --panel-text-tertiary: rgba(237, 229, 216, 0.46);
+  --panel-text-quaternary: rgba(237, 229, 216, 0.3);
+  --panel-accent: #8FB4CC;
+  --panel-accent-bright: #C5DCEB;
+  --panel-accent-muted: rgba(143, 180, 204, 0.2);
+  --panel-accent-soft: rgba(143, 180, 204, 0.11);
+  --panel-border: rgba(236, 226, 212, 0.13);
+  --panel-border-hover: rgba(236, 226, 212, 0.26);
+  --panel-border-light: rgba(236, 226, 212, 0.07);
+  --panel-border-strong: rgba(236, 226, 212, 0.34);
+  --panel-toggle-off: #463D34;
+  --panel-tag-bg: #362F28;
+  --panel-danger: #D87764;
+  --panel-success: #7FA986;
+  --panel-warning: #E0AC63;
+  --panel-info: #8FB4CC;
+  --panel-shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.22);
+  --panel-shadow-card: 0 4px 14px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24);
+  --panel-shadow-elevated: 0 14px 36px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.34);
+  --panel-dots: rgba(236, 226, 212, 0.065);
+  --panel-selected-bg: #8FB4CC;
+  --panel-selected-text: #1B1612;
+  --panel-input-bg: #25201B;
+  --panel-overlay: rgba(18, 14, 10, 0.62);
+  --panel-scrollbar: rgba(236, 226, 212, 0.16);
+  --panel-scrollbar-hover: rgba(236, 226, 212, 0.3);
+  --panel-sidebar-bg: #29231E;
+  --panel-sidebar-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  --panel-subtle-bg: rgba(236, 226, 212, 0.045);
+  --panel-subtle-border: rgba(236, 226, 212, 0.1);
+  --panel-grid-line: rgba(143, 180, 204, 0.12);
+  --panel-axis-line: rgba(236, 226, 212, 0.2);
+}
+
+/* 面板浅色：跟随系统 */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --panel-bg: #F4EFE6;
+    --panel-surface: #FCF9F3;
+    --panel-card: #FFFFFF;
+    --panel-elevated: #FFFDF9;
+    --panel-bg-hover: rgba(54, 46, 38, 0.05);
+    --panel-bg-active: rgba(54, 46, 38, 0.09);
+    --panel-bg-surface: rgba(54, 46, 38, 0.035);
+    --panel-bg-surface-elevated: rgba(54, 46, 38, 0.06);
+    --panel-bar-bg: rgba(252, 249, 243, 0.78);
+    --panel-text: #2A2520;
+    --panel-text-secondary: #544C44;
+    --panel-text-tertiary: #7B7166;
+    --panel-text-quaternary: #9E9489;
+    --panel-accent: #4E7A94;
+    --panel-accent-bright: #3B6077;
+    --panel-accent-muted: rgba(78, 122, 148, 0.18);
+    --panel-accent-soft: rgba(78, 122, 148, 0.09);
+    --panel-border: #DFD7C8;
+    --panel-border-hover: #C9BEA9;
+    --panel-border-light: #EAE3D6;
+    --panel-border-strong: #B8AC97;
+    --panel-toggle-off: #D6CEC0;
+    --panel-tag-bg: #F0EADF;
+    --panel-danger: #B84233;
+    --panel-success: #4A7A58;
+    --panel-warning: #B47C24;
+    --panel-info: #4E7A94;
+    --panel-shadow-subtle: 0 1px 2px rgba(42, 37, 32, 0.05), 0 1px 3px rgba(42, 37, 32, 0.04);
+    --panel-shadow-card: 0 4px 16px rgba(42, 37, 32, 0.06), 0 1px 3px rgba(42, 37, 32, 0.04);
+    --panel-shadow-elevated: 0 14px 36px rgba(42, 37, 32, 0.13), 0 4px 12px rgba(42, 37, 32, 0.07);
+    --panel-dots: rgba(83, 125, 150, 0.11);
+    --panel-selected-bg: #4E7A94;
+    --panel-selected-text: #FFFDF9;
+    --panel-input-bg: #F7F3EB;
+    --panel-overlay: rgba(39, 33, 28, 0.34);
+    --panel-scrollbar: rgba(42, 37, 32, 0.16);
+    --panel-scrollbar-hover: rgba(42, 37, 32, 0.28);
+    --panel-sidebar-bg: #EFE9DD;
+    --panel-sidebar-shadow: 0 4px 16px rgba(42, 37, 32, 0.08);
+    --panel-subtle-bg: rgba(42, 37, 32, 0.035);
+    --panel-subtle-border: rgba(42, 37, 32, 0.08);
+    --panel-grid-line: rgba(78, 122, 148, 0.16);
+    --panel-axis-line: rgba(42, 37, 32, 0.14);
+  }
+}
+
+/* 面板浅色：强制（与跟随系统暖纸青蓝调保持统一） */
+:root[data-theme="light"] {
+  --panel-bg: #F4EFE6;
+  --panel-surface: #FCF9F3;
+  --panel-card: #FFFFFF;
+  --panel-elevated: #FFFDF9;
+  --panel-bg-hover: rgba(54, 46, 38, 0.05);
+  --panel-bg-active: rgba(54, 46, 38, 0.09);
+  --panel-bg-surface: rgba(54, 46, 38, 0.035);
+  --panel-bg-surface-elevated: rgba(54, 46, 38, 0.06);
+  --panel-bar-bg: rgba(252, 249, 243, 0.78);
+  --panel-text: #2A2520;
+  --panel-text-secondary: #544C44;
+  --panel-text-tertiary: #7B7166;
+  --panel-text-quaternary: #9E9489;
+  --panel-accent: #4E7A94;
+  --panel-accent-bright: #3B6077;
+  --panel-accent-muted: rgba(78, 122, 148, 0.18);
+  --panel-accent-soft: rgba(78, 122, 148, 0.09);
+  --panel-border: #DFD7C8;
+  --panel-border-hover: #C9BEA9;
+  --panel-border-light: #EAE3D6;
+  --panel-border-strong: #B8AC97;
+  --panel-toggle-off: #D6CEC0;
+  --panel-tag-bg: #F0EADF;
+  --panel-danger: #B84233;
+  --panel-success: #4A7A58;
+  --panel-warning: #B47C24;
+  --panel-info: #4E7A94;
+  --panel-shadow-subtle: 0 1px 2px rgba(42, 37, 32, 0.05), 0 1px 3px rgba(42, 37, 32, 0.04);
+  --panel-shadow-card: 0 4px 16px rgba(42, 37, 32, 0.06), 0 1px 3px rgba(42, 37, 32, 0.04);
+  --panel-shadow-elevated: 0 14px 36px rgba(42, 37, 32, 0.13), 0 4px 12px rgba(42, 37, 32, 0.07);
+  --panel-dots: rgba(83, 125, 150, 0.11);
+  --panel-selected-bg: #4E7A94;
+  --panel-selected-text: #FFFDF9;
+  --panel-input-bg: #F7F3EB;
+  --panel-overlay: rgba(39, 33, 28, 0.34);
+  --panel-scrollbar: rgba(42, 37, 32, 0.16);
+  --panel-scrollbar-hover: rgba(42, 37, 32, 0.28);
+  --panel-sidebar-bg: #EFE9DD;
+  --panel-sidebar-shadow: 0 4px 16px rgba(42, 37, 32, 0.08);
+  --panel-subtle-bg: rgba(42, 37, 32, 0.035);
+  --panel-subtle-border: rgba(42, 37, 32, 0.08);
+  --panel-grid-line: rgba(78, 122, 148, 0.16);
+  --panel-axis-line: rgba(42, 37, 32, 0.14);
+}
+
+/* ===== 图谱可视化主题变量（深色默认：暖墨纸，与心智观察器一致） ===== */
+:root {
+  --graph-paper: #1E1A16;
+  --graph-card: #2B241E;
+  --graph-ink: #E8E0D2;
+  --graph-ink-soft: #B8AC9A;
+  --graph-ink-faint: rgba(232, 224, 210, 0.14);
+  --graph-stamp-red: #E58A7A;
+  --graph-grid: rgba(216, 204, 180, 0.07);
+  --graph-card-92: rgba(43, 36, 30, 0.92);
+  --graph-card-50: rgba(43, 36, 30, 0.5);
+  --graph-ink-25: rgba(232, 224, 210, 0.25);
+  --graph-ink-30: rgba(232, 224, 210, 0.3);
+  --graph-stamp-85: rgba(229, 138, 122, 0.85);
+  --graph-pastel-target: 30, 26, 22;
+  --graph-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --graph-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.5);
+  --graph-shadow-lg: 0 3px 14px rgba(0, 0, 0, 0.55);
+  --graph-border: rgba(232, 224, 210, 0.18);
+  --graph-line: rgba(143, 180, 204, 0.18);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --graph-paper: #F8F3E7;
+    --graph-card: #FFFDF6;
+    --graph-ink: #3B3428;
+    --graph-ink-soft: #8A7F6C;
+    --graph-ink-faint: rgba(59, 52, 40, 0.14);
+    --graph-stamp-red: #C9403A;
+    --graph-grid: rgba(122, 158, 199, 0.18);
+    --graph-card-92: rgba(255, 253, 246, 0.92);
+    --graph-card-50: rgba(255, 253, 246, 0.5);
+    --graph-ink-25: rgba(59, 52, 40, 0.25);
+    --graph-ink-30: rgba(59, 52, 40, 0.3);
+    --graph-stamp-85: rgba(201, 64, 58, 0.85);
+    --graph-pastel-target: 250, 245, 235;
+    --graph-shadow-sm: 0 1px 3px rgba(59, 52, 40, 0.12);
+    --graph-shadow-md: 0 2px 8px rgba(59, 52, 40, 0.12);
+    --graph-shadow-lg: 0 3px 14px rgba(59, 52, 40, 0.10);
+    --graph-border: rgba(59, 52, 40, 0.22);
+    --graph-line: rgba(122, 158, 199, 0.22);
+  }
+}
+
+:root[data-theme="light"] {
+  --graph-paper: #F8F3E7;
+  --graph-card: #FFFDF6;
+  --graph-ink: #3B3428;
+  --graph-ink-soft: #8A7F6C;
+  --graph-ink-faint: rgba(59, 52, 40, 0.14);
+  --graph-stamp-red: #C9403A;
+  --graph-grid: rgba(122, 158, 199, 0.18);
+  --graph-card-92: rgba(255, 253, 246, 0.92);
+  --graph-card-50: rgba(255, 253, 246, 0.5);
+  --graph-ink-25: rgba(59, 52, 40, 0.25);
+  --graph-ink-30: rgba(59, 52, 40, 0.3);
+  --graph-stamp-85: rgba(201, 64, 58, 0.85);
+  --graph-pastel-target: 250, 245, 235;
+  --graph-shadow-sm: 0 1px 3px rgba(59, 52, 40, 0.12);
+  --graph-shadow-md: 0 2px 8px rgba(59, 52, 40, 0.12);
+  --graph-shadow-lg: 0 3px 14px rgba(59, 52, 40, 0.10);
+  --graph-border: rgba(59, 52, 40, 0.22);
+  --graph-line: rgba(122, 158, 199, 0.22);
+}
+
+/* ===== 手帐风格（Scrapbook）工具类 ===== */
+.scrapbook {
+  --sb-bg: var(--panel-bg);
+  --sb-bg-card: var(--panel-surface);
+  --sb-bg-header: var(--panel-elevated);
+  --sb-text: var(--panel-text);
+  --sb-text-secondary: var(--panel-text-secondary);
+  --sb-text-tertiary: var(--panel-text-tertiary);
+  --sb-border: var(--panel-border-strong);
+  --sb-border-light: var(--panel-border);
+  --sb-accent: #537D96;
+  --sb-accent-warm: #8B2C1F;
+  --sb-error: var(--panel-danger);
+  --sb-warning: var(--panel-warning);
+  --sb-tag-yellow: #F6EEDD;
+  --sb-tag-green: #E3EDE4;
+  --sb-tag-gray: var(--panel-tag-bg);
+  --sb-tag-blue: #E3ECF2;
+  --sb-shadow: var(--panel-shadow-card);
+  --text-primary: var(--panel-text);
+  --text-secondary: var(--panel-text-secondary);
+  --text-tertiary: var(--panel-text-tertiary);
+  --separator: var(--panel-border);
+  --accent: #537D96;
+}
+
+
+/* .scrapbook 容器内统一清新圆润控件 */
+.scrapbook button,
+.scrapbook input,
+.scrapbook select,
+.scrapbook textarea {
+  border-radius: 12px;
+}
+.scrapbook hr {
+  border: none;
+  border-top: 2px dashed var(--panel-border);
+  margin: 16px 0;
+}
+
+.scrapbook .vivian-scroll::-webkit-scrollbar { width: 6px; }
+.scrapbook .vivian-scroll::-webkit-scrollbar-track { background: transparent; }
+.scrapbook .vivian-scroll::-webkit-scrollbar-thumb { background: var(--panel-scrollbar); border-radius: 3px; }
+.scrapbook .vivian-scroll::-webkit-scrollbar-thumb:hover { background: var(--panel-scrollbar-hover); }
+
+/* ===== 标题行附件区域：水平滚动但隐藏滚动条 ===== */
+.title-accessory-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* ===== 厂商预设卡片横滚行：隐藏原生横向滚动条，改用左右竖向感应块 ===== */
+.provider-hscroll {
+  min-width: 0;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.provider-hscroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+/* 与卡片行等高的竖向感应块（精致圆角条 + 细线折角箭头） */
+.provider-zone {
+  position: relative;
+  margin: 4px 0 8px;
+  padding: 0;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  width: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+  cursor: pointer;
+  user-select: none;
+  background: var(--panel-input-bg);
+  color: var(--panel-text-secondary);
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.provider-zone::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-top: 1.75px solid currentColor;
+  border-right: 1.75px solid currentColor;
+  opacity: 0.72;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.provider-zone-left {
+  border-radius: 10px;
+}
+.provider-zone-left::after {
+  transform: translateX(1.5px) rotate(-135deg);
+}
+.provider-zone-right {
+  border-radius: 10px;
+}
+.provider-zone-right::after {
+  transform: translateX(-1.5px) rotate(45deg);
+}
+.provider-zone:hover:not(:disabled) {
+  background: var(--panel-accent-soft);
+  border-color: var(--panel-accent);
+  color: var(--panel-accent);
+}
+.provider-zone:hover:not(:disabled)::after {
+  opacity: 1;
+}
+.provider-preset-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; gap: 8px; }
+.provider-zone:disabled { opacity: .28; cursor: default; background: transparent; border-color: var(--panel-border-light); }
+.provider-zone:focus-visible { outline: 2px solid var(--panel-accent); outline-offset: 2px; }
+
+/* ===== Custom Scrollbar（精细 6px，悬停反馈） ===== */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--panel-scrollbar);
+  border-radius: 3px;
+  transition: background 0.2s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--panel-scrollbar-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: var(--panel-scrollbar-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ===== 隐藏 number 输入框的 spinner ===== */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* ===== 隐藏 datalist 输入框的原生下拉箭头（如 LLM 页模型名输入框） ===== */
+.scrapbook input[list]::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
+/* ===== Animations ===== */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mind-inspector-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mind-inspector-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mind-inspector-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes mind-inspector-scale-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+@keyframes mind-inspector-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+}
+
+.fade-in {
+  animation: fadeIn 0.22s ease-out both;
+}
+
+.slide-up {
+  animation: slideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ===== Shared Modal & Micro-Interaction Animations ===== */
+@keyframes vivianModalBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes vivianModalSpringIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vivianIconSpringPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes vivianRowCascade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vivian-modal-backdrop {
+    animation: vivianModalBackdropIn 180ms ease-out both;
+  }
+
+  .vivian-modal-panel {
+    animation: vivianModalSpringIn 240ms var(--ease-spring-soft, cubic-bezier(0.22, 1.18, 0.36, 1)) both;
+  }
+
+  .vivian-icon-pop {
+    animation: vivianIconSpringPop 300ms var(--ease-spring, cubic-bezier(0.34, 1.46, 0.64, 1)) 40ms both;
+  }
+
+  .vivian-diag-row {
+    transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+    animation: vivianRowCascade 220ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--row-index, 0) * 26ms) both;
+  }
+
+  .vivian-diag-row:hover {
+    border-color: var(--panel-border) !important;
+    transform: translateX(2px);
+  }
+}
+
+.vivian-dialog-btn {
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.vivian-dialog-btn:hover:not(:disabled) {
+  background: var(--panel-bg-hover) !important;
+}
+
+.vivian-dialog-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--panel-danger) 12%, transparent) !important;
+}

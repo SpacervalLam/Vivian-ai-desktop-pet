@@ -1,0 +1,73 @@
+.plugins-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--panel-text);
+}
+
+.plugins-page > p {
+  margin: -6px 0 0;
+  line-height: 1.7;
+}
+
+.plugins-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugins-page .plugins-section-title {
+  margin-top: 12px !important;
+}
+
+.plugins-page .plugins-package-card,
+.plugins-page .plugins-diagnostics {
+  padding: 14px 16px !important;
+  border-radius: 12px !important;
+  line-height: 1.65;
+}
+
+.plugins-page button {
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  background: var(--panel-surface);
+  color: var(--panel-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.plugins-page button:enabled:hover {
+  background: var(--panel-bg, var(--panel-surface)) !important;
+  border-color: var(--panel-border-strong) !important;
+}
+
+.plugins-page button:focus-visible,
+.optional-resources button:focus-visible {
+  outline: 2px solid var(--panel-accent, #84704e);
+  outline-offset: 3px;
+}
+
+.plugins-page button:disabled {
+  opacity: .45;
+  cursor: not-allowed !important;
+}
+.plugin-review-section { margin-top: 16px; }
+.plugin-review-section > h3 { font-size: 14px; margin: 0 0 8px; }
+.plugin-review-candidates { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0 0 10px; }
+.plugin-review-candidates > li, .plugin-review-content header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; overflow-wrap: anywhere; }
+.plugin-review-card { border: 1px solid var(--panel-border); border-radius: 8px; padding: 10px 12px; }
+.plugin-review-content { display: grid; gap: 9px; font-size: 13px; overflow-wrap: anywhere; }
+.plugin-review-content h4, .plugin-review-content p, .plugin-review-content ul { margin: 0; }
+.plugin-review-content h4 { margin-bottom: 3px; font-size: 12px; }
+.plugin-review-content ul { padding-inline-start: 18px; }
+.plugin-review-content code, .plugin-review-secondary { display: block; }
+.plugin-review-content header span, .plugin-review-secondary { color: var(--panel-text-secondary); }
+.plugin-review-content pre { max-height: 240px; overflow: auto; margin: 4px 0; padding: 8px; border-radius: 6px; background: var(--panel-bg-surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.plugin-review-content summary { cursor: pointer; }
+.plugin-review-check { color: var(--panel-success, var(--panel-text)); }
+.plugin-review-missing { color: var(--panel-danger, #b33); overflow-wrap: anywhere; }
+.plugin-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
