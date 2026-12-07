@@ -27,10 +27,14 @@ async function stageOriginalCharacter(id, stage) {
       readJson('package.json'),
     ]);
   const atlas = `/chibi/${id}-atlas.webp`;
-  const idle = `/chibi/motion/${id}/${id}-idle-sheet.webp`;
-  const sheets = new Map([[atlas, 6], [idle, 1]]);
+  const sheets = new Map([[atlas, 6]]);
   // These source frames are already aligned and have no runtime calibration table.
-  const alignedSheets = new Set([atlas, idle]);
+  const alignedSheets = new Set([atlas]);
+  if (id !== 'nana') {
+    const idle = `/chibi/motion/${id}/${id}-idle-sheet.webp`;
+    sheets.set(idle, 1);
+    alignedSheets.add(idle);
+  }
   const animations = {};
   for (const { characters, excludedCharacters, characterOverrides, ...common } of vocabulary.animations) {
     if (characters && !characters.includes(id) || excludedCharacters?.includes(id)) continue;

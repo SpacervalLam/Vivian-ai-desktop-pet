@@ -111,6 +111,7 @@
 .memory-thread-title { display: inline-flex; align-items: center; gap: 7px; color: var(--memory-ink); font-size: 13px; font-weight: 750; }
 .memory-thread-title svg { color: var(--codex-accent-deep, #596d7d); }
 .memory-thread-count { color: var(--memory-muted); font-size: 11px; }
+.memory-thread-participants { margin-top: 8px; overflow-wrap: anywhere; }
 .memory-thread-header time { margin-left: auto; color: var(--memory-muted); font-size: 11px; white-space: nowrap; }
 .memory-thread-turns { display: flex; flex-direction: column; gap: 11px; padding-top: 13px; }
 .memory-thread-turn { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: start; gap: 10px; }

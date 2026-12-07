@@ -299,6 +299,17 @@ impl CognitiveTickRunner {
                 0.0, // user_idle_secs 由 phase_observe 阶段更精确处理
                 now_i64,
             );
+
+            // 自主数字生活节律推进：社交电量与好奇心自然恢复、过期焦点回归待机
+            brain
+                .mind
+                .own_life
+                .tick_rhythm(now_i64, presence_rest, context.is_user_chatting);
+
+            // 到期个人事务私下复核：触发一次事件驱动想法刷新，决定是否需要跟进
+            if brain.mind.personal.review_due(now_i64).unwrap_or(false) {
+                brain.mind.request_thought_refresh();
+            }
         }
 
         // mind_tick（30s 节流）

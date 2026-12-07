@@ -62,7 +62,7 @@ assert.ok(creationStart >= 0 && creationEnd > creationStart);
 const creationCode = (await transform(office.slice(creationStart, creationEnd).replace('const createSessionInWorkspace', 'var createSessionInWorkspace'), { loader: 'ts', format: 'cjs' })).code;
 const creationRequests = [], chosenSessions = [];
 const creationContext = {
-  useCallback: callback => callback, creating: false, setCreating: () => {},
+  useCallback: callback => callback, creating: false, setCreating: () => {}, reasoningLevel: 'medium',
   invoke: async (command, args) => {
     creationRequests.push({ command, args });
     if (command === 'get_active_character') return { character_id: 'nana' };
@@ -79,6 +79,7 @@ const manualSession = await creationContext.createSessionInWorkspace('G:/work');
 assert.equal(manualSession.char_id, 'nana');
 assert.equal(creationRequests[1].args.charId, 'nana');
 assert.equal(creationRequests[1].args.workingDirectory, 'G:/work');
+assert.equal(creationRequests[1].args.reasoningLevel, 'medium');
 assert.equal(chosenSessions[0].session_id, 'manual-nana-task');
 console.log('Manual office creation uses the active companion for callback ownership.');
 

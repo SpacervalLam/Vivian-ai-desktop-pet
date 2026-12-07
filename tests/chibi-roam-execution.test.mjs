@@ -146,6 +146,9 @@ try {
   const body = (id, position) => ({ id, ...position, width: 100, height: 100 });
   const beside = peerApproachPosition(body('nana', fixture.position), body('vivian', fixture.peer), [], workArea);
   assert.ok(beside.x < fixture.peer.x && beside.y === fixture.peer.y);
+  // 站在工作区底边（窗口底部有透明留白伸出屏幕）时两只脚仍要齐平，不能被整窗夹位抬高。
+  assert.equal(peerApproachPosition(body('nana', fixture.position), body('vivian', { x: 560, y: 906 }), [], workArea).y, 906,
+    'standing on the floor keeps the feet level when the window overhangs the work area');
   assert.ok(peerApproachPosition(body('nana', { x: -100, y: 310 }), body('vivian', { x: 3, y: 300 }), [], workArea).x > 3,
     'use the other side when the preferred side is outside the monitor');
   assert.ok(peerApproachPosition(body('nana', fixture.position), body('vivian', fixture.peer), [body('claude', beside)], workArea).x > fixture.peer.x,

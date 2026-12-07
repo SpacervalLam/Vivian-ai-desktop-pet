@@ -80,14 +80,17 @@ impl CodingAgentService {
                 session.input_queue.add(id.into(), payload)?;
             }
             "edit" => {
-                let mut next = session
+                let existing = session
                     .input_queue
                     .items
                     .iter()
                     .find(|item| item.id == id)
-                    .ok_or("消息已发送或已移除")?
-                    .payload
-                    .clone();
+                    .ok_or("消息已发送或已移除")?;
+                if existing.kind == super::super::coding_input_queue::InputKind::Steering
+                    && !matches!(work_slash::parse(&payload.content), SlashAction::Message) {
+                    return Err("斜杠命令请作为普通待发消息发送。".into());
+                }
+                let mut next = existing.payload.clone();
                 next.content = payload.content;
                 validate(&next)?;
                 session.input_queue.edit(id, |current| *current = next)?;
@@ -96,6 +99,10 @@ impl CodingAgentService {
                 session.input_queue.remove(id)?;
             }
             "steer" => {
+                if session.input_queue.items.iter().any(|item| item.id == id
+                    && !matches!(work_slash::parse(&item.payload.content), SlashAction::Message)) {
+                    return Err("斜杠命令会在当前任务结束后执行。".into());
+                }
                 session.input_queue.steer(id)?;
             }
             "pause" => session.input_queue.pause(true),
@@ -138,7 +145,7 @@ impl CodingAgentService {
             if let Err(error) = self.start_message(
                 app.clone(),
                 id.into(),
-                router,
+                Some(router),
                 tools,
                 String::new(),
                 Vec::new(),
@@ -169,7 +176,8 @@ impl CodingAgentService {
             {
                 return;
             }
-            while let Some(input) = session.input_queue.steering().cloned() {
+            while let Some(input) = session.input_queue.steering()
+                .filter(|item| matches!(work_slash::parse(&item.payload.content), SlashAction::Message)).cloned() {
                 let refs = resolve_file_refs(
                     &session.working_directory,
                     &session.extra_workspaces,

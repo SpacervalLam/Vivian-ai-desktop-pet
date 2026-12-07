@@ -357,6 +357,15 @@ async fn run_knowledge_acquisition(
                     Ok(item) => {
                         episode.saved(&item.id, &title);
                         crate::discovery::learning_context::mark_learned(char_id, &plan.query);
+                        if let Some(brain) = crate::character_registry::get_brain(char_id) {
+                            brain.mind.own_life.record_discovery(
+                                crate::mind::own_life::LifeEventKind::Reading,
+                                &title,
+                                &content,
+                                vec![plan.query.clone()],
+                                chrono::Utc::now().timestamp(),
+                            );
+                        }
                         acquired += 1;
                         topics.push(plan.query);
                     }

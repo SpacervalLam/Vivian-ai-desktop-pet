@@ -524,29 +524,22 @@ pub async fn handle_task_trigger(task: ScheduledTask, tool_system: Arc<ToolSyste
                     else if language.starts_with("ja") { format!("（{advance}分前のお知らせ）") }
                     else { format!(" ({advance} minutes ahead)") });
             }
-            let (delivery_id, receipt) = crate::brain::reminder_delivery::register_receipt();
-            let notice = match state.scheduler.record_reminder_notice(&task, character_id.clone(), text.clone(), delivery_id.clone()) {
-                Ok(notice) => notice,
-                Err(error) => { crate::brain::reminder_delivery::discard_receipt(&delivery_id); return Err(error); }
-            };
-            if notice.acknowledged_at.is_some() {
-                crate::brain::reminder_delivery::discard_receipt(&delivery_id);
-                return Ok(text);
-            }
-            let emitted = app_handle.emit("reminder:deliver", json!({
-                "delivery_id":delivery_id, "task_id":task.id, "character_id":character_id,
-                "content":text, "context":context, "notice":notice,
-            }));
-            let accepted = if emitted.is_ok() {
-                matches!(tokio::time::timeout(std::time::Duration::from_secs(8), receipt).await, Ok(Ok(())))
-            } else { false };
-            crate::brain::reminder_delivery::discard_receipt(&delivery_id);
-            if !accepted {
-                // OS acceptance is a confirmed transport handoff, never evidence of reading.
-                let remind_title = format!("{} 提醒", crate::cross_character::display_name(&character_id));
-                app_handle.notification().builder().title(remind_title.as_str()).body(&text).show().map_err(|e| e.to_string())?;
-            }
-            return Ok(text);
+            return state.scheduler.deliver_reminder(
+                &task,
+                character_id,
+                text,
+                std::time::Duration::from_secs(8),
+                |notice| app_handle.emit("reminder:deliver", json!({
+                    "delivery_id": notice.delivery_id, "task_id": notice.task_id,
+                    "character_id": notice.character_id, "content": notice.content,
+                    "context": context, "notice": notice,
+                })).is_ok(),
+                |notice| {
+                    let title = format!("{} 提醒", crate::cross_character::display_name(&notice.character_id));
+                    app_handle.notification().builder().title(title.as_str()).body(&notice.content)
+                        .show().map_err(|error| error.to_string())
+                },
+            ).await;
         }
         TaskType::ToolCall => {
             let tool_name = match task.tool_name.as_deref() {

@@ -77,7 +77,7 @@ try{
   },direction);
   assert(trace.turned&&trace.walked&&trace.returned,
     `${id}/${direction}: turn=${trace.turned}, walk=${trace.walked}, return=${trace.returned}`);
-  assert(trace.turnMs<450,`${id}/${direction}: turn stays brisk including first load`);
+  assert(trace.turnMs<450,`${id}/${direction}: turn stays brisk including first load (${trace.turnMs.toFixed(1)}ms)`);
   assert(Math.abs(trace.walkMs-2184)<120,`${id}/${direction}: walking shares the requested movement duration`);
   // 转身的收尾必须停在侧身那一格：原生播放时末帧由动图自己撑住（单次播放的 WebP
   // 播完停在最后一帧），图集路径仍靠 background-position 定位到末格。
@@ -157,7 +157,25 @@ try{
  assert.equal(avoidance.writes,1,'a new pose cancels remaining avoidance writes');
  assert.match(avoidance.interruptionPose,/pose-dizzy/,'avoidance cleanup preserves the new pose');
 
- await page.route('**/vivian-walk-left-sheet.webp',route=>route.abort());
+ const walkSheet = '**/vivian-walk-left-sheet.webp';
+ let releaseWalkSheet;
+ const walkSheetReady = new Promise(resolve => { releaseWalkSheet = resolve; });
+ await page.route(walkSheet, async route => {
+  await walkSheetReady;
+  await route.fallback();
+ });
+ await page.goto('http://walk-render.test/?id=vivian');
+ await page.waitForFunction(()=>window.ready&&window.pet.current);
+ await page.evaluate(() => { window.firstTurn = window.pet.current.playTurn('left'); });
+ try {
+  await page.waitForFunction(() => document.querySelector('.chibi-pet-stage')?.classList.contains('pose-turn'), null, { timeout: 2000 });
+ } finally {
+  releaseWalkSheet();
+ }
+ assert.equal(await page.evaluate(() => window.firstTurn), true, 'turn starts before the walk sheet finishes loading');
+ await page.unroute(walkSheet);
+
+ await page.route(walkSheet,route=>route.abort());
  await page.goto('http://walk-render.test/?id=vivian');
  await page.waitForFunction(()=>window.ready&&window.pet.current);
  const movedWithoutArtwork = await page.evaluate(async () => {

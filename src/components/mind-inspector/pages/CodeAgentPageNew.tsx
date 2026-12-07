@@ -24,20 +24,23 @@ import {
   Plus, ChevronDown, ChevronRight, Loader2,
   FileText, FilePlus, FileEdit, Terminal as TerminalIcon, Search, FolderTree,
   Wrench, FolderOpen, Braces, XCircle, X, Globe,
-  Folder, Lock, Shield, Sparkles, Check, Cpu, Zap, Code2,
+  Folder, Lock, Shield, Sparkles, Check, Code2,
   Activity, Send, Square, Play, List,
   PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Goal, ClipboardList, History, MessageSquare, Download, Copy, ThumbsUp, ThumbsDown, GitFork, Mic, Brain,
+  Goal, ClipboardList, Copy, ThumbsUp, ThumbsDown, GitFork, Mic, Brain,
   HelpCircle, FileDiff, Settings, File as FileIcon, Info, StickyNote, Maximize2, Minimize2,
-  ArrowUp, GitBranch,
+  ArrowUp, GitBranch, RotateCcw,
 } from 'lucide-react';
 import './CodeAgentPage.css';
 import './workbenchStrings';
+import ImageLightbox from './ImageLightbox';
 import { collectWorkActivity, formatWorkActivity, workPhaseOf, type WorkPhase } from './workActivitySummary';
 import './workflowStrings';
 import './browserStrings';
 import SessionSearch from './SessionSearch';
 import WorkCommandPalette from './WorkCommandPalette';
+import WorkSlashMenu, { WORK_SLASH_LIST_ID, workSlashOptionId } from './WorkSlashMenu';
+import { parseSlashInput, slashCompletion, slashLabel, slashNeedsModel, slashOptions, slashQuery, type SlashOption } from './workSlash';
 import ComposerEnvDock from './ComposerEnvDock';
 import useWorkInputQueue from './useWorkInputQueue';
 import WorkInputQueue from './WorkInputQueue';
@@ -231,7 +234,7 @@ interface CodingSession {
   mode: string;
   permission?: 'read_only' | 'workspace_write' | 'full_access' | string;
   model_id?: string | null;
-  reasoning_level?: 'low' | 'medium' | 'high' | string;
+  reasoning_level?: string;
   messages: CodingMessage[];
   status: 'idle' | 'running' | 'canceled';
   /**
@@ -246,6 +249,8 @@ interface CodingSession {
   updated_at: number;
   /** 会话目标（/goal 设置） */
   goal?: string | null;
+  goal_status?: GoalStatus | null;
+  plan_draft_index?: number | null;
   /** 计划模式开关（/plan） */
   plan_mode?: boolean;
   /** 已批准执行方案（/plan approve 固化） */
@@ -352,92 +357,18 @@ const PERMISSIONS: Array<{ key: 'read_only' | 'workspace_write' | 'full_access';
   { key: 'full_access', label: 'Full access', icon: <Sparkles size={14} />, hint: '完全访问' },
 ];
 
-const REASONING_LEVELS: Array<{ key: 'low' | 'medium' | 'high'; labelKey: string }> = [
-  { key: 'low', labelKey: 'mind_inspector.code_reasoning_low' },
-  { key: 'medium', labelKey: 'mind_inspector.code_reasoning_medium' },
-  { key: 'high', labelKey: 'mind_inspector.code_reasoning_high' },
-];
-
-interface SlashCommand {
-  cmd: string;
-  label: string;
-  description: string;
-  icon: React.ReactNode;
+interface WorkModelChoice {
+  id: string;
+  name: string;
+  /** 该模型可选的推理档位，由服务端能力表给出。 */
+  reasoning?: {
+    /** 有序滑轨停点；空表示推理强度由服务端决定，只显示「自动」。 */
+    levels: string[];
+    /** 处在「自动」时滑轨的视觉落点（模型默认档）。 */
+    default_level?: string | null;
+  };
 }
 
-// 斜杠命令集：goal / plan / compact / memory / permission / feedback / export
-const SLASH_COMMANDS: SlashCommand[] = [
-  { cmd: '/goal', label: '设置目标', description: '为长期任务设置或查看目标', icon: <Goal size={14} /> },
-  { cmd: '/plan', label: '计划模式', description: '进入或退出计划模式', icon: <ClipboardList size={14} /> },
-  { cmd: '/compact', label: '压缩历史', description: '压缩较早的对话历史，保留原始会话', icon: <History size={14} /> },
-  { cmd: '/memory', label: '项目记忆', description: '查看/提炼/追加项目记忆；读取 开/关、写入 开/关、全局 <内容>', icon: <Brain size={14} /> },
-  { cmd: '/permission', label: '切换权限', description: '切换权限预设（沙箱模式 + 审批策略）', icon: <Shield size={14} /> },
-  { cmd: '/feedback', label: '反馈', description: '记录关于本次会话的反馈', icon: <MessageSquare size={14} /> },
-  { cmd: '/export', label: '导出会话', description: '将会话日志下载为 ZIP 压缩包', icon: <Download size={14} /> },
-];
-
-// ============ 斜杠命令模糊匹配 ============
-
-/** 边界加分：命令名开头或 -/_ 分隔符之后优先 */
-function boundaryBonus(name: string, index: number): number {
-  return index === 0 || name.charAt(index - 1) === '-' || name.charAt(index - 1) === '_' ? 8 : 0;
-}
-
-/** 有序子序列模糊评分，无匹配返回 undefined */
-function fuzzyScore(name: string, query: string): number | undefined {
-  if (query === '') return 0;
-  if (query.length > name.length) return undefined;
-  const noMatch = Number.NEGATIVE_INFINITY;
-  let previous = Array<number>(name.length).fill(noMatch);
-  for (let index = 0; index < name.length; index++) {
-    if (name.charAt(index) === query.charAt(0)) previous[index] = 1 + boundaryBonus(name, index) - index;
-  }
-  for (let queryIndex = 1; queryIndex < query.length; queryIndex++) {
-    const current = Array<number>(name.length).fill(noMatch);
-    let bestGapped = noMatch;
-    for (let index = 0; index < name.length; index++) {
-      const gappedIndex = index - 2;
-      if (gappedIndex >= 0) {
-        const prior = previous[gappedIndex] ?? noMatch;
-        if (prior !== noMatch) bestGapped = Math.max(bestGapped, prior + gappedIndex);
-      }
-      if (name.charAt(index) !== query.charAt(queryIndex)) continue;
-      const bonus = 1 + boundaryBonus(name, index);
-      const adjacent = index > 0 ? previous[index - 1] ?? noMatch : noMatch;
-      if (adjacent !== noMatch) current[index] = adjacent + bonus + 4;
-      if (bestGapped !== noMatch) current[index] = Math.max(current[index] ?? noMatch, bestGapped + bonus + 1 - index);
-    }
-    previous = current;
-  }
-  let best = noMatch;
-  for (const score of previous) best = Math.max(best, score);
-  return best === noMatch ? undefined : best;
-}
-
-/** 按输入字母模糊筛选斜杠命令：前缀优先，其次评分，最后目录顺序 */
-function filterSlashCommands(query: string): SlashCommand[] {
-  const q = query.toLowerCase();
-  if (q === '') return SLASH_COMMANDS;
-  const ranked: { cmd: SlashCommand; prefix: boolean; score: number; index: number }[] = [];
-  SLASH_COMMANDS.forEach((cmd, index) => {
-    const name = cmd.cmd.slice(1).toLowerCase();
-    const label = cmd.label.toLowerCase();
-    const nameScore = fuzzyScore(name, q);
-    const labelScore = fuzzyScore(label, q);
-    const score = nameScore ?? labelScore;
-    if (score === undefined) return;
-    ranked.push({
-      cmd,
-      prefix: name.startsWith(q),
-      // 命令名命中加权，优先于中文标签命中
-      score: score + (nameScore !== undefined ? 100 : 0),
-      index,
-    });
-  });
-  ranked.sort((a, b) =>
-    Number(b.prefix) - Number(a.prefix) || b.score - a.score || a.index - b.index);
-  return ranked.map((r) => r.cmd);
-}
 
 /**
  * 工具图标表。**只放图标**：展示名一律走 i18n 的 `code_tool_<工具名>`
@@ -591,7 +522,7 @@ function fileToBase64(file: File): Promise<string> {
 
 const AttachmentRail: React.FC<{
   items: DraftAttachment[];
-  onOpen: (item: DraftAttachment) => void;
+  onOpen: (item: DraftAttachment, origin: HTMLButtonElement) => void;
   onRemove: (item: DraftAttachment) => void;
 }> = ({ items, onOpen, onRemove }) => {
   const railRef = useRef<HTMLDivElement | null>(null);
@@ -657,7 +588,7 @@ const AttachmentRail: React.FC<{
             <button
               type="button"
               title={item.file.name || t('mind_inspector.code_attach_image')}
-              onClick={() => onOpen(item)}
+              onClick={(event) => onOpen(item, event.currentTarget)}
               className="codex-attachment-thumb"
             >
               <img src={item.previewUrl} alt={item.file.name || t('mind_inspector.code_attach_image')} />
@@ -715,13 +646,6 @@ const DropOverlay: React.FC<{ disabled?: boolean }> = ({ disabled }) => {
   </div>
   );
 };
-
-const ImageLightbox: React.FC<{ src: string; alt: string; onClose: () => void }> = ({ src, alt, onClose }) => (
-  <div onClick={onClose} className="codex-lightbox">
-    <div className="codex-lightbox-backdrop" />
-    <img src={src} alt={alt} className="codex-lightbox-img" />
-  </div>
-);
 
 // ============ 代码块 / 文件工具卡片 ============
 
@@ -2028,69 +1952,85 @@ const BudgetStopBanner: React.FC<{
   );
 };
 
-/** 常驻目标/计划条：显示会话目标与计划模式状态，可直接编辑目标 / 批准方案 / 退出计划。 */
+type GoalStatus = 'active' | 'paused' | 'blocked' | 'complete';
+type CommandState = Pick<CodingSession, 'goal' | 'goal_status' | 'plan' | 'plan_mode' | 'plan_draft_index'>;
+
 const GoalPlanBar: React.FC<{
   goal?: string | null;
+  goalStatus?: GoalStatus | null;
   plan?: string | null;
   planMode: boolean;
+  canApprove: boolean;
+  running: boolean;
   onRun: (text: string) => void;
-}> = ({ goal, plan, planMode, onRun }) => {
-  const { t } = useTranslation();
+}> = ({ goal, goalStatus, plan, planMode, canApprove, running, onRun }) => {
+  const { t, i18n } = useTranslation();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
-  if (!goal && !planMode) return null;
+  const label = (key: Parameters<typeof slashLabel>[0]) => slashLabel(key, i18n.language);
+  const valid = draft.trim().length > 0 && Array.from(draft.trim()).length <= 4000;
+  const save = () => {
+    if (!valid || running) return;
+    onRun(`/goal edit ${draft.trim()}`);
+    setEditing(false);
+  };
+  if (!goal && !planMode && !plan) return null;
   return (
     <div className="codex-goalplan-bar">
       {goal && (
         <div className="codex-goalplan-row">
-          <span className="codex-goalplan-seed">
-            <Goal size={13} />
-          </span>
+          <span className="codex-goalplan-seed"><Goal size={14} /></span>
           {editing ? (
             <>
-              <input
-                autoFocus
-                className="codex-goalplan-input"
-                value={draft}
+              <input autoFocus className="codex-goalplan-input" value={draft}
+                aria-label={t('mind_inspector.code_goal_placeholder')}
                 placeholder={t('mind_inspector.code_goal_placeholder')}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && draft.trim()) {
-                    onRun(`/goal ${draft.trim()}`);
-                    setEditing(false);
-                  } else if (e.key === 'Escape') {
-                    setEditing(false);
-                  }
-                }}
-              />
-              <button type="button" className="codex-goalplan-btn" disabled={!draft.trim()} onClick={() => { onRun(`/goal ${draft.trim()}`); setEditing(false); }}>{t('mind_inspector.code_goal_save')}</button>
+                onChange={event => setDraft(event.target.value)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === 'Enter') { event.preventDefault(); save(); }
+                  if (event.key === 'Escape') setEditing(false);
+                }} />
+              <button type="button" className="codex-goalplan-btn" disabled={!valid || running}
+                title={valid ? undefined : label('goalTooLong')} onClick={save}>{t('mind_inspector.code_goal_save')}</button>
             </>
           ) : (
             <>
+              {goalStatus && <span className="codex-goalplan-tag" data-state={goalStatus}>
+                {label(goalStatus === 'complete' ? 'completeGoal' : goalStatus)}
+              </span>}
               <span className="codex-goalplan-text" title={goal}>{goal}</span>
-              <button type="button" className="codex-goalplan-btn" onClick={() => { setDraft(goal); setEditing(true); }}>{t('mind_inspector.code_goal_edit')}</button>
-              <button type="button" className="codex-goalplan-btn ghost" onClick={() => onRun('/goal 清除')}>{t('mind_inspector.code_goal_clear')}</button>
+              {running && goalStatus === 'active' && (
+                <button type="button" className="codex-goalplan-btn" onClick={() => onRun('/goal pause')}>{label('pauseGoal')}</button>
+              )}
+              {!running && (goalStatus === 'paused' || goalStatus === 'blocked') && !planMode && (
+                <button type="button" className="codex-goalplan-btn primary" onClick={() => onRun('/goal resume')}>{label('resumeGoal')}</button>
+              )}
+              <button type="button" className="codex-goalplan-btn" disabled={running}
+                onClick={() => { setDraft(goal); setEditing(true); }}>{t('mind_inspector.code_goal_edit')}</button>
+              <button type="button" className="codex-goalplan-btn ghost" disabled={running}
+                onClick={() => onRun('/goal clear')}>{t('mind_inspector.code_goal_clear')}</button>
             </>
           )}
         </div>
       )}
-      {planMode && (
+      {(planMode || plan) && (
         <div className="codex-goalplan-row">
-          <span className="codex-goalplan-seed">
-            <ClipboardList size={13} />
+          <span className="codex-goalplan-seed"><ClipboardList size={14} /></span>
+          <span className="codex-goalplan-tag">
+            {!planMode ? label('planApproved') : canApprove ? label('planPending') : t('mind_inspector.code_plan_mode')}
           </span>
-          <span className="codex-goalplan-tag">{t('mind_inspector.code_plan_mode')}</span>
-          {plan ? (
-            <span className="codex-goalplan-text" title={plan}>
-              {t('mind_inspector.code_plan_approved', { plan: plan.length > 80 ? `${plan.slice(0, 80)}…` : plan })}
-            </span>
+          {plan && !planMode ? (
+            <span className="codex-goalplan-text" title={plan}>{plan}</span>
           ) : (
-            <span className="codex-goalplan-muted">{t('mind_inspector.code_plan_muted')}</span>
+            <span className="codex-goalplan-muted">{planMode && !canApprove && !running ? t('mind_inspector.code_plan_muted') : ''}</span>
           )}
-          {!plan && (
-            <button type="button" className="codex-goalplan-btn primary" onClick={() => onRun('/plan approve')}>{t('mind_inspector.code_plan_approve')}</button>
+          {planMode && canApprove && (
+            <button type="button" disabled={running} className="codex-goalplan-btn primary" onClick={() => onRun('/plan approve')}>{t('mind_inspector.code_plan_approve')}</button>
           )}
-          <button type="button" className="codex-goalplan-btn ghost" onClick={() => onRun('/plan off')}>{t('mind_inspector.code_plan_exit')}</button>
+          <button type="button" disabled={running} className="codex-goalplan-btn ghost" onClick={() => onRun('/plan off')}>
+            {planMode ? t('mind_inspector.code_plan_exit') : label('clearPlan')}
+          </button>
         </div>
       )}
     </div>
@@ -2369,173 +2309,276 @@ const PermissionDropdown: React.FC<{
 const ModelDropdown: React.FC<{
   model: string;
   reasoningLevel: string;
-  onModelChange: (model: string) => void;
+  onModelChange: (model: string) => Promise<boolean>;
+  locked: boolean;
   onReasoningChange: (level: string) => void;
   /** 无工作模型却尝试发送时，由父级置位以高亮 + 自动展开下拉框。 */
   highlight?: boolean;
   /** 打开设置窗口 LLM 页（空状态按钮回调）。 */
   onOpenSettings?: () => void;
-}> = ({ model, reasoningLevel, onModelChange, onReasoningChange, highlight, onOpenSettings }) => {
+  triggerRef?: React.Ref<HTMLButtonElement>;
+}> = ({ model, reasoningLevel, onModelChange, onReasoningChange, locked, highlight, onOpenSettings, triggerRef }) => {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [models, setModels] = useState<Array<{ id: string; name: string }>>([]);
+  const [view, setView] = useState<'reasoning' | 'models' | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState<React.CSSProperties>();
+  const pickerOpen = view !== null;
+  const modelLink = useRef<HTMLButtonElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const emptyActionRef = useRef<HTMLButtonElement>(null);
+  const [models, setModels] = useState<WorkModelChoice[]>([]);
 
   useEffect(() => {
-    const onDocDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    if (!view) return;
+    const closeOutside = (event: Event) => {
+      if (event.target instanceof Node && !ref.current?.contains(event.target) && !panel.current?.contains(event.target)) setView(null);
     };
-    window.addEventListener('mousedown', onDocDown);
-    return () => window.removeEventListener('mousedown', onDocDown);
-  }, []);
+    window.addEventListener('pointerdown', closeOutside);
+    window.addEventListener('focusin', closeOutside);
+    return () => {
+      window.removeEventListener('pointerdown', closeOutside);
+      window.removeEventListener('focusin', closeOutside);
+    };
+  }, [view]);
+
+  useLayoutEffect(() => {
+    const anchor = ref.current;
+    const composer = anchor?.closest('.codex-composer');
+    if (!pickerOpen || !anchor || !composer) return;
+    const place = () => {
+      const trigger = anchor.getBoundingClientRect();
+      const frame = composer.getBoundingClientRect();
+      const left = Math.max(8, frame.left);
+      const right = Math.min(window.innerWidth - 8, frame.right);
+      const width = Math.min(280, Math.max(0, right - left));
+      const above = trigger.top - 16;
+      const below = window.innerHeight - trigger.bottom - 16;
+      const opensUp = above >= Math.min(240, below);
+      setPlacement({
+        width,
+        left: Math.max(left, Math.min(trigger.right - width, right - width)),
+        right: 'auto',
+        top: opensUp ? 'auto' : trigger.bottom + 8,
+        bottom: opensUp ? window.innerHeight - trigger.top + 8 : 'auto',
+        maxHeight: Math.min(380, Math.max(0, opensUp ? above : below)),
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(anchor);
+    observer.observe(composer);
+    const onScroll = (event: Event) => {
+      if (!(event.target instanceof Node) || !panel.current?.contains(event.target)) place();
+    };
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [pickerOpen]);
+
+  useLayoutEffect(() => {
+    if (view === 'reasoning') {
+      modelLink.current?.focus();
+    } else if (view === 'models') {
+      const selectedButton = optionsRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+      const firstButton = optionsRef.current?.querySelector<HTMLButtonElement>('button');
+      (selectedButton ?? firstButton ?? emptyActionRef.current)?.focus();
+    }
+  }, [view]);
 
   useEffect(() => {
+    let active = true;
     const loadModels = async () => {
       try {
-        const list = await invoke<Array<{ id: string; name: string }>>('coding_list_available_models');
-        setModels(list || []);
+        const list = await invoke<WorkModelChoice[]>('coding_list_available_models');
+        if (active) setModels(list || []);
       } catch {
         // 拉取失败等同"无可用工作模型"，走空状态引导去设置页
-        setModels([]);
+        if (active) setModels([]);
       }
     };
     void loadModels();
-  }, []);
+    return () => { active = false; };
+  }, [pickerOpen]);
 
-  // 无工作模型却发送时高亮：自动展开下拉框，让空状态引导按钮立即可见
   useEffect(() => {
-    if (highlight) setOpen(true);
+    if (highlight) setView('models');
   }, [highlight]);
 
-  const currentLevel = REASONING_LEVELS.find((l) => l.key === reasoningLevel) || REASONING_LEVELS[2];
-  const displayModel = models.find((m) => m.id === model)?.name ?? (model || models[0]?.name || '');
+  const selectedModel = models.find(item => item.id === model);
+  const levels = selectedModel?.reasoning?.levels ?? [];
+  const defaultLevel = selectedModel?.reasoning?.default_level ?? '';
+  const onRail = levels.includes(reasoningLevel);
+  // 单停点模型（思考常开）没有「自动」可选，直接显示该停点。
+  const currentLevel = onRail ? reasoningLevel : levels.length === 1 ? levels[0] : 'auto';
+  // 停在「自动」时滑轨指向模型默认档；没有默认档就没有落点。
+  const visualIndex = onRail ? levels.indexOf(reasoningLevel) : levels.indexOf(defaultLevel);
+  const isAutoVisual = !onRail;
+  const hasSlider = levels.length > 1;
+  const sliderValue = visualIndex >= 0 ? visualIndex : 0;
+  const progress = hasSlider && visualIndex >= 0 ? visualIndex / (levels.length - 1) : 0;
+  const levelLabel = (level: string) => t(`mind_inspector.code_reasoning_${level}`);
+  const resetLabel = t('mind_inspector.code_reasoning_reset');
+  const settingsLabel = t('mind_inspector.code_open_llm_settings');
+  const displayModel = selectedModel?.name ?? model;
+  const modelLabel = t('mind_inspector.code_model_label');
+  const reasoningLabel = t('mind_inspector.code_reasoning_label');
+  const dismiss = () => {
+    ref.current?.querySelector<HTMLButtonElement>('.codex-dropdown-trigger')?.focus();
+    setView(null);
+  };
+
+  const handleEscape = (event: React.KeyboardEvent) => {
+      if (event.key !== 'Escape' || !view) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (view === 'models') setView('reasoning');
+      else dismiss();
+  };
+  const host = pickerOpen ? ref.current?.closest('.workbench-root') : null;
 
   return (
-    <div ref={ref} className="codex-dropdown codex-model-dropdown">
-      <button type="button" onClick={() => setOpen((o) => !o)} className={`codex-dropdown-trigger${highlight ? ' codex-model-highlight' : ''}`} title={`${displayModel} · ${t(currentLevel.labelKey)}`} aria-label={t('mind_inspector.code_model_label')} aria-expanded={open}>
-        <span className="codex-model-label">{displayModel || t('mind_inspector.code_model_label')}</span>
-        <span className="codex-reasoning-label" style={{ color: 'var(--codex-ink-faint)', flexShrink: 0 }}>{t(currentLevel.labelKey)}</span>
-        <ChevronDown size={11} style={{ color: 'var(--codex-ink-faint)', flexShrink: 0 }} />
+    <div ref={ref} className="codex-dropdown codex-model-dropdown" onKeyDown={handleEscape}>
+      <button ref={triggerRef} type="button"
+        onClick={() => setView(view ? null : (!model && models.length === 0 ? 'models' : 'reasoning'))}
+        className={`codex-dropdown-trigger${highlight ? ' codex-model-highlight' : ''}${pickerOpen ? ' open' : ''}`}
+        title={displayModel ? `${displayModel} · ${levelLabel(currentLevel)}` : modelLabel}
+        aria-label={modelLabel} aria-expanded={pickerOpen} aria-haspopup="dialog">
+        <span className="codex-model-label">{displayModel || modelLabel}</span>
+        {displayModel && <span className="codex-reasoning-label">{levelLabel(currentLevel)}</span>}
       </button>
-      {open && (
-        <div className="codex-dropdown-menu">
-          <div className="codex-dropdown-label">{t('mind_inspector.code_model_label')}</div>
-          {models.length === 0 ? (
-            <div className="codex-dropdown-empty">
-              <span className="codex-dropdown-empty-text">{t('mind_inspector.code_no_work_model')}</span>
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  className="codex-dropdown-empty-btn"
-                  onClick={() => { onOpenSettings(); setOpen(false); }}
-                >
-                  <Settings size={14} />
-                  <span>{t('mind_inspector.code_open_llm_settings')}</span>
+      {host && createPortal(<div className="codex-model-picker-host" ref={panel}>
+        {view === 'reasoning' && (
+          <div className="codex-dropdown-menu codex-model-picker codex-model-picker-summary" style={placement} role="dialog" aria-label={reasoningLabel}>
+            <div className="codex-model-picker-summary-top">
+              {onOpenSettings ? (
+                <button type="button" className="codex-model-picker-icon-btn" aria-label={settingsLabel} title={settingsLabel}
+                  onClick={() => { dismiss(); onOpenSettings(); }}>
+                  <Settings size={16} strokeWidth={1.75} aria-hidden="true" />
                 </button>
+              ) : (
+                <span className="codex-model-picker-spacer" aria-hidden="true" />
               )}
-            </div>
-          ) : (
-            models.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => { onModelChange(m.id); setOpen(false); }}
-                className={`codex-dropdown-item ${m.id === model ? 'selected' : ''}`}
-              >
-                <span style={{ display: 'inline-flex', color: 'var(--codex-ink-faint)' }}><Cpu size={14} /></span>
-                <span style={{ flex: 1, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.name}</span>
-                {m.id === model && <span style={{ display: 'inline-flex', color: 'var(--codex-ink)' }}><Check size={14} /></span>}
+              <div className="codex-model-picker-current">
+                <strong className="codex-model-picker-level">{levelLabel(currentLevel)}</strong>
+                <button ref={modelLink} type="button" className="codex-model-picker-link" onClick={() => setView('models')}>
+                  <span>{displayModel || t('mind_inspector.code_choose_model')}</span>
+                  <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+              </div>
+              <button type="button" className="codex-model-picker-icon-btn codex-model-picker-reset" aria-label={resetLabel} title={resetLabel}
+                disabled={locked || currentLevel === 'auto' || levels.length <= 1} onClick={() => onReasoningChange('auto')}>
+                <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
               </button>
-            ))
-          )}
-          <div className="codex-dropdown-sep" />
-          <div className="codex-dropdown-label">{t('mind_inspector.code_reasoning_label')}</div>
-          {REASONING_LEVELS.map((level) => (
-            <button
-              key={level.key}
-              type="button"
-              onClick={() => { onReasoningChange(level.key); setOpen(false); }}
-              className={`codex-dropdown-item ${level.key === reasoningLevel ? 'selected' : ''}`}
-            >
-              <span style={{ display: 'inline-flex', color: 'var(--codex-ink-faint)' }}><Zap size={14} /></span>
-              <span style={{ flex: 1, fontSize: 14 }}>{t(level.labelKey)}</span>
-              {level.key === reasoningLevel && <span style={{ display: 'inline-flex', color: 'var(--codex-ink)' }}><Check size={14} /></span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
-const SlashCommandMenu: React.FC<{
-  position: { x: number; y: number };
-  query: string;
-  onSelect: (cmd: string) => void;
-  onClose: () => void;
-}> = ({ position, query, onSelect, onClose }) => {
-  const { t } = useTranslation();
-  const [selected, setSelected] = useState(0);
-  const ref = useRef<HTMLDivElement | null>(null);
-
-  const filtered = filterSlashCommands(query);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSelected((s) => Math.min(s + 1, filtered.length - 1));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSelected((s) => Math.max(s - 1, 0));
-      } else if (e.key === 'Enter') {
-        if (filtered[selected]) {
-          e.preventDefault();
-          onSelect(filtered[selected].cmd);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [filtered, selected, onSelect, onClose]);
-
-  useEffect(() => {
-    setSelected(0);
-  }, [query]);
-
-  // 键盘移动时保持选中项可见
-  useEffect(() => {
-    ref.current?.querySelector('.codex-slash-item.selected')?.scrollIntoView({ block: 'nearest' });
-  }, [selected, filtered]);
-
-  if (filtered.length === 0) {
-    return (
-      <div ref={ref} className="codex-slash-menu" style={{ left: position.x, top: position.y }}>
-        <div className="codex-slash-empty">{t('mind_inspector.code_slash_no_match')}</div>
-      </div>
-    );
-  }
-
-  return (
-    <div ref={ref} className="codex-slash-menu" style={{ left: position.x, top: position.y }}>
-      {filtered.map((cmd, index) => (
-        <button
-          key={cmd.cmd}
-          type="button"
-          onClick={() => onSelect(cmd.cmd)}
-          onMouseEnter={() => setSelected(index)}
-          className={`codex-slash-item ${index === selected ? 'selected' : ''}`}
-        >
-          <span style={{ display: 'inline-flex', color: 'var(--codex-ink-faint)', flexShrink: 0 }}>{cmd.icon}</span>
-          <span className="codex-slash-main">
-            <span className="codex-slash-title">{t(`mind_inspector.code_slash_${cmd.cmd.slice(1)}`, { defaultValue: cmd.label })}</span>
-            <span className="codex-slash-desc">{t(`mind_inspector.code_slash_${cmd.cmd.slice(1)}_desc`, { defaultValue: cmd.description })}</span>
-          </span>
-          <span className="codex-slash-cmd">{cmd.cmd}</span>
-        </button>
-      ))}
+            </div>
+            {hasSlider && (
+              <div
+                className="codex-model-picker-rail"
+                data-automatic={isAutoVisual}
+                data-unassigned={visualIndex < 0}
+                data-disabled={locked}
+                style={{ '--reasoning-progress': String(progress) } as React.CSSProperties}
+              >
+                <div className="codex-model-picker-track" aria-hidden="true">
+                  {visualIndex >= 0 && <div className="codex-model-picker-fill" />}
+                  <div className="codex-model-picker-dots">
+                    {levels.map((stop, idx) => (
+                      <span
+                        key={stop}
+                        className="codex-model-picker-dot"
+                        data-state={visualIndex < 0 ? 'idle' : idx < visualIndex ? 'filled' : idx === visualIndex ? 'active' : 'idle'}
+                      />
+                    ))}
+                  </div>
+                </div>
+                {visualIndex >= 0 && <div className="codex-model-picker-thumb" aria-hidden="true" />}
+                <input
+                  type="range"
+                  min={0}
+                  max={levels.length - 1}
+                  step={1}
+                  value={sliderValue}
+                  disabled={locked}
+                  aria-label={reasoningLabel}
+                  aria-valuetext={levelLabel(currentLevel)}
+                  onPointerDown={event => {
+                    if (locked || !isAutoVisual) return;
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const thumbR = 16;
+                    const index = Math.max(0, Math.min(levels.length - 1,
+                      Math.round((event.clientX - rect.left - thumbR) / Math.max(1, rect.width - thumbR * 2) * (levels.length - 1))));
+                    if (index === sliderValue) {
+                      onReasoningChange(levels[index]);
+                    }
+                  }}
+                  onKeyDown={event => {
+                    if (locked || !isAutoVisual) return;
+                    if (sliderValue === 0 && ['ArrowLeft', 'ArrowDown', 'Home'].includes(event.key)) {
+                      event.preventDefault();
+                      onReasoningChange(levels[0]);
+                    } else if (sliderValue === levels.length - 1 && ['ArrowRight', 'ArrowUp', 'End'].includes(event.key)) {
+                      event.preventDefault();
+                      onReasoningChange(levels[levels.length - 1]);
+                    }
+                  }}
+                  onChange={event => {
+                    const level = levels[event.currentTarget.valueAsNumber];
+                    if (level) onReasoningChange(level);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+        {view === 'models' && (
+          <div className="codex-dropdown-menu codex-model-picker codex-model-picker-list" style={placement} role="dialog" aria-label={t('mind_inspector.code_choose_model')}>
+            <div className="codex-model-picker-heading">
+              <span>{t('mind_inspector.code_choose_model')}</span>
+            </div>
+            {models.length === 0 ? (
+              <div className="codex-dropdown-empty">
+                <span className="codex-dropdown-empty-text">{t('mind_inspector.code_no_work_model')}</span>
+                {onOpenSettings && (
+                  <button ref={emptyActionRef} type="button" className="codex-dropdown-empty-btn" onClick={() => { dismiss(); onOpenSettings(); }}>
+                    <Settings size={14} aria-hidden="true" />
+                    <span>{t('mind_inspector.code_open_llm_settings')}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div
+                ref={optionsRef}
+                className="codex-model-picker-options"
+                onKeyDown={event => {
+                  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+                  const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  if (idx < 0 || buttons.length === 0) return;
+                  if (event.key === 'ArrowDown') { event.preventDefault(); buttons[(idx + 1) % buttons.length].focus(); }
+                  else if (event.key === 'ArrowUp') { event.preventDefault(); buttons[(idx - 1 + buttons.length) % buttons.length].focus(); }
+                  else if (event.key === 'Home') { event.preventDefault(); buttons[0].focus(); }
+                  else if (event.key === 'End') { event.preventDefault(); buttons[buttons.length - 1].focus(); }
+                }}
+              >
+                {models.map(item => {
+                  const selected = item.id === model;
+                  return (
+                    <button key={item.id} type="button" aria-pressed={selected} title={item.name}
+                      className={`codex-dropdown-item codex-model-option${selected ? ' selected' : ''}`}
+                      disabled={locked} onClick={async () => { if (item.id === model || await onModelChange(item.id)) setView(current => current === 'models' ? 'reasoning' : current); }}>
+                      <span>{item.name}</span>
+                      {selected && <Check size={16} strokeWidth={1.85} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>, host)}
     </div>
   );
 };
@@ -3850,7 +3893,7 @@ const WorkQuestionCard: React.FC<{ question: WorkQuestionRequest; onDone: () => 
 
 const CodeAgentPage: React.FC = () => {
   const [initialSnapshot] = useState(readWorkbenchSnapshot);
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   /** 工作智能体挂起中的提问；非空时在输入区上方显示待答卡片。 */
   const [ask, setAsk] = useState<WorkQuestionRequest | null>(null);
   /** 正在运行的子 agent（委派出去的子任务），给用户一个"还在跑"的信号。 */
@@ -3910,12 +3953,12 @@ const CodeAgentPage: React.FC = () => {
     const id = window.setTimeout(() => setModelHighlight(false), 8000);
     return () => window.clearTimeout(id);
   }, [modelHighlight]);
-  const [reasoningLevel, setReasoningLevel] = useState<string>('high');
-  const [slashMenu, setSlashMenu] = useState<{
-    visible: boolean;
-    query: string;
-    position: { x: number; y: number };
-  }>({ visible: false, query: '', position: { x: 0, y: 0 } });
+  const [reasoningLevel, setReasoningLevel] = useState<string>('auto');
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashSelected, setSlashSelected] = useState(0);
+  const slashTrigger = useRef<HTMLButtonElement>(null);
+  const modelTrigger = useRef<HTMLButtonElement>(null);
+  const closeSlash = useCallback(() => setSlashOpen(false), []);
   // @-mention 文件引用：菜单状态 + 待发送引用 + 可筛选文件列表
   const [atMenu, setAtMenu] = useState<{
     visible: boolean;
@@ -4230,7 +4273,7 @@ const CodeAgentPage: React.FC = () => {
 
   const [draftImages, setDraftImages] = useState<DraftAttachment[]>([]);
   const [dragActive, setDragActive] = useState(false);
-  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string; origin?: HTMLButtonElement } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<ComposerEditorHandle | null>(null);
@@ -4651,6 +4694,7 @@ const CodeAgentPage: React.FC = () => {
         if (initialSnapshot.activeId && latest.session_id !== initialSnapshot.activeId) { setPreviewTabs([]); setActivePreview(null); setInput(''); setPreviewFullView(false); }
         const selection = sessionSelection.current;
         latest = await hydrateSession(latest);
+        const modelId = latest.model_id ?? await loadActiveModelId();
         if (selection !== sessionSelection.current || activeIdRef.current || requestedSessionRef.current) return;
         const restored = latest;
         setSessions(previous => previous.map(s => s.session_id === restored.session_id ? restored : s));
@@ -4662,11 +4706,12 @@ const CodeAgentPage: React.FC = () => {
         setPermission(latest.permission ?? 'workspace_write');
         setStats(latest.stats ?? null);
         setReasoningLevel(latest.reasoning_level ?? 'high');
-        setModelName(latest.model_id ?? (await loadActiveModelId()) ?? '');
+        setModelName(modelId ?? '');
       } else if (list.length === 0) {
         // 无任何会话（未选择工作区）时也要加载全局激活工作模型，让模型下拉框显示正确
+        const selection = sessionSelection.current;
         const active = await loadActiveModelId();
-        if (active) setModelName(active);
+        if (active && selection === sessionSelection.current && !activeIdRef.current && !requestedSessionRef.current) setModelName(active);
       }
     })().catch(error => setPageError(String(error)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4677,6 +4722,8 @@ const CodeAgentPage: React.FC = () => {
     const selection = ++sessionSelection.current;
     try { s = await hydrateSession(s); }
     catch (error) { if (selection === sessionSelection.current) notifyError(String(error)); return false; }
+    if (selection !== sessionSelection.current || deletedSessionIds.current.has(s.session_id)) return false;
+    const modelId = s.model_id ?? await loadActiveModelId();
     if (selection !== sessionSelection.current || deletedSessionIds.current.has(s.session_id)) return false;
     const detail = s;
     setSessions(previous => previous.some(item => item.session_id === detail.session_id)
@@ -4695,9 +4742,9 @@ const CodeAgentPage: React.FC = () => {
     setActivePreview(null);
     setPermission(s.permission ?? 'workspace_write');
     setReasoningLevel(s.reasoning_level ?? 'high');
-    if (s.model_id) setModelName(s.model_id);
+    setModelName(modelId ?? '');
     return true;
-  }, [hydrateSession, notifyError, switchComposerDraft]);
+  }, [hydrateSession, loadActiveModelId, notifyError, switchComposerDraft]);
 
   useEffect(() => {
     if (!requestedSession) return;
@@ -4726,6 +4773,7 @@ const CodeAgentPage: React.FC = () => {
         charId: active.character_id,
         workingDirectory: dir,
         isolated,
+        reasoningLevel,
       });
       const list = await refreshSessions();
       const fresh = list.find((s) => s.session_id === session.session_id) || session;
@@ -4743,7 +4791,7 @@ const CodeAgentPage: React.FC = () => {
     } finally {
       setCreating(false);
     }
-  }, [creating, refreshSessions, switchSession, t, notifyError]);
+  }, [creating, refreshSessions, switchSession, t, notifyError, reasoningLevel]);
 
   /** 弹出目录选择框；用户取消或对话框失败返回 null。 */
   const pickDirectory = useCallback(async (): Promise<string | null> => {
@@ -4937,8 +4985,8 @@ const CodeAgentPage: React.FC = () => {
       return;
     }
     // 无工作模型时无法路由：先判模型再建会话，否则会白留一个空会话在侧边栏
-    const workModelId = await loadActiveModelId();
-    if (!workModelId) {
+    const needsModel = slashNeedsModel(text);
+    if (needsModel && !(await loadActiveModelId())) {
       setModelHighlight(true);
       notifyError(t('mind_inspector.code_no_work_model'));
       return;
@@ -5319,6 +5367,9 @@ const CodeAgentPage: React.FC = () => {
         if (!isMine(p)) return;
         inputEpoch += 1;
         setRunning(true);
+        const { command_state } = p as { command_state?: CommandState };
+        if (command_state) setSessions(previous => previous.map(session => session.session_id === activeIdRef.current
+          ? { ...session, ...command_state } : session));
         void syncWorkView();
       });
       await add('coding:companion_instruction', (p) => {
@@ -5371,9 +5422,11 @@ const CodeAgentPage: React.FC = () => {
         setCompacting(false);
         setStreamingText('');
         setRunning(false);
-        const { stats: turnStats, resume_available, status } = p as { stats?: CodingStats | null; resume_available?: boolean; status?: CodingSession['status'] };
+        const { stats: turnStats, resume_available, status, command_state } = p as {
+          stats?: CodingStats | null; resume_available?: boolean; status?: CodingSession['status']; command_state?: CommandState;
+        };
         setSessions(previous => previous.map(session => session.session_id === activeIdRef.current
-          ? { ...session, status: status ?? 'idle', resume_available: resume_available ?? false } : session));
+          ? { ...session, ...command_state, status: status ?? 'idle', resume_available: resume_available ?? false } : session));
         if (turnStats) setStats(turnStats);
         void (async () => {
           const id = activeIdRef.current;
@@ -5549,13 +5602,6 @@ const CodeAgentPage: React.FC = () => {
     }
   }, [activeId, running, stoppedTurns, notifyError]);
 
-  const handleSlashCommandSelect = useCallback((cmd: string) => {
-    setSlashMenu((prev) => ({ ...prev, visible: false }));
-    // 把命令插入输入框（带尾随空格，方便直接输入参数），保持输入框聚焦
-    setInput(cmd + ' ');
-    inputRef.current?.focus();
-  }, []);
-
   /** 拉取工作目录文件列表（@-mention 菜单用，深度 4 覆盖常见嵌套）。 */
   const loadAtFiles = useCallback(async () => {
     // 草稿态还没有会话，但目录已经定了：@-mention 也应该能列出那个目录
@@ -5586,50 +5632,16 @@ const CodeAgentPage: React.FC = () => {
 
   const handleInputChange = useCallback((value: string) => {
     setInput(value);
-    const text = value;
-    // 菜单定位改用输入区容器（富文本编辑器没有 textarea 那样的矩形）
+    const query = slashQuery(value);
+    setSlashOpen(query !== null);
+    setSlashSelected(0);
+    const lastWord = value.split(/\s+/).pop() ?? '';
     const rect = composerRef.current?.getBoundingClientRect();
-    const lastWord = text.split(/\s+/).pop() ?? '';
-
-    // @-mention：当前词以 @ 开头时打开文件选择菜单
-    if (lastWord.startsWith('@') && activeSession) {
-      setSlashMenu((prev) => ({ ...prev, visible: false }));
-      if (rect) {
-        setAtMenu({
-          visible: true,
-          query: lastWord.slice(1),
-          position: { x: rect.left, y: rect.bottom + 8 },
-        });
-        void loadAtFiles();
-      }
-      return;
-    }
-    setAtMenu((prev) => ({ ...prev, visible: false }));
-
-    // 斜杠命令：仅当位于输入开头（第一个词）
-    if (text.startsWith('/') && activeSession) {
-      // 命令名后已输入空格（开始填写参数）→ 关闭菜单
-      const rest = text.slice(1);
-      const firstWord = rest.split(/\s+/)[0] ?? '';
-      if (rest.length > firstWord.length) {
-        setSlashMenu((prev) => ({ ...prev, visible: false }));
-        return;
-      }
-      const query = firstWord.toLowerCase();
-      const filtered = filterSlashCommands(query);
-      if (filtered.length > 0) {
-        if (rect) {
-          setSlashMenu({
-            visible: true,
-            query,
-            position: { x: rect.left, y: rect.bottom + 8 },
-          });
-        }
-      } else {
-        setSlashMenu((prev) => ({ ...prev, visible: query.length > 0 }));
-      }
+    if (query === null && lastWord.startsWith('@') && activeSession && rect) {
+      setAtMenu({ visible: true, query: lastWord.slice(1), position: { x: rect.left, y: rect.bottom + 8 } });
+      void loadAtFiles();
     } else {
-      setSlashMenu((prev) => ({ ...prev, visible: false }));
+      setAtMenu(previous => previous.visible ? { ...previous, visible: false } : previous);
     }
   }, [activeSession, loadAtFiles]);
 
@@ -5766,29 +5778,45 @@ const CodeAgentPage: React.FC = () => {
     }).catch(error => { if (sequence === permissionChangeSequence.current && activeIdRef.current === activeId) notifyError(String(error)); });
   }, [activeId, notifyError]);
 
-  const handleModelChange = useCallback((modelId: string) => {
-    setModelName(modelId);
-    setModelHighlight(false);
-    if (!activeId) return;
-    void invoke('coding_set_model', { sessionId: activeId, modelId }).catch(() => {});
-    void (async () => {
-      try {
-        await invoke('select_work_model', { modelId });
-        const info = await invoke<{ active_id: string | null }>('get_work_models').catch(() => null);
-        const active = info?.active_id;
-        if (active) setModelName(active);
-      } catch (e) {
-        notifyError(t('mind_inspector.code_switch_model_failed', { e: String(e) }));
+  const [modelSettingsBusy, setModelSettingsBusy] = useState(false);
+  const handleModelChange = useCallback(async (modelId: string) => {
+    if (running || modelSettingsBusy) return false;
+    setModelSettingsBusy(true);
+    try {
+      await invoke('select_work_model', { modelId });
+      const level = activeId
+        ? await invoke<string>('coding_set_model', { sessionId: activeId, modelId })
+        : 'auto';
+      if (activeIdRef.current === activeId) {
+        setModelName(modelId);
+        setReasoningLevel(level);
+        setModelHighlight(false);
       }
-    })();
-  }, [activeId, t, notifyError]);
-
-  const handleReasoningChange = useCallback((level: string) => {
-    setReasoningLevel(level);
-    if (activeId) {
-      void invoke('coding_set_reasoning_level', { sessionId: activeId, level }).catch(() => {});
+      return true;
+    } catch (error) {
+      notifyError(t('mind_inspector.code_switch_model_failed', { e: String(error) }));
+      return false;
+    } finally {
+      setModelSettingsBusy(false);
     }
-  }, [activeId]);
+  }, [activeId, running, modelSettingsBusy, t, notifyError]);
+
+  const reasoningChanges = useRef(Promise.resolve());
+  const handleReasoningChange = useCallback((level: string) => {
+    if (running || modelSettingsBusy) return;
+    setReasoningLevel(level);
+    if (!activeId) return;
+    const commit = reasoningChanges.current.then(async () => {
+      await invoke('coding_set_reasoning_level', { sessionId: activeId, level });
+    });
+    reasoningChanges.current = commit.catch(async error => {
+      notifyError(String(error));
+      try {
+        const [session] = await invoke<CodingSession[]>('coding_list_sessions', { sessionId: activeId });
+        if (session && activeIdRef.current === activeId) setReasoningLevel(session.reasoning_level ?? 'auto');
+      } catch (refreshError) { notifyError(String(refreshError)); }
+    });
+  }, [activeId, running, modelSettingsBusy, notifyError]);
 
   // 手动排序：上移/下移会话
   // 工作区标题（无工作区模式的会话 dir 为空串：取不到目录名，会给分组标题留一片空白，故显式兜底）
@@ -5876,7 +5904,7 @@ const CodeAgentPage: React.FC = () => {
 
   const handleCompactContext = useCallback(() => {
     if (!activeId || running) return;
-    void sendContinuation('/compact');
+    void sendContinuation('/compact', true);
   }, [activeId, running, sendContinuation]);
 
   const handleSendSteer = useCallback(async () => {
@@ -5902,6 +5930,93 @@ const CodeAgentPage: React.FC = () => {
       }
     } catch (error) { notifyError(String(error)); }
   }, [running, input, draftImages, draftRefs, pendingInputs, notifyError]);
+
+  const commandQuery = slashOpen ? slashQuery(input) : null;
+  const commandOptions = useMemo(() => commandQuery === null ? [] : slashOptions(commandQuery, i18n.language),
+    [commandQuery, i18n.language]);
+  const slashText = parseSlashInput(input);
+  useEffect(closeSlash, [activeId, closeSlash]);
+
+  const runGoalPlanCommand = (text: string) => {
+    if (!activeId || (running && text !== '/goal pause')) return;
+    void invoke('coding_send_message', { sessionId: activeId, message: text }).catch(error => notifyError(String(error)));
+  };
+
+  const submitComposer = () => {
+    const command = slashText?.command;
+    closeSlash();
+    if (command?.target === 'app') {
+      if (slashText?.arg?.trim()) {
+        notifyError(slashLabel('noArgs', i18n.language));
+        return;
+      }
+      if (command.name === 'fork' && (running || !activeId || !messages.length)) {
+        notifyError(slashLabel(running ? 'forkBusy' : 'noSession', i18n.language));
+        return;
+      }
+      // Switching views snapshots the current draft synchronously.
+      composerDraftRef.current = { ...composerDraftRef.current, text: '' };
+      setInput('');
+      switch (command.name) {
+        case 'new': openDraftSession(activeSession?.isolation?.source ?? activeSession?.working_directory ?? draftDirectory); break;
+        case 'fork': void handleFork(messages.length - 1); break;
+        case 'model': modelTrigger.current?.focus(); modelTrigger.current?.click(); break;
+        case 'search': setLeftDrawerOpen(false); setSessionSearchOpen(true); break;
+        case 'focus': setLeftDrawerOpen(false); setFocusMode(previous => !previous); break;
+        case 'terminal': handleOpenTerminalQuick(); break;
+        case 'browser':
+        case 'changes':
+          setFocusMode(false);
+          setLeftDrawerOpen(false);
+          setRightCollapsed(false);
+          setRightTab(command.name);
+          break;
+      }
+      return;
+    }
+    const arg = slashText?.arg?.trim().toLowerCase() ?? '';
+    const execution = !!arg && ((command?.name === 'goal' && slashNeedsModel(input) && !['resume', '继续'].includes(arg))
+      || (command?.name === 'plan' && slashNeedsModel(input) && !['approve', '-approve'].includes(arg)));
+    if (slashText && !execution && (draftImages.length || draftRefs.length)) {
+      notifyError(slashLabel('attachments', i18n.language));
+      return;
+    }
+    if (running && activeSession?.goal_status === 'active' && command?.name === 'goal' && ['pause', '暂停'].includes(arg)) {
+      runGoalPlanCommand('/goal pause');
+      setInput('');
+      return;
+    }
+    void handleSend();
+  };
+
+  const completeSlash = (option: SlashOption) => {
+    closeSlash();
+    setInput(slashCompletion(option));
+    inputRef.current?.focus();
+  };
+
+  const onSlashKey = (event: React.KeyboardEvent) => {
+    if (commandQuery === null || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    if (event.key === 'Escape') { closeSlash(); return true; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!commandOptions.length) return false;
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      setSlashSelected(index => (index + delta + commandOptions.length) % commandOptions.length);
+      return true;
+    }
+    const option = commandOptions[slashSelected];
+    if (!option) return false;
+    if (event.key === 'Tab') { completeSlash(option); return true; }
+    if (event.key === 'Enter') {
+      const exact = input.trim().toLowerCase() === option.value.trim().toLowerCase();
+      const alias = !slashText?.arg?.trim() && slashText?.command === option.command;
+      const bare = !slashText?.arg?.trim() && input.trim().toLowerCase() === `/${option.command.name}` && slashSelected === 0;
+      if (exact || alias || bare) submitComposer();
+      else completeSlash(option);
+      return true;
+    }
+    return false;
+  };
 
   const visibleRechecks = currentWorkView ? approvalRechecks : [];
   const pendingActions = (workQuestion || visibleApprovals.length > 0 || visibleRechecks.length > 0 || disputedEffects.length > 0) && <section className="codex-work-attention" aria-label={t('workbench.actionNeeded')}>
@@ -5965,12 +6080,29 @@ const CodeAgentPage: React.FC = () => {
     {activeSession?.isolation && <WorkIsolationReview key={activeId} sessionId={activeId} source={activeSession.isolation.source} running={running} />}
   </>;
 
+  const goalPlanBar = (
+    <GoalPlanBar
+      key={activeId}
+      goal={activeSession?.goal ?? null}
+      goalStatus={activeSession?.goal_status}
+      plan={activeSession?.plan ?? null}
+      planMode={activeSession?.plan_mode ?? false}
+      canApprove={activeSession?.plan_draft_index != null}
+      running={running}
+      onRun={runGoalPlanCommand}
+    />
+  );
+
   const composer = (
     <div className="codex-composer">
       {draftImages.length > 0 && (
         <AttachmentRail
           items={draftImages}
-          onOpen={(item) => setLightbox({ src: item.previewUrl, alt: item.file.name || t('mind_inspector.code_attach_image') })}
+          onOpen={(item, origin) => setLightbox({
+            src: item.previewUrl,
+            alt: item.file.name || t('mind_inspector.code_attach_image'),
+            origin,
+          })}
           onRemove={(item) => removeImage(item.id)}
         />
       )}
@@ -6010,9 +6142,12 @@ const CodeAgentPage: React.FC = () => {
           ref={inputRef}
           value={input}
           onChange={handleInputChange}
-          onSubmit={() => void handleSend()}
+          onSubmit={submitComposer}
+          onCommandKey={onSlashKey}
+          commandListId={commandQuery !== null ? WORK_SLASH_LIST_ID : undefined}
+          commandOptionId={commandQuery !== null && commandOptions[slashSelected] ? workSlashOptionId(slashSelected) : undefined}
           onEscape={() => {
-            if (slashMenu.visible) setSlashMenu((prev) => ({ ...prev, visible: false }));
+            closeSlash();
             if (atMenu.visible) setAtMenu((prev) => ({ ...prev, visible: false }));
           }}
           onPasteFiles={addImages}
@@ -6031,6 +6166,20 @@ const CodeAgentPage: React.FC = () => {
           >
             <Plus size={15} />
           </button>
+          <button ref={slashTrigger} type="button" className="codex-icon-btn codex-slash-trigger"
+            aria-label={slashLabel('menu', i18n.language)} title={slashLabel('menu', i18n.language)}
+            aria-expanded={commandQuery !== null} aria-haspopup="listbox"
+            aria-controls={commandQuery !== null ? WORK_SLASH_LIST_ID : undefined}
+            disabled={input.trim() !== '' && slashQuery(input) === null}
+            onClick={() => {
+              if (commandQuery !== null) { closeSlash(); return; }
+              if (!input.trim()) setInput('/');
+              setSlashSelected(0);
+              setSlashOpen(true);
+              inputRef.current?.focus();
+            }}>
+            <span aria-hidden="true">/</span>
+          </button>
           {activeSession && (
             <PermissionDropdown value={permission} onChange={handlePermissionChange} />
           )}
@@ -6042,10 +6191,12 @@ const CodeAgentPage: React.FC = () => {
           <ModelDropdown
             model={modelName}
             reasoningLevel={reasoningLevel}
+            locked={running || modelSettingsBusy}
             onModelChange={handleModelChange}
             onReasoningChange={handleReasoningChange}
             highlight={modelHighlight}
             onOpenSettings={openLlmSettings}
+            triggerRef={modelTrigger}
           />
           <button
             type="button"
@@ -6059,7 +6210,7 @@ const CodeAgentPage: React.FC = () => {
             <div className="codex-running-actions">
               {canSend && (
                 <>
-                  <button
+                  {!slashText && <button
                     type="button"
                     onClick={() => void handleSendSteer()}
                     disabled={pendingInputs.busy}
@@ -6069,10 +6220,10 @@ const CodeAgentPage: React.FC = () => {
                   >
                     <ArrowUp size={13} />
                     <span>引导</span>
-                  </button>
+                  </button>}
                   <button
                     type="button"
-                    onClick={() => void handleSend()}
+                    onClick={submitComposer}
                     disabled={pendingInputs.busy}
                     title={t('mind_inspector.code_queue_hint')}
                     aria-label={t('mind_inspector.code_queue_aria')}
@@ -6094,7 +6245,7 @@ const CodeAgentPage: React.FC = () => {
           ) : (
             <button
               type="button"
-              onClick={() => canResume ? void handleResume() : void handleSend()}
+              onClick={() => canResume ? void handleResume() : submitComposer()}
               disabled={!canSend && !canResume}
               aria-label={canResume ? t('workbench.resumeTask') : t('mind_inspector.code_send_hint')}
               title={canResume ? t('workbench.resumeTask') : canSend ? t('mind_inspector.code_send_hint') : t('mind_inspector.code_send_disabled')}
@@ -6483,18 +6634,12 @@ const CodeAgentPage: React.FC = () => {
                       </div>
                     </div>
                     {deliveryCard}
-                    <div className="codex-composer-inner" style={{ width: '100%' }}>{pendingActions}{composer}</div>
+                    <div className="codex-composer-inner" style={{ width: '100%' }}>{pendingActions}{goalPlanBar}{composer}</div>
                     {quickStarts}
                   </div>
                 ) : (
                   <>
                     <div className="codex-chat-inner">
-                      <GoalPlanBar
-                        goal={activeSession?.goal ?? null}
-                        plan={activeSession?.plan ?? null}
-                        planMode={activeSession?.plan_mode ?? false}
-                        onRun={(text) => sendContinuation(text)}
-                      />
                       {groupChatMessages(messages, running && !summarizing).map((it) => {
                         if (it.kind === 'group') {
                           return (
@@ -6678,7 +6823,7 @@ const CodeAgentPage: React.FC = () => {
                     <ChevronRight size={12} className="codex-subagent-arrow" />
                   </button>
                 ) : null}
-                <div className="codex-composer-inner">{composer}</div>
+                <div className="codex-composer-inner">{goalPlanBar}{composer}</div>
               </div>
             )}
             <StatsLine stats={stats} />
@@ -6917,18 +7062,15 @@ const CodeAgentPage: React.FC = () => {
       {dragActive && <DropOverlay />}
       {lightbox && (
         <ImageLightbox
-          src={lightbox.src}
-          alt={lightbox.alt}
+          key={lightbox.src}
+          {...lightbox}
           onClose={() => setLightbox(null)}
         />
       )}
-      {slashMenu.visible && (
-        <SlashCommandMenu
-          position={slashMenu.position}
-          query={slashMenu.query}
-          onSelect={handleSlashCommandSelect}
-          onClose={() => setSlashMenu((prev) => ({ ...prev, visible: false }))}
-        />
+      {commandQuery !== null && (
+        <WorkSlashMenu anchor={composerRef} trigger={slashTrigger} query={commandQuery}
+          options={commandOptions} selected={slashSelected} language={i18n.language}
+          onHover={setSlashSelected} onSelect={completeSlash} onClose={closeSlash} />
       )}
       {atMenu.visible && (
         <FileRefMenu

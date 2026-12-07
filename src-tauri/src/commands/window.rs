@@ -392,7 +392,15 @@ pub fn move_pet_away_from_cursor(window: WebviewWindow) -> bool {
         let Some(cursor) = pet_hover::cursor() else { return false };
         let Some(pet) = pet_hover::hovered_window(hwnd, cursor) else { return false };
         let Some(work) = pet_hover::work_area(cursor) else { return false };
-        let Some((x, y)) = pet_hover::destination(pet, work, cursor, dock.side) else { return false };
+        // 重力模式下纵向挪开会被物理立刻拉回原处，只允许横向躲。
+        let gravity = window
+            .app_handle()
+            .state::<Arc<crate::state::AppState>>()
+            .config
+            .read()
+            .get_typed("window.desktop_physics_enabled", false);
+        let Some((x, y)) = pet_hover::destination(pet, work, cursor, dock.side, !gravity)
+        else { return false };
         move_window(&window, x, y);
         let _ = window.emit_to(window.label(), "pet:cursor-avoided", ());
         return true;

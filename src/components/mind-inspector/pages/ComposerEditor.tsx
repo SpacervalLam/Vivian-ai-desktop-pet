@@ -210,7 +210,8 @@ export function blocksToMarkdown(blocks: readonly EditorBlock[]): string {
   for (const b of blocks) {
     switch (b.type) {
       case 'p':
-        parts.push(inlineHtmlToMd(b.html).trim());
+        const paragraph = inlineHtmlToMd(b.html);
+        parts.push(/^\s*\/[a-z][a-z0-9_-]*\s/iu.test(paragraph) ? paragraph.trimStart() : paragraph.trim());
         break;
       case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
         parts.push(`${'#'.repeat(Number(b.type[1]))} ${inlineHtmlToMd(b.html).trim()}`);
@@ -249,6 +250,9 @@ export interface ComposerEditorProps {
   /** Enter（无 Shift）时触发，通常为发送 */
   onSubmit: () => void;
   onEscape?: () => void;
+  onCommandKey?: (event: React.KeyboardEvent) => boolean;
+  commandListId?: string;
+  commandOptionId?: string;
   /** 粘贴了图片等文件时交给外层（原 textarea 的 onPaste 职责） */
   onPasteFiles?: (files: File[]) => void;
   placeholder?: string;
@@ -263,7 +267,7 @@ export interface ComposerEditorHandle {
 }
 
 const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProps>(
-  ({ value, onChange, onSubmit, onEscape, onPasteFiles, placeholder }, ref) => {
+  ({ value, onChange, onSubmit, onEscape, onCommandKey, commandListId, commandOptionId, onPasteFiles, placeholder }, ref) => {
     const { t } = useTranslation();
     const rootRef = useRef<HTMLDivElement | null>(null);
     const blocksRef = useRef<EditorBlock[]>([]);
@@ -271,6 +275,7 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
     const lastEmittedRef = useRef<string>('');
     /** 输入法组合中：组合文本是「内容但未提交」，期间不闪占位符 */
     const composingRef = useRef(false);
+    const restoreCaretRef = useRef(false);
     const [blocks, setBlocks] = useState<EditorBlock[]>([]);
     const [bubble, setBubble] = useState<{ x: number; y: number; blockId: string } | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
@@ -343,6 +348,7 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
       if (value === lastEmittedRef.current) return;
       const root = rootRef.current;
       if (root) {
+        restoreCaretRef.current = document.activeElement === root;
         for (const node of Array.from(root.childNodes)) {
           const isBlock = node.nodeType === 1 && (node as HTMLElement).hasAttribute('data-block-id');
           if (!isBlock) root.removeChild(node);
@@ -353,6 +359,13 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
       setBlocks(parsed);
       lastEmittedRef.current = value;
     }, [value]);
+
+    useLayoutEffect(() => {
+      if (!restoreCaretRef.current) return;
+      restoreCaretRef.current = false;
+      const last = rootRef.current?.lastElementChild;
+      if (last instanceof HTMLElement) placeCaretAtEnd(last);
+    }, [blocks]);
 
     // 首挂载
     useLayoutEffect(() => {
@@ -432,6 +445,12 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
     }, [bubble, emit, readMarkdown]);
 
     const onKeyDown = useCallback((e: React.KeyboardEvent) => {
+      if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+      if (!menuOpen && !linkMode && onCommandKey?.(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (e.key === 'Enter') {
         // Shift+Enter 换行：走 insertLineBreak，避免浏览器在根节点里造出「没有块标记」的新块
         if (e.shiftKey) {
@@ -451,7 +470,7 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
         if (linkMode) { setLinkMode(false); return; }
         onEscape?.();
       }
-    }, [onSubmit, onEscape, menuOpen, linkMode, emit]);
+    }, [onSubmit, onEscape, onCommandKey, menuOpen, linkMode, emit]);
 
     /** 粘贴：markdown 解析成块；纯文本交回浏览器默认插入 */
     const onPaste = useCallback((e: React.ClipboardEvent) => {
@@ -519,6 +538,9 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
         contentEditable
         role="textbox"
         aria-multiline="true"
+        aria-controls={commandListId}
+        aria-activedescendant={commandOptionId}
+        aria-autocomplete="list"
         suppressContentEditableWarning
         /* data-empty 完全由 syncPlaceholder 直接写 dataset（见 syncPlaceholder 注释），
            这里不能交给 React：父组件一重渲染就会拿滞后的 value 覆盖掉，

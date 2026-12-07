@@ -32,6 +32,8 @@ pub mod scheduler;
 pub mod reminder_delivery;
 pub mod smart_app_classifier;
 pub mod coding_agent;
+mod work_slash;
+pub(crate) mod work_reasoning;
 pub mod coding_input_queue;
 pub mod coding_cancel;
 pub mod coding_workflow;

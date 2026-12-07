@@ -46,10 +46,9 @@ impl Tool for TalkToCharacterTool {
         "Talk to another character on the desktop (cross-character conversation). Besides you \
          there may be several peers (for example vivian, nana, deepseek, claude); \
          target_character_id must be one of them, never yourself. \
-         IMPORTANT: To actually have a conversation with a peer, you MUST call this tool. \
-         Without calling this tool, you are just pretending to talk to her—she won't actually \
-         see or respond to your message. Use this tool when you want to initiate or continue \
-         a real conversation. target_character_id: the target peer's character ID; \
+         Use this tool when your words are specifically for one peer and you want to pass her the turn. \
+         To speak to everyone in the room, reply aloud through the normal conversation. \
+         target_character_id: the target peer's character ID; \
          message: what to say to her. Returns her actual reply text, or a state description \
          when she does not speak."
     }
@@ -58,13 +57,13 @@ impl Tool for TalkToCharacterTool {
         match lang {
             "zh" => "和桌面上的另一个角色说话（跨角色对话）。除了你之外可能有多个同伴（例如 vivian、nana、deepseek、claude）；\
             target_character_id 必须是其中之一，不能是你自己。\
-            重要：要真正和她对话，必须调用此工具。不调用此工具只是在假装和她说话——她实际上不会看到或回复你的消息。\
-            当你想发起或继续真实对话时使用此工具。target_character_id：目标同伴的角色 ID；\
+            有话明确要说给某位同伴，并希望她接话时，使用此工具。想让在场的人都听见时，直接在当前对话里发言。\
+            target_character_id：目标同伴的角色 ID；\
             message：要对她说的话。返回她的实际回复文本，若她未发言则返回状态描述。",
             "ja" => "デスクトップ上の別のキャラクターに話しかける（キャラクター間会話）。あなた以外に複数の仲間がいる場合がある（例：vivian、nana、deepseek、claude）。\
             target_character_id はそのうちの一人で、自分自身にはできない。\
-            重要：実際に彼女と会話するには、必ずこのツールを呼び出すこと。このツールを呼ばずに話しかけても、彼女は実際にはメッセージを見ることも返信することもない。\
-            本当の会話を始めたり続けたりしたい時にこのツールを使う。target_character_id：対象の仲間のキャラクター ID；\
+            特定の仲間に話しかけて応答を求めるときに使う。その場の全員に話すときは、通常の会話で発言する。\
+            target_character_id：対象の仲間のキャラクター ID；\
             message：彼女に言いたいこと。彼女の実際の返信テキスト、または彼女が発言しない場合は状態説明を返す。",
             _ => self.description(),
         }

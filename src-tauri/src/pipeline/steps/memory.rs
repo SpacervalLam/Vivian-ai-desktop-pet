@@ -1311,6 +1311,7 @@ impl Runnable for UserMemorySavingRunnable {
             });
             // Keep the actual user wording for evidence; resolved references are supplementary.
             let mut user_meta = user_meta;
+            if is_broadcast { crate::spoken_turn::apply_room_audience(&mut user_meta); }
             user_meta["conversation_id"] = json!(state.conversation_id);
             let prefix = build_speaker_prefix("user", if is_broadcast { "all" } else { &char_id }, &char_id);
             let content = format!("{} {}", prefix, state.user_input.trim());
@@ -1470,20 +1471,24 @@ impl Runnable for MemorySavingRunnable {
                 // 落成 "[User says to everyone] …" / "[I say to everyone] …"。
                 // 避免每个角色把这句话存成"他单独对我说了一遍"。
                 let is_broadcast = channel == "broadcast";
-                let um = serde_json::json!({
+                let mut um = serde_json::json!({
                     "channel": channel,
                     "speaker": "user",
                     "listener": if is_broadcast { "all" } else { char_id.as_str() },
                     "perspective": "speaker",
                     "knowledge_source": if is_broadcast { "broadcast" } else { "direct" },
                 });
-                let am = serde_json::json!({
+                let mut am = serde_json::json!({
                     "channel": channel,
                     "speaker": char_id,
                     "listener": if is_broadcast { "all" } else { "user" },
                     "perspective": "speaker",
                     "knowledge_source": if is_broadcast { "broadcast" } else { "direct" },
                 });
+                if is_broadcast {
+                    crate::spoken_turn::apply_room_audience(&mut um);
+                    crate::spoken_turn::apply_room_audience(&mut am);
+                }
                 (Some(um), Some(am))
             };
 

@@ -1702,6 +1702,15 @@ impl ModelRouter {
         }
     }
 
+    /// Bind one work run to its session model without changing the global picker.
+    pub(crate) fn for_work_model(&self, route: &TaskRouteConfig, config: &AppConfig) -> VivianResult<Self> {
+        let mut scoped = self.clone();
+        scoped.reasoning_override = Arc::new(RwLock::new(None));
+        scoped.work_reasoning = Arc::new(RwLock::new(None));
+        scoped.set_work_model_override(route, config)?;
+        Ok(scoped)
+    }
+
     /// 取 reasoning 任务的运行时覆盖 provider（owned Arc）
     ///
     /// 仅返回用户显式切换的工作模型；未覆盖时返回 None（调用方回退默认路由）。

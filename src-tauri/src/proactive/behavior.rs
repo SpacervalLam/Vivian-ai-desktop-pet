@@ -151,6 +151,7 @@ impl BehaviorContent {
             importance: self.importance,
             value_score: self.value_score,
             listener: self.listener,
+            peer_social_spark: false,
         }
     }
 }

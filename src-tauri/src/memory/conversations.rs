@@ -136,14 +136,17 @@ pub fn project_conversations(
                 "user"
             }));
         let mut participants = BTreeSet::from([speaker.clone()]);
+        let audience = entry.metadata["audience"].as_array();
         if listener == "all" {
-            if let Some(audience) = entry.metadata["audience"].as_array() { participants.extend(audience.iter().filter_map(|v| v.as_str()).map(str::to_owned)); }
+            if let Some(audience) = audience { participants.extend(audience.iter().filter_map(|v| v.as_str()).map(normalize_person)); }
         } else {
             participants.insert(listener.clone());
         }
-        // One social floor includes direct speech, group speech and interjections.
-        // An independent private roommate exchange has a separate floor, even when interleaved.
-        let lane = if participants.contains("user") || listener == "all" {
+        // Shared room history can be merged across pets, so keep private exchanges out of it.
+        let in_room = listener == "all" && meta_str(entry, "channel") == Some("broadcast") && audience.is_some();
+        let lane = if in_room {
+            "room".to_string()
+        } else if participants.contains("user") || listener == "all" {
             "user".to_string()
         } else {
             participants.iter().cloned().collect::<Vec<_>>().join(",")
@@ -216,7 +219,11 @@ pub fn project_conversations(
                 other => crate::cross_character::display_name(other),
             })
             .collect();
-        group.title = format!("与{}的对话", names.join("、"));
+        group.title = if in_room {
+            if group.participants.len() > 2 { "多人闲聊" } else { "房间闲聊" }.into()
+        } else {
+            format!("与{}的对话", names.join("、"))
+        };
         if !group.channels.contains(&turn.channel) {
             group.channels.push(turn.channel.clone());
         }
@@ -396,6 +403,21 @@ mod tests {
         let groups = build_conversations(&[e], "vivian");
         assert!(!groups[0].participants.contains(&"nana".to_string()));
         assert_eq!(groups[0].participants, vec!["user"]);
+    }
+    #[test]
+    fn room_speech_uses_the_recorded_audience_and_excludes_private_turns() {
+        let mut metadata = serde_json::json!({"channel":"broadcast", "speaker":"vivian", "listener":"all", "audience":["user","vivian"]});
+        let first = entry("room-first", 10.0, "assistant", metadata.clone());
+        let private = entry("private", 11.0, "assistant", serde_json::json!({"channel":"wechat"}));
+        let groups = build_conversations(&[first.clone(), private.clone()], "vivian");
+        assert_eq!(groups[0].title, "房间闲聊");
+        metadata["audience"] = serde_json::json!(["user", "vivian", "nana"]);
+        let reply = entry("room-second", 12.0, "assistant", metadata);
+        let groups = build_conversations(&[first, private, reply], "vivian");
+        assert_eq!(groups[0].title, "多人闲聊");
+        assert_eq!(groups[0].participants, ["nana", "user", "vivian"]);
+        assert_eq!(groups[0].turns.iter().map(|turn| turn.id.as_str()).collect::<Vec<_>>(), ["room-first", "room-second"]);
+        assert_eq!(groups[1].turns[0].id, "private");
     }
     #[test]
     fn legacy_reverse_delivery_collapses_only_the_mirror_pair() {

@@ -16,8 +16,10 @@ use crate::tools::builtin::send_chat_message_tool::deliver_chat_message;
 
 fn retain_topic_channel(char_id: &str, presence: crate::presence::PresenceState, messages: &mut Vec<crate::proactive::ProactiveAction>) {
     use crate::proactive::DeliveryChannel;
+    let brain = crate::character_registry::get_brain(char_id);
+    let public_speech_in_presence = presence.is_in_presence() && messages.iter().any(|action| action.is_room_speech());
     // Presence overrides an existing direct topic, including messages queued before a transition.
-    if presence != crate::presence::PresenceState::Online {
+    if presence != crate::presence::PresenceState::Online && !public_speech_in_presence {
         for action in messages.iter_mut().filter(|a| a.listener.as_deref().is_none_or(|listener| listener == "user")) {
             action.delivery_channel = DeliveryChannel::ChatWindow;
         }
@@ -26,13 +28,35 @@ fn retain_topic_channel(char_id: &str, presence: crate::presence::PresenceState,
     let mut channel = crate::conversation::CONVERSATION_MANAGER.user_channel(char_id)
         .map(|c| if c == "wechat" { DeliveryChannel::ChatWindow } else { DeliveryChannel::Bubble });
     messages.retain(|a| {
-        if crate::character_registry::get_brain(char_id).is_some_and(|brain|!brain.mind.personal.contact_allowed(&a.content)){return false;}
+        if a.is_room_speech() && (!presence.is_in_presence() || channel == Some(DeliveryChannel::ChatWindow)) {
+            if let Some(brain) = &brain { brain.proactive.ack_outbox(a); }
+            return false;
+        }
+        if brain.as_ref().is_some_and(|brain|!brain.mind.personal.contact_allowed(&a.content)){return false;}
         if a.wakeup_id.as_deref().is_some_and(|id| !crate::proactive::wakeup::get_scheduler(char_id).is_due(id, chrono::Utc::now().timestamp() as f64)) { return false; }
         let expected = channel.get_or_insert(a.delivery_channel);
         // A user may have changed channels while generation was in flight. Drop stale prose;
         // never deliver it in a different medium or switch the user's current topic back.
         *expected == a.delivery_channel
     });
+}
+
+fn proactive_speech_metadata(
+    action: &crate::proactive::ProactiveAction, speaker: &str, session_id: &str, room: &[String],
+) -> Value {
+    let (channel, listener, source) = if action.is_room_speech() {
+        ("broadcast", "all", "broadcast")
+    } else if action.delivery_channel == crate::proactive::DeliveryChannel::ChatWindow {
+        ("wechat", "user", "direct")
+    } else {
+        ("proactive", "user", "direct")
+    };
+    let mut metadata = json!({
+        "channel": channel, "speaker": speaker, "listener": listener, "perspective": "speaker",
+        "knowledge_source": source, "session_id": session_id,
+    });
+    if action.is_room_speech() { crate::spoken_turn::set_room_audience(&mut metadata, room); }
+    metadata
 }
 
 fn remember_delivered_channel(char_id: &str, action: &crate::proactive::ProactiveAction) -> String {
@@ -65,23 +89,26 @@ fn deliverable_proactive_action(action: &crate::proactive::ProactiveAction) -> b
 /// 返回与 `actions` 对齐的会话 ID 列表（供记忆写入配对）。
 fn deliver_user_messages_merged(
     app: &tauri::AppHandle,
+    state: &AppState,
     brain: &crate::brain::Brain,
     actions: &[crate::proactive::ProactiveAction],
     spoken_at: f64,
+    room: &[String],
 ) -> Result<Vec<String>, String> {
     use crate::proactive::DeliveryChannel;
     let char_id = brain.char_id.as_str();
     // 按渠道分组，保持入队顺序；跨渠道不折叠。
-    let mut groups: Vec<(DeliveryChannel, Vec<usize>)> = Vec::new();
+    let mut groups: Vec<((DeliveryChannel, bool), Vec<usize>)> = Vec::new();
     for (i, action) in actions.iter().enumerate() {
-        match groups.iter_mut().find(|(ch, _)| *ch == action.delivery_channel) {
+        let scope = (action.delivery_channel, action.is_room_speech());
+        match groups.iter_mut().find(|(key, _)| *key == scope) {
             Some((_, idxs)) => idxs.push(i),
-            None => groups.push((action.delivery_channel, vec![i])),
+            None => groups.push((scope, vec![i])),
         }
     }
     let mut sessions: Vec<String> = vec![String::new(); actions.len()];
     let mut visible: Vec<bool> = vec![false; actions.len()];
-    for (channel, idxs) in &groups {
+    for ((channel, public), idxs) in &groups {
         let first = idxs[0];
         visible[first] = true;
         let session_id = remember_delivered_channel(char_id, &actions[first]);
@@ -105,8 +132,20 @@ fn deliver_user_messages_merged(
             deliver_chat_message(app, char_id, &content)?;
         } else {
             let mut m = ChatMessage::assistant(&content);
-            m.meta = Some(MessageMeta::new(MessageSource::Assistant).with_channel("proactive"));
-            brain.dialogue.add_message_with_metadata(m, json!({ "session_id": session_id, "speaker": char_id, "listener": "user" }));
+            m.timestamp = chrono::DateTime::from_timestamp_millis((spoken_at * 1000.0).round() as i64)
+                .map(|time| time.with_timezone(&chrono::Local));
+            m.meta = Some(MessageMeta::assistant().with_channel(if *public { "broadcast" } else { "proactive" }));
+            let mut metadata = proactive_speech_metadata(&actions[first], char_id, &session_id, room);
+            metadata["utterance_id"] = json!(uuid::Uuid::new_v4().to_string());
+            brain.dialogue.add_message_with_metadata(m.clone(), metadata.clone());
+            if *public {
+                metadata["perspective"] = json!("observer");
+                for id in room.iter().filter(|id| id.as_str() != char_id) {
+                    if let Ok(peer) = state.get_character(Some(id)) {
+                        peer.brain.dialogue.add_message_with_metadata(m.clone(), metadata.clone());
+                    }
+                }
+            }
         }
     }
     // 逐条记账：送达回执（合并可见性）、机会投递、值守/唤醒确认。
@@ -1256,7 +1295,7 @@ async fn proactive_tick_inner(
     }
 
     // 主动行为按 delivery_channel 派发到对应渠道
-    // - Bubble：写入 dialogue channel="proactive"（桌宠气泡路径，被 wechat 过滤排除）
+    // - Bubble：房间发言写入 broadcast，定向搭话写入 proactive。
     // - ChatWindow：写入 dialogue channel="wechat" + emit chat:assistant_message（前端 ChatWindow 立即追加气泡）
     // Keep the planned medium unless the character has gone non-online.
     // Share 类强制 value_score 门槛，未达标跳过发送（待分享池后续阶段实现）
@@ -1314,7 +1353,8 @@ async fn proactive_tick_inner(
 
     // 投递：同渠道多条折叠为一条（合并投递），记账逐条。
     let spoken_at = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
-    let delivered_sessions = deliver_user_messages_merged(&app, &brain, &user_messages, spoken_at)?;
+    let room = super::chat::room_pets(&state);
+    let delivered_sessions = deliver_user_messages_merged(&app, &state, &brain, &user_messages, spoken_at, &room)?;
 
     // 主动消息存入记忆系统（fire-and-forget，不阻塞 tick 返回）
     // 让记忆系统对主动对话有感知，后续 RAG 检索可召回
@@ -1340,21 +1380,10 @@ async fn proactive_tick_inner(
                     }
                 }
 
-                let channel_str = match action.delivery_channel {
-                    crate::proactive::DeliveryChannel::Bubble => "proactive",
-                    crate::proactive::DeliveryChannel::ChatWindow => "wechat",
-                };
-                let meta = serde_json::json!({
-                    "channel": channel_str,
-                    "speaker": char_id_for_mem,
-                    "listener": "user",
-                    "perspective": "speaker",
-                    "knowledge_source": "direct",
-                    "content_type": format!("{:?}", action.content_type).to_lowercase(),
-                    "session_id": session_id,
-                    "conversation_id": session_id,
-                    "spoken_at": spoken_at,
-                });
+                let mut meta = proactive_speech_metadata(action, &char_id_for_mem, session_id, &room);
+                meta["content_type"] = json!(format!("{:?}", action.content_type).to_lowercase());
+                meta["conversation_id"] = json!(session_id);
+                meta["spoken_at"] = json!(spoken_at);
                 let clean_for_mem = crate::utils::strip_markdown_syntax(&action.content);
                 let _ = memory
                     .add_memory_with_metadata(
@@ -1379,7 +1408,7 @@ async fn proactive_tick_inner(
         let speaker_id = char_id.clone();
         let user_msgs_for_observer: Vec<_> = user_messages
             .iter()
-            .filter(|m| m.delivery_channel == crate::proactive::DeliveryChannel::Bubble)
+            .filter(|m| m.delivery_channel == crate::proactive::DeliveryChannel::Bubble && !m.is_room_speech())
             .cloned()
             .collect();
         if !user_msgs_for_observer.is_empty() {
@@ -1470,7 +1499,11 @@ pub(crate) async fn deliver_cross_character_messages(
     for msg in &cross_messages {
         if crate::companion_runtime::quiet_reason(state).is_some() { break; }
         let Ok(source) = state.get_character(Some(char_id)) else { break; };
-        if !source.brain.mind.peer_draft_is_current(&msg.content, chrono::Utc::now().timestamp()) { continue; }
+        if !msg.peer_social_spark
+            && !source.brain.mind.peer_draft_is_current(&msg.content, chrono::Utc::now().timestamp())
+        {
+            continue;
+        }
         let source_allowed = state.characters.read().get(char_id).is_some_and(|source|
             *source.online.read() && source.brain.proactive.autonomous_contact_allowed()
                 && source.brain.presence.current() == crate::presence::PresenceState::Online);
@@ -1540,28 +1573,84 @@ pub(crate) async fn deliver_cross_character_messages(
                         msg.content,
                         reply
                     );
-                    // Path B 续聊：目标回复有价值且建议继续时，spawn 一次反向续聊
-                    // （目标→源），让对话能自然延续一轮。限制最多 1 次避免循环。
-                    if reply.should_continue && reply.response_mode == "speak" && !reply.reply.is_empty() {
+                    // Path B 续聊：由 PeerExchangePacer 控制有界多轮微对话（最多 2-3 拍）与拟人停顿。
+                    // 任何一拍前若用户切回聊天、进入安静模式或下一位社交电量不足，立即自然收束。
+                    let init_next_battery = state
+                        .get_character(Some(char_id))
+                        .map(|inst| inst.brain.mind.own_life.social_battery())
+                        .unwrap_or(0.75);
+                    let init_user_present = state
+                        .get_character(Some(char_id))
+                        .map(|inst| inst.brain.proactive.is_user_present_cached())
+                        .unwrap_or(true);
+                    if crate::proactive::PeerExchangePacer::should_continue_hop(
+                        1,
+                        reply.should_continue,
+                        &reply.response_mode,
+                        &reply.reply,
+                        init_next_battery,
+                        init_user_present,
+                    ) {
                         let app_clone = app.clone();
                         let state_clone = state.clone();
-                        let source_id_for_followup = target_id.clone();
-                        let target_id_for_followup = char_id.to_string();
-                        let reply_text = reply.reply.clone();
-                        let reply_message_id = reply.message_id.clone();
+                        let mut cur_source = target_id.clone();
+                        let mut cur_target = char_id.to_string();
+                        let mut cur_reply = reply;
                         tokio::spawn(async move {
-                            if !crate::world::environment_agent::allows_peer_contact(
-                                &state_clone, &source_id_for_followup, &target_id_for_followup) { return; }
-                            let followup_stream_id = generate_cross_stream_id();
-                            let followup_req = CrossCharacterRequest {
-                                source_id: source_id_for_followup,
-                                target_id: target_id_for_followup,
-                                message: reply_text,
-                                source_message_id: reply_message_id,
-                                stream_id: followup_stream_id,
-                            };
-                            // 续聊不关心回复，仅投递
-                            let _ = CROSS_CHARACTER_BUS.send_autonomous(&app_clone, &state_clone, followup_req).await;
+                            let mut hop: u8 = 1;
+                            loop {
+                                let delay_ms = crate::proactive::PeerExchangePacer::pacing_delay_ms(
+                                    hop,
+                                    cur_reply.reply.chars().count(),
+                                );
+                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                                if crate::companion_runtime::quiet_reason(&state_clone).is_some()
+                                    || crate::companion_runtime::chat_input_active()
+                                    || !crate::world::environment_agent::allows_peer_contact(
+                                        &state_clone,
+                                        &cur_source,
+                                        &cur_target,
+                                    )
+                                {
+                                    break;
+                                }
+                                let followup_req = CrossCharacterRequest {
+                                    source_id: cur_source.clone(),
+                                    target_id: cur_target.clone(),
+                                    message: cur_reply.reply.clone(),
+                                    source_message_id: cur_reply.message_id.clone(),
+                                    stream_id: generate_cross_stream_id(),
+                                };
+                                match CROSS_CHARACTER_BUS
+                                    .send_autonomous(&app_clone, &state_clone, followup_req)
+                                    .await
+                                {
+                                    Ok(next_reply) => {
+                                        hop = hop.saturating_add(1);
+                                        std::mem::swap(&mut cur_source, &mut cur_target);
+                                        let next_battery = state_clone
+                                            .get_character(Some(&cur_target))
+                                            .map(|inst| inst.brain.mind.own_life.social_battery())
+                                            .unwrap_or(0.5);
+                                        let user_present = state_clone
+                                            .get_character(Some(&cur_target))
+                                            .map(|inst| inst.brain.proactive.is_user_present_cached())
+                                            .unwrap_or(true);
+                                        if !crate::proactive::PeerExchangePacer::should_continue_hop(
+                                            hop,
+                                            next_reply.should_continue,
+                                            &next_reply.response_mode,
+                                            &next_reply.reply,
+                                            next_battery,
+                                            user_present,
+                                        ) {
+                                            break;
+                                        }
+                                        cur_reply = next_reply;
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
                         });
                     }
                 }
@@ -1619,27 +1708,17 @@ pub async fn drain_proactive_messages(
     // Alternate drain must have exactly the same realtime/private-history delivery contract:
     // 投递：与 proactive_tick 同一份合并投递与记账契约。
     let spoken_at = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
-    let delivered_sessions = deliver_user_messages_merged(&app, &brain, &messages, spoken_at)?;
+    let room = super::chat::room_pets(&state);
+    let delivered_sessions = deliver_user_messages_merged(&app, &state, &brain, &messages, spoken_at, &room)?;
 
     // 主动消息存入记忆系统
     if !messages.is_empty() {
         let char_id_for_mem = brain.char_id.clone();
         for (action, session_id) in messages.iter().zip(&delivered_sessions) {
-            let channel_str = match action.delivery_channel {
-                crate::proactive::DeliveryChannel::Bubble => "proactive",
-                crate::proactive::DeliveryChannel::ChatWindow => "wechat",
-            };
-            let meta = serde_json::json!({
-                "channel": channel_str,
-                "speaker": char_id_for_mem,
-                "listener": "user",
-                "perspective": "speaker",
-                "knowledge_source": "direct",
-                "content_type": format!("{:?}", action.content_type).to_lowercase(),
-                "session_id": session_id,
-                "conversation_id": session_id,
-                "spoken_at": spoken_at,
-            });
+            let mut meta = proactive_speech_metadata(action, &char_id_for_mem, session_id, &room);
+            meta["content_type"] = json!(format!("{:?}", action.content_type).to_lowercase());
+            meta["conversation_id"] = json!(session_id);
+            meta["spoken_at"] = json!(spoken_at);
             let clean_for_mem = crate::utils::strip_markdown_syntax(&action.content);
             let _ = brain
                 .memory
@@ -1774,6 +1853,7 @@ pub async fn peer_proximity_event(
         return Ok(json!({"accepted": false, "reason": "not_speaking"}));
     }
     PEER_PROXIMITY_AT.lock().insert(pair, now);
+    crate::proactive::peer_social::record_pair_initiated(&character_id, &peer_id, now);
 
     let lang = me.brain.persona.get_language();
     let Some(prompt_step) = me.brain.chat_chain.as_ref().map(|chain| chain.prompt_step.clone()) else {
@@ -2042,5 +2122,26 @@ mod topic_transport_tests {
         let mut new_topic = vec![text];
         retain_topic_channel(id, crate::presence::PresenceState::Online, &mut new_topic);
         assert_eq!(new_topic.len(), 1);
+    }
+
+    #[test]
+    fn room_speech_stays_public_while_present_and_drops_if_the_pet_leaves() {
+        use crate::presence::PresenceState;
+        let id = "room-queue-test";
+        let manager = &crate::conversation::CONVERSATION_MANAGER;
+        manager.force_new_session("user", id, "same topic");
+        manager.set_user_channel(id, "direct");
+        let mut action = ProactiveAction::from_trigger(ProactiveTrigger::Spontaneous, "hello, everyone".into(), 0.0);
+        action.listener = Some("all".into());
+        let mut actions = vec![action];
+        retain_topic_channel(id, PresenceState::Busy, &mut actions);
+        assert!(actions[0].is_room_speech());
+        let meta = proactive_speech_metadata(&actions[0], id, "session", &[id.into(), "peer".into()]);
+        assert_eq!(meta["listener"], "all");
+        assert_eq!(meta["channel"], "broadcast");
+        assert_eq!(meta["audience"], json!(["user", id, "peer"]));
+        retain_topic_channel(id, PresenceState::Rest, &mut actions);
+        assert!(actions.is_empty());
+        manager.close_pair_with_reason("user", id, crate::conversation::CloseReason::Natural);
     }
 }

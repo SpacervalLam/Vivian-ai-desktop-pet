@@ -360,6 +360,7 @@ impl CompanionPrompt {
         prompt.push_opt("mind", &parts.mind_section, Mind, Context, mind_priority);
         prompt.push_opt("working_memory", &parts.working_memory_section, Mind, Context, mind_priority);
         prompt.push_opt("self_state", &parts.self_state_section, Mind, Context, 0);
+        prompt.push_opt("own_life", &parts.own_life_section, Mind, Context, mind_priority);
         // 内心反应：仅在无当前念头时注入（避免与 working_memory 冗余）。
         // 几十字节，是「她刚才对某事的第一反应」——活人感的廉价来源。
         if parts.working_memory_section.as_deref().map_or(true, |s| s.trim().is_empty()) {
@@ -406,6 +407,7 @@ impl CompanionPrompt {
         // 只是稀释。
         prompt.push_opt("epistemic_signals", &parts.epistemic_signals_section, Generation, TurnInstruction, 1);
         prompt.push_opt("schedule_signals", &parts.schedule_signals_section, Generation, TurnInstruction, 1);
+        prompt.push_opt("turn_momentum", &parts.turn_momentum_section, Generation, TurnInstruction, 2);
         prompt.push_opt("fast_perception", &parts.fast_perception_guidance, Generation, TurnInstruction, 2);
 
         // Capability guides remain system instructions, separate from evidence and speech.
@@ -1226,5 +1228,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn own_life_and_turn_momentum_inject_and_respect_budget() {
+        let parts = PromptParts {
+            language: "zh".into(),
+            own_life_section: Some("[OWN_LIFE_PULSE]\n此刻状态：在翻自己感兴趣的内容（Rust 异步调度）\n[/OWN_LIFE_PULSE]".into()),
+            turn_momentum_section: Some("本轮语感提示：对方在玩梗——自然接住。".into()),
+            model_context_window: Some(64_000),
+            ..Default::default()
+        };
+        let prompt = CompanionPrompt::build(&parts, &[]);
+        let own_life = prompt.blocks.iter().find(|b| b.id == "own_life").expect("own_life block missing");
+        assert_eq!(own_life.priority, 0);
+        assert_eq!(own_life.position, Position::Context);
+        assert!(own_life.content.contains("[OWN_LIFE_PULSE]"));
+        assert!(own_life.content.contains("Rust 异步调度"));
+
+        let momentum = prompt.blocks.iter().find(|b| b.id == "turn_momentum").expect("turn_momentum block missing");
+        assert_eq!(momentum.priority, 2);
+        assert_eq!(momentum.position, Position::TurnInstruction);
+
+        // Under a tight 8K window, an oversized own_life block is eligible for pruning
+        // (priority 1) while core emotion/self_state (priority 0) always survive.
+        let tight_parts = PromptParts {
+            model_context_window: Some(8192),
+            emotion_context: Some("mood_anchor".into()),
+            self_state_section: Some("self_anchor".into()),
+            own_life_section: Some("own_life_overflow ".repeat(5000)),
+            ..parts
+        };
+        let tight_prompt = CompanionPrompt::build(&tight_parts, &[]);
+        let tight_text = tight_prompt.system_text_for_test();
+        assert!(tight_text.contains("mood_anchor"));
+        assert!(tight_text.contains("self_anchor"));
+        assert!(!tight_text.contains("own_life_overflow"));
     }
 }

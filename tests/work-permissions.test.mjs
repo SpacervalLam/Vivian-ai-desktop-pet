@@ -4,14 +4,14 @@ import { transform } from 'esbuild';
 import vm from 'node:vm';
 const source=await readFile('src/components/mind-inspector/pages/CodeAgentPageNew.tsx','utf8');
 const start=source.indexOf('  const permissionChangeSequence = useRef(0);');
-const end=source.indexOf('  const handleModelChange',start);
+const end=source.indexOf('  const [modelSettingsBusy,',start);
 assert.ok(start>=0 && end>start);
 const compiled=await transform(`function render(activeId: string|null) {${source.slice(start,end)};return {change:handlePermissionChange};}`,{loader:'tsx',target:'es2022'});
 const refs=[];let cursor=0,permission='workspace_write',sessions=[{session_id:'a',permission},{session_id:'b',permission}],calls=[],errors=[];
 const context=vm.createContext({
  useRef(initial){return refs[cursor++]??={current:initial};},useCallback:fn=>fn,
  activeIdRef:{current:'a'},setPermission:value=>permission=value,
- setSessions:fn=>sessions=fn(sessions),notifyError:error=>errors.push(error),pickDirectory:async()=>null,
+ setSessions:fn=>sessions=fn(sessions),notifyError:error=>errors.push(error),
  invoke(command,args){return new Promise((resolve,reject)=>calls.push({command,args,resolve,reject}));},
 });
 vm.runInContext(compiled.code,context);

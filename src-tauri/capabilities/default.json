@@ -40,7 +40,8 @@
     "reminders",
     "screen_selection",
     "screen_watch",
-    "screen_freeze_*"
+    "screen_freeze_*",
+    "room"
   ],
   "permissions": [
     "core:default",

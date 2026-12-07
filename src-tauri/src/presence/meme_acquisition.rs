@@ -431,6 +431,15 @@ async fn run_meme_acquisition(
                     .await
                 {
                     Ok(_) => {
+                        if let Some(brain) = crate::character_registry::get_brain(char_id) {
+                            brain.mind.own_life.record_discovery(
+                                crate::mind::own_life::LifeEventKind::Trend,
+                                &title,
+                                &content,
+                                vec![platform.name.to_string()],
+                                chrono::Utc::now().timestamp(),
+                            );
+                        }
                         acquired += 1;
                         summaries.push(format!("「{}」", title));
                         tracing::info!(

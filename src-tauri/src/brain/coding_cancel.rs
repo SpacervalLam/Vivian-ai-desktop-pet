@@ -1,17 +1,17 @@
 //! Per-run cancellation remains valid until the executing future has been dropped.
-use std::{collections::HashMap, sync::{Arc, Weak}};
+use std::{collections::HashMap, sync::{atomic::{AtomicBool, Ordering}, Arc, Weak}};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 #[derive(Default)]
 pub struct Runs(Mutex<HashMap<String, Weak<Lease>>>);
-struct Lease { owner: Arc<Runs>, id: String, signal: Notify }
+struct Lease { owner: Arc<Runs>, id: String, signal: Notify, command: AtomicBool }
 pub struct Run(Arc<Lease>);
 impl Runs {
     pub fn begin(self: &Arc<Self>, id: &str) -> Option<Run> {
         let mut runs = self.0.lock();
         if runs.get(id).is_some_and(|run| run.strong_count() > 0) { return None; }
-        let lease = Arc::new(Lease { owner: self.clone(), id: id.into(), signal: Notify::new() });
+        let lease = Arc::new(Lease { owner: self.clone(), id: id.into(), signal: Notify::new(), command: AtomicBool::new(false) });
         runs.insert(id.into(), Arc::downgrade(&lease));
         Some(Run(lease))
     }
@@ -20,6 +20,8 @@ impl Runs {
     pub fn cancel(&self, id: &str) { if let Some(run) = self.hold(id) { run.cancel(); } }
 }
 impl Run {
+    pub fn mark_command(&self) { self.0.command.store(true, Ordering::Relaxed); }
+    pub fn is_command(&self) -> bool { self.0.command.load(Ordering::Relaxed) }
     pub fn cancel(&self) { self.0.signal.notify_one(); }
     pub async fn cancelled(&self) { self.0.signal.notified().await; }
 }

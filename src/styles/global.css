@@ -79,7 +79,13 @@ body {
 
 /* ===== Theme Variables ===== */
 :root {
-  --scrapbook-font: 'Ma Shan Zheng', 'STKaiti', 'KaiTi', '楷体', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  /* 西文字形优先走系统无衬线体，中文再落到手写体：Ma Shan Zheng 的英文字母是
+     毛笔笔画，「DeepSeek-V4.1-flash」这类模型名、路径、参数在 12–13px 下很难认。
+     字体族按「逐字符找第一个能显示的字体」匹配，所以把不含中日韩字形的西文字体
+     放在最前面即可，中文仍由 Ma Shan Zheng 承接。这一串里不能出现
+     Microsoft YaHei / sans-serif 这类含中文字形或通用族，否则中文也会被抢走。 */
+  --latin-font: 'Segoe UI Variable Text', 'Segoe UI', 'SF Pro Text', 'Helvetica Neue', 'Noto Sans', Arial;
+  --scrapbook-font: var(--latin-font), 'Ma Shan Zheng', 'STKaiti', 'KaiTi', '楷体', 'Microsoft YaHei', sans-serif;
   --ease-spring: cubic-bezier(0.34, 1.46, 0.64, 1);
   --ease-spring-soft: cubic-bezier(0.22, 1.18, 0.36, 1);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);

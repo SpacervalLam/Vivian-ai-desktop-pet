@@ -104,7 +104,7 @@ const combined = render(['recent', '', items, records,
 assert.match(combined, /Nana 的原话/);
 assert.match(combined, /明天见/);
 assert.equal((combined.match(/class="memory-thread"/g) ?? []).length, 2);
-assert.ok(combined.indexOf('Nana 的对话') < combined.indexOf('你与Vivian的对话'));
+assert.ok(combined.indexOf('Nana 的对话') < combined.indexOf('桌面交谈'));
 assert.equal(combined.includes('memory-character-switch'), false);
 console.log('unified history: both characters render together in time order without a character switch');
 for (const [language, label] of [['en', 'View Summary'], ['ja', '会話の要約を見る']]) {
@@ -113,7 +113,7 @@ for (const [language, label] of [['en', 'View Summary'], ['ja', '会話の要約
   assert(localized.includes(label));
   assert(localized.includes('明天见'), 'original conversation content stays intact');
   assert(!localized.includes('查看会话摘要'), 'built-in memory actions follow the selected language');
-  assert(localized.includes(language === 'en' ? 'Conversation between you and Vivian' : 'あなたとVivianの会話'));
+  assert(localized.includes(language === 'en' ? 'Desktop conversation' : 'デスクトップでの会話'));
   assert(!localized.includes('与你的对话'), 'server-generated conversation titles are localized too');
 }
 globalThis.__memoryLanguage = 'zh-CN';
@@ -127,7 +127,7 @@ const mirrorSummary = { ...items[1], metadata: { ...items[1].metadata, conversat
 const mergedHistory = render(['recent', '', [mirrorSummary], [petRecord('vivian')], [petRecord('nana')],
   new Set(), '', '', '', false, '', new Set()]);
 assert.equal((mergedHistory.match(/class="memory-thread"/g) ?? []).length, 1);
-assert.match(mergedHistory, /Nana与Vivian的对话/);
+assert.match(mergedHistory, /桌宠交谈/);
 assert.equal((mergedHistory.match(/一起喝茶吧/g) ?? []).length, 1);
 assert.equal((mergedHistory.match(/我来准备茶杯/g) ?? []).length, 1);
 assert.match(mergedHistory, /2 条消息/);
@@ -136,10 +136,10 @@ const mirrorFact = { ...items[0], metadata: { ...items[0].metadata, conversation
 const mergedFacts = render(['facts', '', [mirrorFact], [petRecord('vivian')], [petRecord('nana')],
   new Set(), '', '', '', false, '', new Set()]);
 assert.match(mergedFacts, /查看原始会话/, 'evidence keeps its original-history link after merging');
-const titleSearch = render(['recent', 'Nana与Vivian', [], [petRecord('vivian')], [petRecord('nana')],
+const titleSearch = render(['recent', 'Nana', [], [petRecord('vivian')], [petRecord('nana')],
   new Set(), '', '', '', false, '', new Set()]);
-assert.match(titleSearch, /Nana与Vivian的对话/);
-console.log('merged pet history: initiator title, unique turns, summary aliases, evidence links and title search passed');
+assert.match(titleSearch, /桌宠交谈/);
+console.log('merged pet history: neutral title, unique turns, summary aliases, evidence links and participant search passed');
 
 const taskItem = { ...base, id: 'vivian:ongoing', content: '摘要只保留近期项目', memory_type: 'project',
   metadata: { record_kind: 'ongoing_task', ongoing_task: {

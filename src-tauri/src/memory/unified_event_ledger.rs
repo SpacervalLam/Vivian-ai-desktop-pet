@@ -1319,7 +1319,11 @@ pub fn register_event_from_dialogue(
     // 在场所有人都听见了，因此对每个角色都可见（listener 记的是 "all"）。
     // 事件账本会把它渲染成 "user → 广播: …"（见 build_prompt_section 的 broadcast_label），
     // 这正是广播该有的读法——而不是"我偷听到用户对某个人说了什么"。
-    let visibility = if perspective == "observer" {
+    let room_speech = channel == "broadcast" && listener == "all" && metadata["audience"].is_array();
+    // Audience-scoped speech is registered once in each present pet's ledger bucket.
+    let visibility = if room_speech {
+        EventVisibility::Private(char_id.to_string())
+    } else if perspective == "observer" {
         let observer_id = metadata
             .get("observer_id")
             .and_then(|v| v.as_str())
@@ -1332,7 +1336,7 @@ pub fn register_event_from_dialogue(
         EventVisibility::Participants
     };
 
-    let event_type = if perspective == "observer" {
+    let event_type = if perspective == "observer" && !room_speech {
         "observer_note".to_string()
     } else if channel == "cross_character" {
         "cross_character".to_string()
@@ -1343,13 +1347,18 @@ pub fn register_event_from_dialogue(
     let content_preview: String = content.chars().take(CONTENT_PREVIEW_MAX_CHARS).collect();
 
     let mut context_tags = vec![channel.clone(), knowledge_source.clone()];
-    if perspective == "observer" {
+    if perspective == "observer" && !room_speech {
         context_tags.push("observer".to_string());
     }
+    let id = if room_speech {
+        metadata["utterance_id"].as_str().map(|utterance| format!("room:{char_id}:{utterance}"))
+    } else {
+        None
+    }.unwrap_or_else(|| format!("evt-{}-{}", timestamp as u64, rand::random::<u32>()));
 
     let event = UnifiedEvent {
             timeline: Default::default(),
-        id: format!("evt-{}-{}", timestamp as u64, rand::random::<u32>()),
+        id,
         timestamp,
         sender: speaker,
         receiver: listener,
@@ -1357,7 +1366,7 @@ pub fn register_event_from_dialogue(
         content_preview,
         context_tags,
         visibility,
-        associated_char_id: None,
+        associated_char_id: room_speech.then(|| char_id.to_string()),
     };
 
     if let Err(e) = ledger.append(event) {

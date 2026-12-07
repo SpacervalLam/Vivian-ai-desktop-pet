@@ -1,5 +1,5 @@
 import { characterName, isCharacterId, isOriginalCharacterId, type CharacterId } from '../../../characters.js';
-import { recordLocale, recordText } from '../../../i18n/records.js';
+import { recordText } from '../../../i18n/records.js';
 
 export type MemoryRecord = {
   id: string;
@@ -27,6 +27,7 @@ export type ConversationRecord = {
 export type RecentThread = {
   id: string;
   title: string;
+  participants: string[];
   time: number;
   turns: MemoryTurn[];
   items: MemoryRecord[];
@@ -126,18 +127,22 @@ export const sharedEventTimeline = (items: MemoryRecord[], records: Conversation
 };
 
 /** Canonical original history has stable message IDs; never deduplicate repeated speech by content. */
+const isPublicTurn = (turn: ConversationRecord['turns'][number]) =>
+  turn.listener === 'all' || turn.listener === 'everyone';
+const isRoomConversation = (record: ConversationRecord) => record.turns.length > 0
+  && record.turns.every(isPublicTurn);
+
 export function conversationTitle(record: ConversationRecord, character: Character, language = 'zh-CN'): string {
   const others = record.participants.filter(name => name !== character);
   const originalNames = others.map(name => name === 'user' ? '你' : characterName(name));
   // Only the server-generated default is localized; custom titles remain original.
-  if (record.title !== `与${originalNames.join('、')}的对话`) return record.title;
-  const firstTurn = record.turns.reduce<ConversationRecord['turns'][number] | undefined>((first, turn) =>
-    !first || turn.timestamp < first.timestamp ? turn : first, undefined);
-  const first = firstTurn?.speaker ?? (record.participants.includes('user') ? 'user' : record.participants[0] ?? character);
-  const participants = [...new Set([first, ...record.participants])];
-  const name = (person: string) => person === 'user' ? recordText('conversationYou', language) : speakerName(person, character);
-  return recordText('conversationParticipants', language).replace('{{first}}', name(first))
-    .replace('{{others}}', participants.filter(person => person !== first).map(name).join(recordLocale(language) === 'en' ? ', ' : '、'));
+  const room = isRoomConversation(record);
+  if (record.title !== `与${originalNames.join('、')}的对话` && !(room && ['房间闲聊', '多人闲聊'].includes(record.title))) return record.title;
+  if (room) return recordText(record.participants.length > 2 ? 'gatheringConversation' : 'roomConversation', language);
+  if (record.channels.length > 0 && record.channels.every(channel => channel.startsWith('wechat'))) {
+    return recordText(record.channels.some(channel => channel.startsWith('wechat_group')) ? 'gatheringConversation' : 'wechatConversation', language);
+  }
+  return recordText(privatePetConversation(record) ? 'peerConversation' : 'desktopConversation', language);
 }
 /** 图片消息用识图结果当正文，`📷 [图片]` 只是没有描述时的兜底占位。 */
 const turnImage = (turn: ConversationRecord['turns'][number]): MemoryImage | undefined => {
@@ -148,13 +153,17 @@ const turnImage = (turn: ConversationRecord['turns'][number]): MemoryImage | und
 const turnText = (turn: ConversationRecord['turns'][number]): string =>
   turn.visual_description?.trim() || turn.text;
 
-export const conversationThreads = (records: ConversationRecord[], character: Character, language = 'zh-CN'): RecentThread[] => records.map((record) => ({
-  id: record.id, title: conversationTitle(record, character, language), time: record.ended_at, startedAt: record.started_at, canonical: true,
-  turns: record.turns.map((turn) => ({ id: turn.id, speaker: speakerName(turn.speaker, character),
-    audience: speakerName(turn.listener === 'all' ? '大家' : turn.listener, character),
-    text: turnText(turn), timestamp: turn.timestamp, sticker: turn.sticker, image: turnImage(turn) })),
-  items: [], searchText: `${[...new Set([conversationTitle(record, character, language), record.title])].join(' ')} ${record.turns.map(turnText).join(' ')}`,
-})).sort((a, b) => b.time - a.time);
+export const conversationThreads = (records: ConversationRecord[], character: Character, language = 'zh-CN'): RecentThread[] => records.map((record) => {
+  const title = conversationTitle(record, character, language);
+  const participants = record.participants.map(person => person === 'user' ? recordText('conversationYou', language) : speakerName(person, character));
+  return {
+    id: record.id, title, participants, time: record.ended_at, startedAt: record.started_at, canonical: true,
+    turns: record.turns.map(turn => ({ id: turn.id, speaker: speakerName(turn.speaker, character),
+      audience: turn.channel === 'cross_character' && !isPublicTurn(turn) ? speakerName(turn.listener, character) : undefined,
+      text: turnText(turn), timestamp: turn.timestamp, sticker: turn.sticker, image: turnImage(turn) })),
+    items: [], searchText: [title, record.title, ...participants, ...record.turns.map(turnText)].join(' '),
+  };
+}).sort((a, b) => b.time - a.time);
 
 export type UnifiedThread = RecentThread & { owner: Character; sourceIds: string[] };
 type OwnedConversation = { record: ConversationRecord; owner: Character };
@@ -172,10 +181,19 @@ const mirroredTurn = (a: ConversationRecord['turns'][number], b: ConversationRec
 export function unifiedConversationThreads(primary: ConversationRecord[], others: ConversationRecord[], language = 'zh-CN'): UnifiedThread[] {
   const groups: OwnedConversation[][] = [];
   for (const entry of [...primary, ...others].map(record => ({ record, owner: record.owner ?? 'vivian' as const }))) {
-    const matches = privatePetConversation(entry.record) ? groups.filter(group => group.some(peer =>
-      peer.owner !== entry.owner && privatePetConversation(peer.record)
-      && peer.record.turns.some(a => entry.record.turns.some(b => mirroredTurn(a, b,
-        !!entry.record.source_session_id && entry.record.source_session_id === peer.record.source_session_id))))) : [];
+    const room = isRoomConversation(entry.record);
+    if (!room && !privatePetConversation(entry.record)) {
+      groups.push([entry]);
+      continue;
+    }
+    const publicIds = new Set(room ? entry.record.turns.flatMap(turn => turn.utterance_id ? [turn.utterance_id] : []) : []);
+    const matches = groups.filter(group => group.some(peer => {
+      if (peer.owner === entry.owner) return false;
+      if (room) return isRoomConversation(peer.record) && peer.record.turns.some(turn => turn.utterance_id && publicIds.has(turn.utterance_id));
+      return privatePetConversation(peer.record) && !isRoomConversation(peer.record)
+        && peer.record.turns.some(a => entry.record.turns.some(b => mirroredTurn(a, b,
+          !!entry.record.source_session_id && entry.record.source_session_id === peer.record.source_session_id)));
+    }));
     if (!matches.length) groups.push([entry]);
     else {
       matches[0].push(entry);
@@ -192,7 +210,8 @@ export function unifiedConversationThreads(primary: ConversationRecord[], others
       const mirror = kept.findIndex((peer, index) => {
         if (peer.turn.utterance_id && occurrence.turn.utterance_id) return peer.turn.utterance_id === occurrence.turn.utterance_id;
         // Match legacy mirrors one-for-one; repeated speech in one history is retained.
-        return peer.owner !== occurrence.owner && !paired.has(`${index}:${occurrence.owner}`)
+        return !isPublicTurn(peer.turn) && !isPublicTurn(occurrence.turn)
+          && peer.owner !== occurrence.owner && !paired.has(`${index}:${occurrence.owner}`)
           && mirroredTurn(peer.turn, occurrence.turn, !!peer.record.source_session_id
             && peer.record.source_session_id === occurrence.record.source_session_id);
       });
@@ -202,6 +221,7 @@ export function unifiedConversationThreads(primary: ConversationRecord[], others
     const initiator = kept[0]?.turn.speaker;
     const primary = group.find(entry => entry.owner === initiator) ?? group[0];
     const merged = { ...primary.record, turns: kept.map(entry => entry.turn),
+      participants: [...new Set(group.flatMap(entry => entry.record.participants))],
       started_at: Math.min(...group.map(entry => entry.record.started_at)),
       ended_at: Math.max(...group.map(entry => entry.record.ended_at)) };
     return { ...conversationThreads([merged], primary.owner, language)[0], owner: primary.owner,

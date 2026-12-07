@@ -30,6 +30,7 @@
 //! - Mind 不替代 PsychologyManager，只聚合它 —— 已有心理状态不重写
 
 pub mod attention;
+pub mod own_life;
 pub mod personal;
 
 pub(crate) const COGNITIVE_EVIDENCE_RULES: &str = include_str!("../../prompts/framework/cognitive_evidence.en.md");

@@ -69,17 +69,20 @@ const switchStart = office.indexOf('  const switchSession = useCallback(');
 const switchEnd = office.indexOf('  useEffect(() => {', switchStart);
 const selectionCode = (await transform((office.slice(hydrateStart, hydrateEnd) + office.slice(switchStart, switchEnd))
   .replace('const hydrateSession', 'var hydrateSession').replace('const switchSession', 'var switchSession'), { loader: 'ts', format: 'cjs' })).code;
-let selectedId = 'current', selectedMessages = ['current history'], rows = [];
+let selectedId = 'current', selectedMessages = ['current history'], selectedModel = 'current-model', rows = [];
 const pending = new Map(), failures = [];
+let loadActiveModel = async () => 'global-model';
 const selectionContext = {
   deletedSessionIds: { current: new Set() },
   useCallback: callback => callback, sessionSelection: { current: 0 },
   switchComposerDraft: () => {},
+  loadActiveModelId: () => loadActiveModel(),
   invoke: async (_, { sessionId }) => new Promise((resolve, reject) => pending.set(sessionId, { resolve, reject })),
   setSessions: updater => { rows = updater(rows); }, setActiveId: id => { selectedId = id; },
   setMessages: messages => { selectedMessages = messages; }, notifyError: error => failures.push(error),
+  setModelName: model => { selectedModel = model; },
 };
-for (const name of ['setRunning', 'setThinking', 'setStreamingText', 'setThinkingText', 'setStats', 'setQueue', 'setPreviewTabs', 'setActivePreview', 'setPermission', 'setReasoningLevel', 'setModelName', 'setDraftWorkspace']) selectionContext[name] = () => {};
+for (const name of ['setRunning', 'setThinking', 'setStreamingText', 'setThinkingText', 'setStats', 'setQueue', 'setPreviewTabs', 'setActivePreview', 'setPermission', 'setReasoningLevel', 'setDraftWorkspace']) selectionContext[name] = () => {};
 vm.createContext(selectionContext); vm.runInContext(selectionCode, selectionContext);
 const old = selectionContext.switchSession({ session_id: 'old', history_loaded: false, messages: [] });
 assert.equal(selectedId, 'current');
@@ -91,6 +94,7 @@ pending.get('old').resolve([{ session_id: 'old', history_loaded: true, messages:
 await old;
 assert.equal(selectedId, 'newer', 'a late history response cannot replace a more recent selection');
 assert.equal(selectedMessages[0].content, 'complete history');
+assert.equal(selectedModel, 'global-model', 'older sessions use the active model when they have no saved model');
 const failed = selectionContext.switchSession({ session_id: 'failed', history_loaded: false, messages: [] });
 pending.get('failed').reject(new Error('unreadable archive')); await failed;
 assert.equal(selectedId, 'newer'); assert.equal(failures.length, 1);
@@ -98,6 +102,17 @@ const reopened = selectionContext.switchSession(rows[0]);
 pending.get('newer').resolve([{ session_id: 'newer', history_loaded: true, messages: [{ content: 'updated history' }] }]);
 await reopened;
 assert.equal(selectedMessages[0].content, 'updated history', 'reopening refreshes a cached conversation after new messages');
+let finishModel;
+const modelRequested = new Promise(resolve => {
+  loadActiveModel = () => new Promise(finish => { finishModel = finish; resolve(); });
+});
+const slowModel = selectionContext.switchSession({ session_id: 'slow-model' });
+await Promise.race([modelRequested, slowModel.then(() => assert.fail('session must wait for the default model lookup'))]);
+await selectionContext.switchSession({ session_id: 'model-saved', model_id: 'saved-model' });
+finishModel('late-global-model');
+assert.equal(await slowModel, false);
+assert.equal(selectedId, 'model-saved');
+assert.equal(selectedModel, 'saved-model', 'a late default model lookup cannot overwrite a newer selection');
 console.log('Lazy detail hydration, selection races, failed reads and refreshed cached histories passed.');
 
 requestFailure = false;

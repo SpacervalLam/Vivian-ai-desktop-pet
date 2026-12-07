@@ -1176,6 +1176,26 @@ impl CrossCharacterBus {
                 crate::commands::proactive::record_cross_character_spoken(&req.source_id, &req.message);
                 if response_mode.needs_speech() && !final_text.is_empty() {
                     crate::commands::proactive::record_cross_character_spoken(&req.target_id, &final_text);
+                    // 将本次真实室友聊天沉淀进双方 OwnLifeEngine 并消耗适量社交电量
+                    let now_ts = chrono::Utc::now().timestamp();
+                    let src_preview = truncate_chars(&req.message, 36);
+                    let tgt_preview = truncate_chars(&final_text, 36);
+                    brain.mind.own_life.record_activity(
+                        crate::mind::own_life::LifeEventKind::PeerChat,
+                        &format!("和{}聊天", source_name),
+                        &format!("和 {} 聊了聊：{}", source_name, tgt_preview),
+                        now_ts,
+                    );
+                    brain.mind.own_life.consume_social_battery(0.10, now_ts);
+                    if let Ok(source_inst) = state.get_character(Some(&req.source_id)) {
+                        source_inst.brain.mind.own_life.record_activity(
+                            crate::mind::own_life::LifeEventKind::PeerChat,
+                            &format!("和{}聊天", target_name),
+                            &format!("和 {} 聊了聊：{}", target_name, src_preview),
+                            now_ts,
+                        );
+                        source_inst.brain.mind.own_life.consume_social_battery(0.10, now_ts);
+                    }
                 } else {
                     // 非 speak 模式：目标角色参与了交流但没说话，仅更新时间戳不覆盖文本
                     crate::commands::proactive::touch_last_spoken(&req.target_id);

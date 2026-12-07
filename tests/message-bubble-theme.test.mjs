@@ -89,10 +89,14 @@ for (const background of ['#9C4832', '#A14E33', '#A95C43']) {
   assert.ok(contrast('#FFFAF5', background) >= 4.5, `claude: 暖白字在 ${background} 上可读性不足`);
 }
 
-// ---- 5. 跨角色对话仍用角色主色描边；未知角色保持原有兜底 ----------------------
-for (const [id, colour] of [['deepseek', '77, 107, 254'], ['claude', '200, 130, 94']]) {
-  const crossed = render({ characterId: id, crossCharacter: true, listenerName: 'Vivian' }).props.style;
-  assert.match(crossed.border, new RegExp(colour), `${id}: 跨角色气泡应使用角色主色边框`);
+// 只有明确点名时才在正文后提示对象，气泡保持原来的角色配色。
+for (const id of ['deepseek', 'claude']) {
+  const room = render({ characterId: id });
+  const directed = render({ characterId: id, crossCharacter: true, listenerName: 'Vivian' });
+  assert.deepEqual(directed.props.style, room.props.style);
+  const hasRecipient = tree => tree.props.children.some(child => child?.props?.children === 'chat.cross_character_to');
+  assert.equal(hasRecipient(directed), true);
+  assert.equal(hasRecipient(room), false);
 }
 const fallback = render({ characterId: 'some-new-character' }).props.style;
 assert.equal(fallback.background, 'var(--bg-overlay)', '未收录角色仍回退默认深色');

@@ -387,6 +387,7 @@ pub async fn coding_new_session(
     working_directory: String,
     mode: Option<String>,
     isolated: Option<bool>,
+    reasoning_level: Option<String>,
 ) -> Result<CodingSession, String> {
     tracing::info!(
         "[CodingAgent] 新建会话请求: char_id={char_id}, working_directory={working_directory}, mode={}",
@@ -400,10 +401,17 @@ pub async fn coding_new_session(
         Some(tokio::task::spawn_blocking(move || crate::brain::work_workspace::Isolation::create(&source))
             .await.map_err(|error| error.to_string())??)
     } else { None };
-    let session = create_work_session(&char_id, &working_directory, mode.as_deref().unwrap_or("standard"), isolation);
+    let mut session = create_work_session(&char_id, &working_directory, mode.as_deref().unwrap_or("standard"), isolation);
     // 按当前配置解析会话上下文窗口（active 工作模型 → 主配置 → 厂商默认）
     let active_id = cfg.active_work_model.as_deref();
     let window = resolve_context_window(&cfg, active_id);
+    if let Some(profile) = cfg.work_models.iter().find(|entry| Some(entry.id.as_str()) == active_id) {
+        let options = crate::brain::work_reasoning::Options::for_route(&profile.route);
+        CODING_AGENT.set_model(&session.session_id, &profile.id, &options, window)?;
+        let level = options.keep_or_default(reasoning_level.as_deref().unwrap_or("auto"));
+        session.reasoning_level = CODING_AGENT.set_reasoning_level(&session.session_id, Some(&profile.id), level, &options)?;
+        session.model_id = Some(profile.id.clone());
+    }
     CODING_AGENT.set_context_window(&session.session_id, window);
     tracing::info!("[CodingAgent] 会话已创建: id={}, context_window={window}", session.session_id);
     Ok(session)
@@ -497,37 +505,41 @@ pub fn coding_permission_status(session_id: String) -> Result<serde_json::Value,
     Ok(crate::tools::sandbox_env::capabilities(permission == "full_access"))
 }
 
-/// 设置会话选中的工作模型 id（与 select_work_model 同步；运行中拒绝）。
+/// Update the session model and normalize its preference in the same state change.
 #[tauri::command]
 pub fn coding_set_model(
-    state: State<'_, Arc<AppState>>,
-    session_id: String,
-    model_id: String,
-) -> Result<(), String> {
-    CODING_AGENT.set_model(&session_id, &model_id)?;
-    // 同步会话上下文窗口（该工作模型的配置或厂商默认）
+    state: State<'_, Arc<AppState>>, session_id: String, model_id: String,
+) -> Result<String, String> {
     let cfg = state.config.read().get_all();
+    let profile = cfg.work_models.iter().find(|entry| entry.id == model_id).ok_or("未找到工作模型")?;
+    let options = crate::brain::work_reasoning::Options::for_route(&profile.route);
     let window = resolve_context_window(&cfg, Some(&model_id));
-    CODING_AGENT.set_context_window(&session_id, window);
-    Ok(())
+    CODING_AGENT.set_model(&session_id, &model_id, &options, window)
 }
 
-/// 设置会话推理等级（low / medium / high；运行中拒绝）。
 #[tauri::command]
-pub fn coding_set_reasoning_level(session_id: String, level: String) -> Result<(), String> {
-    CODING_AGENT.set_reasoning_level(&session_id, &level)
+pub fn coding_set_reasoning_level(
+    state: State<'_, Arc<AppState>>, session_id: String, level: String,
+) -> Result<String, String> {
+    use crate::brain::work_reasoning::Options;
+    let model = CODING_AGENT.session_model_id(&session_id)?;
+    let cfg = state.config.read().get_all();
+    let selected = model.as_deref().or(cfg.active_work_model.as_deref());
+    let options = cfg.work_models.iter().find(|entry| Some(entry.id.as_str()) == selected)
+        .map(|entry| Options::for_route(&entry.route)).unwrap_or_default();
+    CODING_AGENT.set_reasoning_level(&session_id, model.as_deref(), &level, &options)
 }
 
-/// 可用的工作模型列表（id + name，供编程页模型下拉选择）。
 #[tauri::command]
 pub fn coding_list_available_models(
     state: State<'_, Arc<AppState>>,
 ) -> Vec<serde_json::Value> {
     let cfg = state.config.read().get_all();
-    cfg.work_models
-        .iter()
-        .map(|m| serde_json::json!({ "id": m.id, "name": m.name }))
-        .collect()
+    cfg.work_models.iter().map(|model| serde_json::json!({
+        "id": model.id,
+        "name": model.name,
+        "reasoning": crate::brain::work_reasoning::Options::for_route(&model.route),
+    })).collect()
 }
 
 /// 会话简表（含完整消息，供列表与恢复）。
@@ -627,20 +639,20 @@ pub fn coding_send_message(
     interjected: Option<bool>,
     guided: Option<bool>,
 ) -> Result<(), String> {
-    if CODING_AGENT.get_session(&session_id).is_some_and(|session| session.working_directory.trim().is_empty()) {
+    let needs_model = crate::brain::coding_agent::CodingAgentService::composer_requires_model(&message);
+    if needs_model && CODING_AGENT.get_session(&session_id).is_some_and(|session| session.working_directory.trim().is_empty()) {
         let cfg = state.config.read().get_all();
         let directory = crate::utils::workspace::resolve_workspace("", cfg.default_workspace.as_deref())?;
         CODING_AGENT.set_workspace(&session_id, &directory)?;
     }
-    let router = state
-        .model_router
-        .read()
-        .clone()
-        .ok_or("模型路由未初始化（请先配置模型）")?;
+    let router = state.model_router.read().clone();
+    if needs_model && router.is_none() {
+        return Err("模型路由未初始化（请先配置模型）".into());
+    }
     let tool_system = state.tool_system.clone();
     // 单轮 LLM↔工具 循环预算（设置-工具-编程智能体最大轮次，默认 48）
     let max_rounds = state.config.read().get_all().tools.max_coding_rounds as usize;
-    CODING_AGENT.send_message(
+    CODING_AGENT.send_composer_message(
         app,
         session_id,
         router,

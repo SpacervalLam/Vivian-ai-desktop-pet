@@ -140,13 +140,13 @@ fn relationship_context_for(
     format!("[Authored relationship availability] {}\nAn authored relationship is background, never proof of residence or current presence. If initialized=false, the other person has not moved into this running household; do not address them as present, invent messages, request matchmaking, or load their files. If true, check actual public presence before interacting. Shared backstory grants no access to private conversations, memories or state.",serde_json::to_string(&rows).unwrap_or_default())
 }
 fn layouts(id: &str, independent_directions: bool, animations: &BTreeMap<String, serde_json::Value>) -> BTreeMap<String, (u32, u32, usize)> {
-    let mut rows = BTreeMap::from([
-        (format!("assets/chibi/{id}-atlas.webp"), (1536, 1024, 6)),
-        (
+    let mut rows = BTreeMap::from([(format!("assets/chibi/{id}-atlas.webp"), (1536, 1024, 6))]);
+    if id != "nana" {
+        rows.insert(
             format!("assets/chibi/motion/{id}/{id}-idle-sheet.webp"),
             (512, 512, 1),
-        ),
-    ]);
+        );
+    }
     // A configured package owns its geometry, filenames and physical directions.
     // Older packages are interpreted against the frozen contract they were installed with,
     // never against the vocabulary that happens to be current at load time.

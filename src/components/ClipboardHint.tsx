@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Clipboard, ArrowUp, LoaderCircle } from 'lucide-react';
+import { Clipboard, LoaderCircle } from 'lucide-react';
 import { getCharacterId } from '../characterContext';
 import { isCharacterId, isOriginalCharacterId } from '../characters';
 import { useTranslation } from 'react-i18next';
@@ -67,7 +67,6 @@ export default function ClipboardHint({ onSend }: { onSend: (message: string) =>
     <button ref={sendButton} className="pet-clipboard-send" title={error || privacy} aria-label={label} disabled={busy}
       onClick={e => { e.stopPropagation(); void send(); }}>
       {busy ? <LoaderCircle size={15} className="pet-clipboard-spinner" /> : <Clipboard size={15} />}
-      <span>{label}</span><ArrowUp size={13} />
     </button>
     {error && <span className="pet-clipboard-error" role="alert">{error}</span>}
   </div> : null;

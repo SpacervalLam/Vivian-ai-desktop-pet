@@ -1273,6 +1273,24 @@ impl PromptBuildingStep {
         if let Some(section) = &pet_action_section {
             tracing::debug!("[PetActionContext] char={} injected_chars={}", self.char_id, section.chars().count());
         }
+        let own_life_section = self.mind.as_ref().and_then(|m| {
+            m.own_life
+                .format_for_prompt(&self.current_language(), chrono::Utc::now().timestamp())
+        });
+        let turn_momentum_section = if !state.is_command
+            && !state.is_system_directive()
+            && !state.is_proactive_greeting()
+            && state.current_channel != "cross_character"
+            && !super::generation::AIResponseGenerationRunnable::requests_execution(state)
+        {
+            crate::pipeline::prompt_modules::build_turn_momentum_hint(
+                &state.user_input,
+                &self.current_language(),
+            )
+        } else {
+            None
+        };
+
         PromptParts {
             model_context_window: None,
             user_level: 0,
@@ -1342,6 +1360,8 @@ impl PromptBuildingStep {
             has_native_schema: self.has_native_schema,
             language: self.current_language(),
             available_tool_names,
+            own_life_section,
+            turn_momentum_section,
             // 两路证据取并集：`metadata.agreement_context` 是记忆步确认过的真实约定
             // （由 ongoing_task_memories 非空时写入），输入用语则兜住「第一次要建约定」
             // 的那一轮——那时库里还没有记录，但维护程序正是用来创建它的。

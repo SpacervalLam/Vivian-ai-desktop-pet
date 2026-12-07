@@ -738,8 +738,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     ): Promise<boolean> => {
       const facing = direction ?? walkDirectionRef.current;
       const stopped = () => sequenceTokenRef.current !== token || pressedRef.current || shouldAbort?.();
-      // Keep the next phase ready before the current phase ends. Otherwise a
-      // cold walk/work sheet briefly renders the front-facing idle fallback.
+      // Decode the walk sheet during the turn. Movement can start once both
+      // the side-on pose and the walk sheet are ready.
       const motion = animation(spec.name, characterId);
       const nextSpec = spec.name === TURN_SPEC.name ? animation(WALK_SPEC.name, characterId)
         : spec.name === BUSY_IN_SPEC.name ? animation(BUSY_LOOP_SPEC.name, characterId) : null;
@@ -747,11 +747,9 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       const nextNative = nextSpec?.name === BUSY_LOOP_SPEC.name ? nativeMotion(nextSpec, characterId, facing) : null;
       const primarySource = nativeClip?.path ?? sheetUrl(motion, characterId, facing);
       const nextSource = nextSpec ? (nextNative?.path ?? sheetUrl(nextSpec, characterId, facing)) : null;
-      const ready = await Promise.all([
-        primarySource ? sheetLoader.load(primarySource) : Promise.resolve(true),
-        nextSource ? sheetLoader.load(nextSource) : Promise.resolve(true),
-      ]);
-      if (ready.some(value => !value) || stopped()) return false;
+      const primaryReady = primarySource ? sheetLoader.load(primarySource) : Promise.resolve(true);
+      const nextReady = nextSource ? sheetLoader.load(nextSource) : Promise.resolve(true);
+      if (!await primaryReady || (spec.name !== TURN_SPEC.name && !await nextReady) || stopped()) return false;
       setActivePose(poseLabel);
       setNativeRole(native);
       if (direction) setWalkDirection(direction);
@@ -763,7 +761,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         deadline += durations[index] ?? durations[durations.length - 1] ?? frameDurationMs(spec, index);
         await wait(Math.max(0, deadline - performance.now()));
       }
-      return !stopped();
+      return await nextReady && !stopped();
     }, [characterId, setActivePose, sheetLoader]);
 
     // 新事件在起身完成后接管；连续消息只保留最新动作，不重播起身。

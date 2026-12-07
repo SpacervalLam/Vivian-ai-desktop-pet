@@ -235,14 +235,14 @@ pub fn resume_scheduled_task(
 
 /// An acknowledgement means accepted by a presentation surface, not read by the user.
 #[tauri::command]
-pub fn acknowledge_reminder_delivery(delivery_id: String) -> bool {
-    crate::brain::reminder_delivery::acknowledge(&delivery_id)
+pub fn acknowledge_reminder_delivery(delivery_id: String, state: State<'_, Arc<AppState>>) -> bool {
+    state.scheduler.acknowledge_reminder_delivery(&delivery_id)
 }
 
 #[tauri::command]
-pub fn acknowledge_reminder_deliveries(delivery_ids: Vec<String>) -> Vec<String> {
+pub fn acknowledge_reminder_deliveries(delivery_ids: Vec<String>, state: State<'_, Arc<AppState>>) -> Vec<String> {
     delivery_ids.into_iter()
-        .filter(|id| crate::brain::reminder_delivery::acknowledge(id))
+        .filter(|id| state.scheduler.acknowledge_reminder_delivery(id))
         .collect()
 }
 

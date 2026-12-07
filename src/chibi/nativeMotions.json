@@ -53,11 +53,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-busy-loop-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 16,
+      "frames": 41,
       "durationMs": 1696,
       "loop": true,
-      "bytes": 934980,
-      "sha256": "c359b6a60eb9db834209e9c3135107c55ce078860ae48f37ef9b6337429a5184"
+      "bytes": 2286186,
+      "sha256": "927bd81774ea1a8fa38bf3a0becdfb8a75b0b38ed77181cf0d891fc659f2c0ac"
     },
     {
       "character": "chatgpt",
@@ -67,11 +67,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-cast-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 54,
+      "frames": 107,
       "durationMs": 4482,
       "loop": false,
-      "bytes": 3229138,
-      "sha256": "03ca24a4d1c67341380767b77bec51554d43bf0859c7092a138abaf12c7b3397"
+      "bytes": 6148644,
+      "sha256": "7ace2f96ca207038f879e261c48252bf66dba6f6619801b13891d98adddd7f85"
     },
     {
       "character": "chatgpt",
@@ -81,11 +81,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-clipboard-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 64,
+      "frames": 139,
       "durationMs": 5824,
       "loop": false,
-      "bytes": 3926096,
-      "sha256": "18fa31c1c3c7649b368d8458785eefb1209cb7b2bcf30826946621cc764675b0"
+      "bytes": 8022730,
+      "sha256": "f750b97753f9137dacd9d4214409583f9583a2af945e76f84cce30f4785445f7"
     },
     {
       "character": "chatgpt",
@@ -100,20 +100,6 @@
       "loop": true,
       "bytes": 2038716,
       "sha256": "d4f722f82e632507784bef395b604986a61149058ef5a202a95d2501a3fc55a2"
-    },
-    {
-      "character": "chatgpt",
-      "motion": "drag",
-      "direction": null,
-      "role": null,
-      "path": "/chibi/motion/chatgpt/chatgpt-drag-animated.webp",
-      "cell": 512,
-      "pad": 0,
-      "frames": 28,
-      "durationMs": 1167,
-      "loop": true,
-      "bytes": 2310276,
-      "sha256": "c5c106f013b8a18acc8de8305a6e3ba971061d2d89bbe7f2b4b605103fb273cd"
     },
     {
       "character": "chatgpt",
@@ -207,11 +193,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-float-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 54,
+      "frames": 108,
       "durationMs": 4482,
       "loop": true,
-      "bytes": 3061164,
-      "sha256": "9b16c6b00794cf0204cae91471147cf0a78bffb96ee981b0f30bea472e0437ad"
+      "bytes": 5847652,
+      "sha256": "dfb679fb0ba3d0a0a0f0915486cd0962b99819c1bc3734475d86435f52290f30"
     },
     {
       "character": "chatgpt",
@@ -263,11 +249,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-look-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 64,
+      "frames": 185,
       "durationMs": 7808,
       "loop": false,
-      "bytes": 3963470,
-      "sha256": "1b40a9994c36a906f565fa2faccd6fcb4e98d8fd3d676ef1ed9b29edb36c2ac9"
+      "bytes": 10706870,
+      "sha256": "4f40564611b7b927cae3db2c96e43c0745065d3cc794149b498e44f5187e6202"
     },
     {
       "character": "chatgpt",
@@ -277,11 +263,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-music-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 64,
+      "frames": 232,
       "durationMs": 9792,
       "loop": false,
-      "bytes": 3787530,
-      "sha256": "238a45f55872b1bc6b2798cdd0aff72263117b7ee547c6d7fb5501177b2e83fe"
+      "bytes": 12749436,
+      "sha256": "cb223460ddbc52e72f90c05a2db8bfd6d6269d2695e2fdc7fd4c00cf465c0ba1"
     },
     {
       "character": "chatgpt",
@@ -291,11 +277,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-remind-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 54,
+      "frames": 107,
       "durationMs": 4482,
       "loop": false,
-      "bytes": 3157650,
-      "sha256": "f68dc6298ae244033eb355e1c6f6be536a4ae4830a8636c9e384bbade0c3231a"
+      "bytes": 5902512,
+      "sha256": "47a06307388456e4e04a57713a12a9023b924cbc7afe2ec3625d632dfff856ad"
     },
     {
       "character": "chatgpt",
@@ -305,11 +291,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-sleep-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 64,
+      "frames": 161,
       "durationMs": 6784,
       "loop": false,
-      "bytes": 2672206,
-      "sha256": "15aeef70a6125266bf327e67b9c6731ba9f997f902afdb903ad01aa8893d1158"
+      "bytes": 6279398,
+      "sha256": "4ddf3a5fbcb31b54b0711fc3595f154c959754bab3e8b18ec63d20d65cb7743b"
     },
     {
       "character": "chatgpt",
@@ -319,11 +305,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-smug-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 54,
+      "frames": 107,
       "durationMs": 4482,
       "loop": false,
-      "bytes": 3078868,
-      "sha256": "ba290b3afe1e3408d9aad3cf3522ee0ea3fc5c59a417e075cd313eddf05b2b55"
+      "bytes": 5766198,
+      "sha256": "ce5a79fe2c9714a62b9b396850a743e089e085dc8b6042467794aedb16c4850b"
     },
     {
       "character": "chatgpt",
@@ -361,11 +347,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-think-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 64,
+      "frames": 139,
       "durationMs": 5824,
       "loop": false,
-      "bytes": 3667080,
-      "sha256": "fc20451611065edba445a8509ce9fb6677ea008337607ca4a3479286646ed99a"
+      "bytes": 7598242,
+      "sha256": "065528e13d0115d3f9fcc2261eeeb1a1580a76d43b058805c43ba7c7abbc053e"
     },
     {
       "character": "chatgpt",
@@ -375,11 +361,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-thinking-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 64,
+      "frames": 163,
       "durationMs": 6784,
       "loop": true,
-      "bytes": 3685614,
-      "sha256": "e7963b4e4522e01311aa4c8983edd3a94693d30a83bae1c700f9628d492eadcf"
+      "bytes": 8953056,
+      "sha256": "b110b74bc247a8eeeeab84b1be6705e1185c938a42ee8fa0422fe8b7baffbc4d"
     },
     {
       "character": "chatgpt",
@@ -389,11 +375,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-tired-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 54,
+      "frames": 107,
       "durationMs": 4482,
       "loop": false,
-      "bytes": 3243150,
-      "sha256": "372a91d22af307d3a9e782e42fee7ec314d77d11c785dc0064bb54e794270673"
+      "bytes": 5999052,
+      "sha256": "fca1f8377cccfaebd8a688de048d0cb7989d91dfa01c4410c2fc3bdd7fb1c85f"
     },
     {
       "character": "chatgpt",
@@ -459,11 +445,11 @@
       "path": "/chibi/motion/chatgpt/chatgpt-wake-animated.webp",
       "cell": 512,
       "pad": 0,
-      "frames": 28,
+      "frames": 55,
       "durationMs": 2324,
       "loop": false,
-      "bytes": 1380734,
-      "sha256": "48f930da097aecf843c841134be171734a65a94defcfd12601c2922a87a9715d"
+      "bytes": 2555600,
+      "sha256": "0d8d14e4edb0e410da3c73788a3256f920c4d4b1d090ad2d07170c3fe7e33609"
     },
     {
       "character": "claude",
@@ -544,7 +530,7 @@
       "cell": 512,
       "pad": 0,
       "frames": 1,
-      "durationMs": 120.0,
+      "durationMs": 120,
       "loop": false,
       "bytes": 71796,
       "sha256": "901a87e3a234bf6472b4b8890cd9b752cd63c924c0c43f8f6ad5120cfde5bce7"
@@ -562,20 +548,6 @@
       "loop": true,
       "bytes": 2233938,
       "sha256": "d164c0c25943a97e0bb2cd7085e44a189e7e1f1efc50c1f173fddcd1296f2480"
-    },
-    {
-      "character": "claude",
-      "motion": "drag",
-      "direction": null,
-      "role": null,
-      "path": "/chibi/motion/claude/claude-drag-animated.webp",
-      "cell": 512,
-      "pad": 0,
-      "frames": 28,
-      "durationMs": 1167,
-      "loop": true,
-      "bytes": 2057318,
-      "sha256": "901b4eda4763de2571e3eb7c161daba6e30a2c43041140572096587c12fe91f5"
     },
     {
       "character": "claude",
@@ -992,7 +964,7 @@
       "cell": 512,
       "pad": 0,
       "frames": 1,
-      "durationMs": 120.0,
+      "durationMs": 120,
       "loop": false,
       "bytes": 46274,
       "sha256": "c3dc85e3d1ae7528d7182c25a55f0512b2ff40f81df29c40e4f4b69efe7ecf3a"
@@ -1010,20 +982,6 @@
       "loop": true,
       "bytes": 1968876,
       "sha256": "657a3326813f25bb738dc03f6970ab0a036e55cc9394997e9710ebef2256052f"
-    },
-    {
-      "character": "deepseek",
-      "motion": "drag",
-      "direction": null,
-      "role": null,
-      "path": "/chibi/motion/deepseek/deepseek-drag-animated.webp",
-      "cell": 512,
-      "pad": 0,
-      "frames": 28,
-      "durationMs": 1167,
-      "loop": true,
-      "bytes": 1684366,
-      "sha256": "084183f74d70457483b2e6adaf45dea968815adf37e884f487dc7b175cf61481"
     },
     {
       "character": "deepseek",
@@ -1328,7 +1286,7 @@
       "cell": 512,
       "pad": 0,
       "frames": 1,
-      "durationMs": 120.0,
+      "durationMs": 120,
       "loop": false,
       "bytes": 65338,
       "sha256": "48a482cd6f9c847bc70dd562f260b2a44a3bf9eef6c08238fd6fb401564a5ba1"
@@ -1346,20 +1304,6 @@
       "loop": true,
       "bytes": 1994698,
       "sha256": "97f7a512276b5433976d3ab99713c629809c556c4a55198c79e77259860055e9"
-    },
-    {
-      "character": "nana",
-      "motion": "drag",
-      "direction": null,
-      "role": null,
-      "path": "/chibi/motion/nana/nana-drag-animated.webp",
-      "cell": 512,
-      "pad": 0,
-      "frames": 28,
-      "durationMs": 1167,
-      "loop": true,
-      "bytes": 1928130,
-      "sha256": "c426fc38f858e784be5b538ef1dec358340367637d51346be68f4585bb34b12c"
     },
     {
       "character": "nana",
@@ -1636,7 +1580,7 @@
       "cell": 512,
       "pad": 0,
       "frames": 1,
-      "durationMs": 120.0,
+      "durationMs": 120,
       "loop": false,
       "bytes": 74530,
       "sha256": "3557019f458e60e1d5933acbab5bac9f4ed5ff7c45d47a91988e6d38b1de7724"
@@ -1654,20 +1598,6 @@
       "loop": true,
       "bytes": 2523936,
       "sha256": "ece8e9595534fed85b4c621562fb7793c9b2f21bad909de6358b19ce24dfb7f8"
-    },
-    {
-      "character": "vivian",
-      "motion": "drag",
-      "direction": null,
-      "role": null,
-      "path": "/chibi/motion/vivian/vivian-drag-animated.webp",
-      "cell": 512,
-      "pad": 0,
-      "frames": 28,
-      "durationMs": 1167,
-      "loop": true,
-      "bytes": 2414596,
-      "sha256": "a4103e4fa960b38c897ff6271a266f7810abdfcf679e316bac3a5192adb77765"
     },
     {
       "character": "vivian",

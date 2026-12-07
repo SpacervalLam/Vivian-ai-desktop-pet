@@ -2192,8 +2192,7 @@ export default function App() {
           crossStreamTextRef.current = '';
           crossListenerNameRef.current = event.payload.listener_name;
           TtsStreamQueue.resetBuffer();
-          // listener_name为User时，这是对用户说话，不应标记为跨角色
-          const isCrossChar = event.payload.listener_name !== 'User' && event.payload.listener_name !== 'user';
+          const isCrossChar = !['user', 'all', 'everyone'].includes(event.payload.listener_id.toLowerCase());
           const crossOpts = { crossCharacter: isCrossChar, listenerName: event.payload.listener_name };
           const rawMsg = event.payload.message;
           const msg = rawMsg ? stripActions(rawMsg) : '';
@@ -2237,7 +2236,7 @@ export default function App() {
             crossListenerNameRef.current = event.payload.listener_name || event.payload.listener_id;
           }
           const listenerName = crossListenerNameRef.current;
-          const isCrossChar = listenerName !== 'User' && listenerName !== 'user';
+          const isCrossChar = !['user', 'all', 'everyone'].includes(event.payload.listener_id.toLowerCase());
           const crossOpts = { crossCharacter: isCrossChar, listenerName };
           if (ttsConfigRef.current?.enabled) {
             TtsStreamQueue.feedSync(event.payload.text, {
@@ -2272,7 +2271,7 @@ export default function App() {
           const rawText = event.payload.text || crossStreamTextRef.current;
           const finalText = stripActions(rawText);
           const listenerName = crossListenerNameRef.current || event.payload.listener_name || event.payload.listener_id;
-          const isCrossChar = listenerName !== 'User' && listenerName !== 'user';
+          const isCrossChar = !['user', 'all', 'everyone'].includes(event.payload.listener_id.toLowerCase());
           const crossOpts = { crossCharacter: isCrossChar, listenerName };
           void (async () => {
             if (ttsConfigRef.current?.enabled) {
@@ -2462,7 +2461,7 @@ export default function App() {
                 content: msg.content,
                 timestamp: new Date(msg.timestamp * 1000 || Date.now()).toISOString(),
                 character_id: getCharacterId() ?? undefined,
-                channel: 'proactive',
+                channel: msg.listener === 'all' ? 'broadcast' : 'proactive',
               });
             };
             try {

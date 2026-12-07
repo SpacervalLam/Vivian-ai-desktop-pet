@@ -47,6 +47,7 @@ pub struct ThoughtSnapshot {
 /// 角色认知聚合句柄
 pub struct Mind {
     pub personal: Arc<super::personal::Personal>,
+    pub own_life: Arc<super::own_life::OwnLifeEngine>,
     pub char_id: String,
     /// 已有心理架构（不持有所有权，Brain 仍是 owner，Mind 持有 Arc 引用）
     pub psychology: Arc<PsychologyManager>,
@@ -154,8 +155,14 @@ impl Mind {
         }
         let peer_learning = crate::utils::fs::load_json_or_backup(&mind_dir.join("peer_learning.json")).unwrap_or_default();
 
+        let own_life = Arc::new(super::own_life::OwnLifeEngine::load_or_init(
+            char_id,
+            mind_dir.join("own_life.json"),
+        ));
+
         Self {
             personal: super::personal::Personal::shared(mind_dir.join("personal.json")),
+            own_life,
             char_id: char_id.to_string(),
             psychology,
             beliefs,
@@ -207,6 +214,7 @@ impl Mind {
         }
         self.save_thought_threads(&self.conversation_opportunities.write().threads)?;
         self.save_peer_learning(&self.peer_learning.read())?;
+        self.own_life.persist()?;
         Ok(())
     }
 
@@ -365,6 +373,7 @@ impl Mind {
     /// 调用后会持久化清空后的状态到 mind/ 目录下的各 JSON 文件。
     pub fn reset_all(&self) -> std::io::Result<()> {
         self.personal.clear().map_err(std::io::Error::other)?;
+        self.own_life.reset();
         {
             let mut store = self.beliefs.write();
             *store = BeliefStore::new();

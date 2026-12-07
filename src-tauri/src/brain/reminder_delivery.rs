@@ -1,8 +1,5 @@
 //! Delivery facts and receipts are independent of the character's wording.
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::LazyLock;
 
 /// Explicit user acknowledgement is independent of a transport receipt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +41,9 @@ impl DeliveryState {
         self.confirmed_count = self.confirmed_count.saturating_add(1);
         self.last_delivered_at = Some(now);
         self.last_text = Some(text);
+        self.clear_retry();
+    }
+    pub(super) fn clear_retry(&mut self) {
         self.next_attempt_at = None;
         self.consecutive_failures = 0;
     }
@@ -133,23 +133,6 @@ impl ReminderContext {
         text + &late
     }
 }
-static RECEIPTS: LazyLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>> =
-    LazyLock::new(Default::default);
-pub fn register_receipt() -> (String, tokio::sync::oneshot::Receiver<()>) {
-    let id = uuid::Uuid::new_v4().to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    RECEIPTS.lock().insert(id.clone(), tx);
-    (id, rx)
-}
-pub fn acknowledge(id: &str) -> bool {
-    RECEIPTS
-        .lock()
-        .remove(id)
-        .is_some_and(|tx| tx.send(()).is_ok())
-}
-pub fn discard_receipt(id: &str) {
-    RECEIPTS.lock().remove(id);
-}
 
 #[cfg(test)]
 mod tests {
@@ -181,16 +164,5 @@ mod tests {
         assert!(!serde_json::to_string(&context)
             .unwrap()
             .contains("attempts"));
-    }
-    #[tokio::test]
-    async fn receipt_confirms_once_and_expired_receipts_do_not_count() {
-        let (id, rx) = register_receipt();
-        assert!(acknowledge(&id));
-        assert!(!acknowledge(&id));
-        rx.await.unwrap();
-        let (id, rx) = register_receipt();
-        discard_receipt(&id);
-        assert!(!acknowledge(&id));
-        assert!(rx.await.is_err());
     }
 }

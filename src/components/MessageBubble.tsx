@@ -20,7 +20,7 @@ export interface MessageBubbleProps {
   tailOffset?: number;
   /** 角色 ID：决定气泡配色。角色包可提供专属主题，未收录角色回退默认深色 */
   characterId?: string;
-  /** 跨角色对话标记：true 时切换为虚线边框样式 */
+  /** 仅明确指定了另一位桌宠时显示称呼。 */
   crossCharacter?: boolean;
   /** 跨角色对话的收听人名称（显示在气泡角落） */
   listenerName?: string;
@@ -32,8 +32,6 @@ interface BubbleTheme {
   tailColor: string;
   /** 外光晕 + inset 描边：边框写进 box-shadow 里，不会占布局空间 */
   shadow: string;
-  /** 跨角色对话标记用的边框颜色，取该角色的主色 */
-  crossBorderColor: string;
 }
 
 const BUBBLE_THEMES: Record<string, BubbleTheme> = {
@@ -43,7 +41,6 @@ const BUBBLE_THEMES: Record<string, BubbleTheme> = {
     textColor: '#EDEDF7',
     tailColor: '#6c5ce7',
     shadow: '0 6px 20px rgba(108, 92, 231, 0.38)',
-    crossBorderColor: 'rgba(191, 90, 242, 0.7)',
   },
   // Vivian：奶白底 + 黄色内嵌边框（可爱风）
   vivian: {
@@ -52,7 +49,6 @@ const BUBBLE_THEMES: Record<string, BubbleTheme> = {
     tailColor: '#FFF6D4',
     // 黄色外光晕 + 2px 黄色内嵌边框（inset 不占布局空间）
     shadow: '0 6px 20px rgba(255, 214, 10, 0.38), inset 0 0 0 2px #FFD60A',
-    crossBorderColor: 'rgba(255, 214, 10, 0.65)',
   },
 
 
@@ -63,7 +59,6 @@ const DEFAULT_THEME: BubbleTheme = {
   textColor: 'var(--text-primary)',
   tailColor: 'rgba(30, 30, 40, 0.95)',
   shadow: '0 6px 20px rgba(0, 0, 0, 0.15)',
-  crossBorderColor: 'rgba(255, 255, 255, 0.35)',
 };
 
 const getBubbleTheme = (charId?: string): BubbleTheme => {
@@ -89,18 +84,11 @@ const TRANSFORM_ORIGIN: Record<BubblePosition, string> = {
 
 // 收信人标签静态样式（与主题无关）
 const LISTENER_TAG_STYLE: React.CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  marginBottom: 6,
-  padding: '2px 7px',
-  borderRadius: 999,
-  color: 'inherit',
-  background: 'rgba(0, 0, 0, 0.08)',
-  fontSize: 10,
-  fontWeight: 600,
-  lineHeight: '14px',
-  letterSpacing: 0.2,
+  display: 'block',
+  marginTop: 4,
+  fontSize: 11,
+  lineHeight: 1.3,
+  opacity: 0.82,
 };
 
 const MessageBubble: React.FC<MessageBubbleProps> = ({
@@ -143,7 +131,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
   // tailStyles 依赖 theme.tailColor，按 position 构建一份即可
   const tailStyle: React.CSSProperties = (() => {
     const base = { width: 0, height: 0 } as React.CSSProperties;
-    const offset = tailOffset === undefined ? 'calc(50% - 8px)' : tailOffset - 8 - (crossCharacter ? 1.5 : 0);
+    const offset = tailOffset === undefined ? 'calc(50% - 8px)' : tailOffset - 8;
     switch (position) {
       case 'top':
         return { ...base, bottom: -6, left: offset, borderTop: `8px solid ${theme.tailColor}`, borderLeft: '8px solid transparent', borderRight: '8px solid transparent' };
@@ -157,12 +145,6 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         return base;
     }
   })();
-
-  // 跨角色模式：用角色色描边标记对话对象，和普通对用户气泡区分
-  const crossStyle: React.CSSProperties = crossCharacter ? {
-    border: `1.5px solid ${theme.crossBorderColor}`,
-    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.08)',
-  } : {};
 
   return (
     <div
@@ -188,19 +170,15 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         wordBreak: 'break-word',
         whiteSpace: 'pre-wrap',
         pointerEvents: 'auto',
-        ...crossStyle,
       }}
     >
       <span style={{ position: 'absolute', ...tailStyle }} />
-      {crossCharacter && listenerName && !sticker && (
-        <span style={LISTENER_TAG_STYLE} aria-label={t('chat.cross_character_to', { name: listenerName })}>
-          <span aria-hidden="true">↗</span> {t('chat.cross_character_to', { name: listenerName })}
-        </span>
-      )}
       {sticker ? <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%' }} title={crossCharacter && listenerName ? `${listenerName}: ${sticker.meaning}` : sticker.meaning}>
         <StickerImage sticker={sticker} size={STICKER_BUBBLE_SIZE - 6} />
       </div> : <span style={{ display: 'block' }}>{stripActions(text)}</span>}
-      {/* 明确标出这是说给另一位角色的话，避免与对用户发言混淆 */}
+      {crossCharacter && listenerName && !sticker && <span style={LISTENER_TAG_STYLE}>
+        {t('chat.cross_character_to', { name: listenerName })}
+      </span>}
     </div>
   );
 };

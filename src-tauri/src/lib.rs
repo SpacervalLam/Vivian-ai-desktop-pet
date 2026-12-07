@@ -1780,6 +1780,55 @@ fn character_window_size(_char_id: &str) -> (f64, f64) {
     *SIZE
 }
 
+/// 为运行时安装的角色注册 capability。
+///
+/// 静态 capability（`capabilities/default.json`）的 windows 列表在构建期固定，
+/// 只能覆盖内置角色；角色包是运行时安装的，id 在构建期未知，其窗口匹配不到任何
+/// capability，前端挂载后的第一个 IPC（`plugin:event|listen`）就被 ACL 拒绝，
+/// 窗口只剩一屏红字报错。这里在建窗前按角色 id 注册一份与 default 同权限的运行时
+/// capability，覆盖该角色的主窗口与覆盖层窗口。
+fn ensure_character_capability(handle: &tauri::AppHandle, id: &str) {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    static REGISTERED: once_cell::sync::Lazy<Mutex<HashSet<String>>> =
+        once_cell::sync::Lazy::new(|| Mutex::new(HashSet::new()));
+    static TEMPLATE: once_cell::sync::Lazy<serde_json::Value> = once_cell::sync::Lazy::new(|| {
+        serde_json::from_str(include_str!("../capabilities/default.json"))
+            .expect("capabilities/default.json 必须是合法 JSON")
+    });
+
+    // 内置角色已被静态 capability 覆盖，不重复注册
+    if TEMPLATE["windows"]
+        .as_array()
+        .map_or(false, |windows| {
+            windows.iter().any(|w| w.as_str() == Some(id))
+        })
+    {
+        return;
+    }
+    if !REGISTERED.lock().unwrap().insert(id.to_string()) {
+        return;
+    }
+
+    let mut capability = TEMPLATE.clone();
+    capability["identifier"] = json!(format!("character-{id}"));
+    capability["description"] = json!(format!("Runtime capability for installed character {id}"));
+    capability["windows"] = json!([
+        id,
+        format!("{id}_status"),
+        format!("{id}_bubble"),
+        format!("{id}_toast"),
+    ]);
+    match handle.add_capability(capability.to_string()) {
+        Ok(()) => tracing::info!("[lib] 已为角色 {} 注册运行时 capability", id),
+        Err(error) => {
+            REGISTERED.lock().unwrap().remove(id);
+            tracing::error!("[lib] 注册角色 {} 的运行时 capability 失败: {}", id, error);
+        }
+    }
+}
+
 /// 提前创建角色窗口：不等 `state.initialize()` 完成，直接按配置角色列表
 /// 创建窗口，让 桌宠 模型在预加载期间立即可见。
 ///
@@ -1806,6 +1855,8 @@ pub(crate) fn create_character_windows_early(
         if !entry.default_online {
             continue;
         }
+        // 运行时安装的角色不在静态 capability 的 windows 列表里，建窗前补注册
+        ensure_character_capability(handle, &entry.id);
         if handle.get_webview_window(&entry.id).is_some() {
             offset_x += win_w + WIN_GAP;
             continue;
@@ -1905,6 +1956,8 @@ pub(crate) fn create_character_windows(handle: &tauri::AppHandle, state: &Arc<Ap
             continue;
         }
         let label = instance.id.clone();
+        // 运行时安装的角色不在静态 capability 的 windows 列表里，建窗前补注册
+        ensure_character_capability(handle, &label);
         // 按角色决定窗口尺寸
         let (win_w, _win_h) = character_window_size(&label);
         // 窗口已存在（create_character_windows_early 提前创建 / 热重载）：

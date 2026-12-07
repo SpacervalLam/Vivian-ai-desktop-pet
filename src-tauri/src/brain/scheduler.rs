@@ -15,6 +15,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::utils::path::get_user_data_dir;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
+
+use super::reminder_delivery::ReminderNotice;
 
 #[path = "scheduler/calendar.rs"]
 mod calendar;
@@ -242,6 +245,35 @@ impl ScheduledTask {
         }
     }
 
+    fn finish_occurrence(&mut self, now: f64) {
+        if let Some(next) = self.next_repeat_time(now) {
+            self.scheduled_time = next;
+            self.status = TaskStatus::Pending;
+            self.pre_triggered = false;
+        } else {
+            self.status = TaskStatus::Completed;
+            self.completed_at = Some(now);
+        }
+    }
+
+    fn settle_acknowledged_occurrence(&mut self, scheduled_time: f64, now: f64) {
+        if self.scheduled_time != scheduled_time
+            || !matches!(self.status, TaskStatus::Pending | TaskStatus::Running | TaskStatus::Paused)
+        {
+            return;
+        }
+        let paused = self.status == TaskStatus::Paused;
+        self.delivery.clear_retry();
+        self.finish_occurrence(now);
+        if paused && self.status == TaskStatus::Pending {
+            self.status = TaskStatus::Paused;
+        }
+    }
+
+    fn is_running_attempt(&self, attempt: u32) -> bool {
+        self.status == TaskStatus::Running && self.delivery.attempts == attempt
+    }
+
     /// 旧文件的提前量存在 `metadata.advance_minutes`，加载时并入类型化字段。
     fn adopt_legacy_advance_minutes(&mut self) {
         if self.advance_minutes > 0 {
@@ -309,6 +341,19 @@ pub struct Scheduler {
 struct SchedulerInner {
     tasks: HashMap<String, ScheduledTask>,
     callback: Option<SchedulerCallback>,
+    reminder_receipts: HashMap<String, oneshot::Sender<()>>,
+}
+
+struct ReminderReceipt<'a> {
+    inner: &'a Mutex<SchedulerInner>,
+    id: String,
+    receiver: oneshot::Receiver<()>,
+}
+
+impl Drop for ReminderReceipt<'_> {
+    fn drop(&mut self) {
+        self.inner.lock().reminder_receipts.remove(&self.id);
+    }
 }
 
 impl Scheduler {
@@ -327,6 +372,7 @@ impl Scheduler {
             inner: Arc::new(Mutex::new(SchedulerInner {
                 tasks: HashMap::new(),
                 callback: None,
+                reminder_receipts: HashMap::new(),
             })),
             persistence_path,
             persistence_gate: Arc::new(Mutex::new(())),
@@ -537,11 +583,11 @@ impl Scheduler {
         Ok(result)
     }
 
-    pub fn record_reminder_notice(&self, task: &ScheduledTask, character_id: String, content: String, delivery_id: String)
-        -> Result<super::reminder_delivery::ReminderNotice, String> {
+    fn record_reminder_notice(&self, task: &ScheduledTask, character_id: String, content: String, delivery_id: String)
+        -> Result<ReminderNotice, String> {
         self.update_persisted(|tasks| {
             let stored = tasks.get_mut(&task.id).ok_or("Reminder no longer exists")?;
-            if stored.status != TaskStatus::Running || stored.delivery.attempts != task.delivery.attempts {
+            if !stored.is_running_attempt(task.delivery.attempts) {
                 return Err("Stale reminder attempt".into());
             }
             if let Some(notice) = stored.notices.iter_mut().find(|n| n.scheduled_time == task.scheduled_time) {
@@ -550,7 +596,7 @@ impl Scheduler {
             }
             // Discard old acknowledged occurrences, never unread ones.
             stored.notices.retain(|n| n.acknowledged_at.is_none());
-            let notice = super::reminder_delivery::ReminderNotice {
+            let notice = ReminderNotice {
                 id: uuid::Uuid::new_v4().to_string(), task_id: task.id.clone(),
                 scheduled_time: task.scheduled_time, character_id, content, delivery_id,
                 important: task.priority == Priority::Urgent, created_at: now_ts(),
@@ -561,6 +607,50 @@ impl Scheduler {
         })
     }
 
+    fn register_reminder_receipt(&self) -> ReminderReceipt<'_> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (sender, receiver) = oneshot::channel();
+        self.inner.lock().reminder_receipts.insert(id.clone(), sender);
+        ReminderReceipt { inner: &self.inner, id, receiver }
+    }
+
+    pub(crate) fn acknowledge_reminder_delivery(&self, delivery_id: &str) -> bool {
+        self.inner.lock().reminder_receipts.remove(delivery_id)
+            .is_some_and(|sender| sender.send(()).is_ok())
+    }
+
+    pub(crate) async fn deliver_reminder(
+        &self,
+        task: &ScheduledTask,
+        character_id: String,
+        content: String,
+        receipt_timeout: Duration,
+        present: impl FnOnce(&ReminderNotice) -> bool,
+        fallback: impl FnOnce(&ReminderNotice) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let mut receipt = self.register_reminder_receipt();
+        let notice = self.record_reminder_notice(task, character_id, content, receipt.id.clone())?;
+        let current = |inner: &SchedulerInner| {
+            inner.tasks.get(&task.id).is_some_and(|stored| stored.is_running_attempt(task.delivery.attempts))
+        };
+        if !current(&self.inner.lock()) {
+            return Ok(notice.content);
+        }
+        let presented = present(&notice);
+        let accepted = presented && matches!(tokio::time::timeout(receipt_timeout, &mut receipt.receiver).await, Ok(Ok(())));
+        if !accepted {
+            let needs_fallback = {
+                let mut inner = self.inner.lock();
+                inner.reminder_receipts.remove(&receipt.id);
+                current(&inner) && receipt.receiver.try_recv().is_err()
+            };
+            if needs_fallback {
+                fallback(&notice)?;
+            }
+        }
+        Ok(notice.content)
+    }
+
     pub fn pending_reminder_notices(&self) -> Vec<super::reminder_delivery::ReminderNotice> {
         let mut notices: Vec<_> = self.inner.lock().tasks.values().flat_map(|t| t.notices.iter())
             .filter(|n| n.acknowledged_at.is_none()).cloned().collect();
@@ -569,20 +659,34 @@ impl Scheduler {
     }
 
     pub fn acknowledge_reminder_notice(&self, notice_id: &str, snooze: bool) -> Result<Option<String>, String> {
-        self.update_persisted(|tasks| {
+        let (snoozed_id, delivery_id) = self.update_persisted(|tasks| {
             let task = tasks.values_mut().find(|t| t.notices.iter().any(|n| n.id == notice_id))
                 .ok_or("Reminder notice no longer exists")?;
-            let mut next = ScheduledTask::new_reminder(task.message.clone().unwrap_or_default(), now_ts() + 300.0);
-            next.char_id = task.char_id.clone();
-            next.priority = task.priority;
             let notice = task.notices.iter_mut().find(|n| n.id == notice_id).unwrap();
-            if notice.acknowledged_at.is_some() { return Ok(notice.snoozed_task_id.clone()); }
-            next.char_id = notice.character_id.clone();
-            notice.acknowledged_at = Some(now_ts());
-            let id = if snooze { notice.snoozed_task_id = Some(next.id.clone()); Some(next.id.clone()) } else { None };
-            if snooze { tasks.insert(next.id.clone(), next); }
-            Ok(id)
-        })
+            if notice.acknowledged_at.is_some() {
+                return Ok((notice.snoozed_task_id.clone(), None));
+            }
+            let now = now_ts();
+            let next = snooze.then(|| {
+                let mut next = ScheduledTask::new_reminder(task.message.clone().unwrap_or_default(), now + 300.0);
+                next.char_id = notice.character_id.clone();
+                next.priority = task.priority;
+                next
+            });
+            let snoozed_id = next.as_ref().map(|task| task.id.clone());
+            notice.acknowledged_at = Some(now);
+            notice.snoozed_task_id = snoozed_id.clone();
+            let (scheduled_time, delivery_id) = (notice.scheduled_time, notice.delivery_id.clone());
+            task.settle_acknowledged_occurrence(scheduled_time, now);
+            if let Some(next) = next {
+                tasks.insert(next.id.clone(), next);
+            }
+            Ok((snoozed_id, Some(delivery_id)))
+        })?;
+        if let Some(delivery_id) = delivery_id {
+            self.inner.lock().reminder_receipts.remove(&delivery_id);
+        }
+        Ok(snoozed_id)
     }
 
     pub fn insert_reminder_checked(&self, task: ScheduledTask) -> Result<String, String> {
@@ -719,7 +823,7 @@ impl Scheduler {
             let Some(task) = inner.tasks.get_mut(task_id) else {
                 return;
             };
-            if task.status != TaskStatus::Running || task.delivery.attempts != attempt {
+            if !task.is_running_attempt(attempt) {
                 return;
             }
             match result {
@@ -727,14 +831,7 @@ impl Scheduler {
                     if task.task_type == TaskType::Reminder {
                         task.delivery.confirmed(now, text);
                     }
-                    if let Some(next) = task.next_repeat_time(now) {
-                        task.scheduled_time = next;
-                        task.status = TaskStatus::Pending;
-                        task.pre_triggered = false;
-                    } else {
-                        task.status = TaskStatus::Completed;
-                        task.completed_at = Some(now);
-                    }
+                    task.finish_occurrence(now);
                 }
                 Err(error) => {
                     tracing::warn!(task_id, error, "[scheduler] execution/delivery failed");
@@ -811,6 +908,11 @@ impl Scheduler {
                 let mut inner = self.inner.lock();
                 for mut task in data.tasks {
                     task.adopt_legacy_advance_minutes();
+                    if task.task_type == TaskType::Reminder && task.notices.iter().any(|notice| {
+                        notice.scheduled_time == task.scheduled_time && notice.acknowledged_at.is_some()
+                    }) {
+                        task.settle_acknowledged_occurrence(task.scheduled_time, now_ts());
+                    }
                     if task.status == TaskStatus::Running {
                         if task.task_type == TaskType::Reminder {
                             task.status = TaskStatus::Pending;
@@ -1010,9 +1112,21 @@ mod tests {
         scheduler.tick().await;
         let task = scheduler.get_task(&id).unwrap();
         let notice = scheduler.record_reminder_notice(&task, "nana".into(), "meeting".into(), "receipt1".into()).unwrap();
-        let duplicate = scheduler.record_reminder_notice(&task, "nana".into(), "meeting".into(), "receipt2".into()).unwrap();
+        drop(scheduler);
+
+        // Restart before the presentation surface returns a receipt.
+        let scheduler = Scheduler::with_persistence_path(Some(path.clone()));
+        assert_eq!(scheduler.pending_reminder_notices()[0].id, notice.id);
+        assert_eq!(scheduler.get_task(&id).unwrap().status, TaskStatus::Pending);
+        scheduler.set_callback(Arc::new(|_| {}));
+        scheduler.tick().await;
+        let retry = scheduler.get_task(&id).unwrap();
+        assert!(retry.delivery.attempts > task.delivery.attempts);
+        let duplicate = scheduler.record_reminder_notice(&retry, "vivian".into(), "new wording".into(), "receipt2".into()).unwrap();
         assert_eq!(notice.id, duplicate.id);
-        scheduler.complete_attempt(&id, task.delivery.attempts, Ok("meeting".into()));
+        assert_eq!(duplicate.character_id, "nana");
+        assert_eq!(duplicate.content, "meeting");
+        scheduler.complete_attempt(&id, retry.delivery.attempts, Ok("meeting".into()));
         // History retention must never remove an unread notice, even across restart.
         scheduler.inner.lock().tasks.get_mut(&id).unwrap().completed_at = Some(now_ts() - 86400.0);
         scheduler.persist();
@@ -1034,6 +1148,123 @@ mod tests {
         assert!(restarted.get_task(&snoozed).is_some());
     }
 
+    #[tokio::test]
+    async fn acknowledging_a_running_reminder_wakes_the_waiter_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let scheduler = Scheduler::with_persistence_path(Some(path.clone()));
+        scheduler.set_callback(Arc::new(|_| {}));
+        let id = scheduler.schedule_reminder("meeting", now_ts() - 1.0);
+        scheduler.tick().await;
+        let task = scheduler.get_task(&id).unwrap();
+        let (presented, showing) = oneshot::channel();
+        let delivery = scheduler.deliver_reminder(
+            &task, "nana".into(), "meeting".into(), Duration::from_secs(30),
+            |notice| { presented.send(notice.clone()).unwrap(); true },
+            |_| panic!("An acknowledged notice must not fall back to a system notification"),
+        );
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(delivery, async {
+                let notice = showing.await.unwrap();
+                scheduler.acknowledge_reminder_notice(&notice.id, false).unwrap();
+                assert!(!scheduler.acknowledge_reminder_delivery(&notice.delivery_id));
+            })
+        }).await.unwrap();
+        assert_eq!(result.unwrap(), "meeting");
+        assert_eq!(scheduler.get_task(&id).unwrap().status, TaskStatus::Completed);
+        scheduler.complete_attempt(&id, task.delivery.attempts, Ok("late transport receipt".into()));
+
+        let restored = Scheduler::with_persistence_path(Some(path));
+        let task = restored.get_task(&id).unwrap();
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(task.delivery.confirmed_count, 0);
+        assert!(restored.pending_reminder_notices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reminder_delivery_falls_back_only_without_a_surface_receipt() {
+        for accept in [true, false] {
+            let scheduler = Scheduler::with_persistence_path(None);
+            scheduler.set_callback(Arc::new(|_| {}));
+            let id = scheduler.schedule_reminder("meeting", now_ts() - 1.0);
+            scheduler.tick().await;
+            let task = scheduler.get_task(&id).unwrap();
+            let mut fallback_used = false;
+            scheduler.deliver_reminder(
+                &task, "nana".into(), "meeting".into(), Duration::ZERO,
+                |notice| {
+                    if accept {
+                        assert!(scheduler.acknowledge_reminder_delivery(&notice.delivery_id));
+                        assert!(!scheduler.acknowledge_reminder_delivery(&notice.delivery_id));
+                    }
+                    true
+                },
+                |notice| {
+                    fallback_used = true;
+                    assert!(!scheduler.acknowledge_reminder_delivery(&notice.delivery_id));
+                    Ok(())
+                },
+            ).await.unwrap();
+            assert_eq!(fallback_used, !accept);
+        }
+    }
+
+    #[tokio::test]
+    async fn acknowledging_failed_repeat_during_backoff_advances_only_its_occurrence() {
+        let scheduler = Scheduler::with_persistence_path(None);
+        scheduler.set_callback(Arc::new(|_| {}));
+        let due = now_ts() - 1.0;
+        let id = scheduler.schedule_repeat(ScheduledTask::new_reminder("meeting", due), 300);
+        scheduler.tick().await;
+        let first = scheduler.get_task(&id).unwrap();
+        let notice = scheduler.record_reminder_notice(&first, "nana".into(), "meeting".into(), "receipt".into()).unwrap();
+        scheduler.complete_attempt(&id, first.delivery.attempts, Err("unavailable".into()));
+        assert!(scheduler.get_task(&id).unwrap().delivery.next_attempt_at.is_some());
+
+        let snoozed = scheduler.acknowledge_reminder_notice(&notice.id, true).unwrap().unwrap();
+        assert_eq!(scheduler.acknowledge_reminder_notice(&notice.id, true).unwrap(), Some(snoozed));
+        let next = scheduler.get_task(&id).unwrap();
+        assert_eq!(next.status, TaskStatus::Pending);
+        assert_eq!(next.scheduled_time, due + 300.0);
+        assert!(next.delivery.next_attempt_at.is_none());
+        assert_eq!(next.delivery.consecutive_failures, 0);
+        assert_eq!(next.delivery.confirmed_count, 0);
+        assert_eq!(scheduler.list_tasks().len(), 2);
+    }
+
+    #[test]
+    fn loading_an_acknowledged_legacy_occurrence_preserves_the_repeat_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let due = now_ts() - 1.0;
+        let mut task = ScheduledTask::new_reminder("meeting", due);
+        task.repeat_interval = Some(300);
+        task.status = TaskStatus::Paused;
+        task.delivery.failed(now_ts());
+        let id = task.id.clone();
+        task.notices.push(super::super::reminder_delivery::ReminderNotice {
+            id: "legacy-notice".into(),
+            task_id: id.clone(),
+            scheduled_time: due,
+            character_id: "nana".into(),
+            content: "meeting".into(),
+            delivery_id: "legacy-receipt".into(),
+            important: false,
+            created_at: due,
+            acknowledged_at: Some(now_ts()),
+            snoozed_task_id: None,
+        });
+        save_tasks_to(&path, &HashMap::from([(id.clone(), task)])).unwrap();
+
+        let scheduler = Scheduler::with_persistence_path(Some(path));
+        let restored = scheduler.get_task(&id).unwrap();
+        assert_eq!(restored.status, TaskStatus::Paused);
+        assert_eq!(restored.scheduled_time, due + 300.0);
+        assert!(restored.delivery.next_attempt_at.is_none());
+        assert_eq!(restored.delivery.confirmed_count, 0);
+        assert!(scheduler.pending_reminder_notices().is_empty());
+    }
+
     #[test]
     fn reminder_ack_failure_does_not_drop_unread_card() {
         let dir = tempfile::tempdir().unwrap();
@@ -1042,12 +1273,16 @@ mod tests {
         let mut task = ScheduledTask::new_reminder("test", now_ts());
         task.status = TaskStatus::Running;
         scheduler.insert_reminder_checked(task.clone()).unwrap();
-        let notice = scheduler.record_reminder_notice(&task, "vivian".into(), "test".into(), "receipt".into()).unwrap();
+        let mut receipt = scheduler.register_reminder_receipt();
+        let notice = scheduler.record_reminder_notice(&task, "vivian".into(), "test".into(), receipt.id.clone()).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(scheduler.acknowledge_reminder_notice(&notice.id, true).is_err());
         assert_eq!(scheduler.pending_reminder_notices().len(), 1);
         assert_eq!(scheduler.list_tasks().len(), 1);
+        assert!(scheduler.get_task(&task.id).unwrap().is_running_attempt(task.delivery.attempts));
+        assert!(scheduler.acknowledge_reminder_delivery(&receipt.id));
+        assert!(receipt.receiver.try_recv().is_ok());
     }
 
     #[tokio::test]

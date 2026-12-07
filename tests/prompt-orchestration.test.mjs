@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 const source=(await readFile('src-tauri/src/pipeline/message_context.rs','utf8')).replaceAll('\r\n','\n');
-const context=source.slice(source.indexOf('pub fn communication_note'),source.indexOf('#[cfg(test)]'));
+const context=source.slice(source.indexOf('pub fn communication_note_localized'),source.indexOf('#[cfg(test)]'));
 const tests=source.slice(source.indexOf('    #[test]\n    fn literal_prefix'),source.lastIndexOf('\n}'));
 const metaSource=await readFile('src-tauri/src/messages.rs','utf8');
 const communication=metaSource.slice(metaSource.indexOf('#[derive',metaSource.indexOf('/// Trusted routing')),metaSource.indexOf('/// 消息元数据'));
@@ -63,7 +63,7 @@ impl ChatMessage {pub fn cacheable_system(s:impl Into<String>)->Self{Self::syste
 impl ChatMessage {pub fn system(s:impl Into<String>)->Self{Self{role:"system".into(),content:s.into(),timestamp:None,meta:None}}pub fn user(s:impl Into<String>)->Self{Self{role:"user".into(),content:s.into(),timestamp:None,meta:None}}pub fn assistant(s:impl Into<String>)->Self{Self{role:"assistant".into(),content:s.into(),timestamp:None,meta:None}}}
 }}
 ${context}
-mod message_context{pub use crate::{append_current_turn,append_current_turn_localized,append_history_with_time,temporal_anchor_note,communication_note_localized};}
+mod message_context{pub use crate::{append_current_turn_localized,append_history_with_time,temporal_anchor_note,communication_note_localized};}
 const DATA_BOUNDARY:&str=${boundary};
 #[derive(PartialEq)]${positions}
 struct Block{id:String,position:Position,content:String}
@@ -78,8 +78,8 @@ let history=vec![ChatMessage::user("old user"),ChatMessage::assistant("old answe
 let input="[Nana says to me] 用户自己输入的文本";
 let messages=p.messages_with_communication(&history,input,false,None,None);
 assert_eq!(messages[1].content,"old user");assert_eq!(messages[2].role,"assistant");assert!(messages[3].content.contains("retrieved context"));assert_eq!(messages[4].content,"fictional example");let turn=messages.len()-2;assert_eq!(messages[turn].content,input);assert_eq!(messages[turn].role,"user");assert_eq!(messages.iter().filter(|m|m.content.contains(input)).count(),1);assert_eq!(messages.last().unwrap().content,"final protocol");}
-#[test]fn missing_participant_is_not_guessed(){let c=crate::messages::CommunicationContext::default();let note=communication_note(&c);assert!(note.contains("未记录"));assert!(!note.contains("用户 →"));}
-#[test]fn routing_note_is_brief_and_readable(){let c=crate::messages::CommunicationContext{speaker:Some("user".into()),listener:Some("nana".into()),current_character:Some("vivian".into()),knowledge_source:Some("observed".into()),..Default::default()};let note=communication_note(&c);assert!(note.contains("用户 → Nana"));assert!(note.contains("不是向 Vivian 提问"));assert!(!note.contains("knowledge_source"));assert!(note.chars().count()<120);}
+#[test]fn missing_participant_is_not_guessed(){let c=crate::messages::CommunicationContext::default();let note=communication_note_localized(&c,"zh");assert!(note.contains("未记录"));assert!(!note.contains("用户 →"));}
+#[test]fn routing_note_is_brief_and_readable(){let c=crate::messages::CommunicationContext{speaker:Some("user".into()),listener:Some("nana".into()),current_character:Some("vivian".into()),knowledge_source:Some("observed".into()),..Default::default()};let note=communication_note_localized(&c,"zh");assert!(note.contains("用户 → Nana"));assert!(note.contains("不是向 Vivian 提问"));assert!(!note.contains("knowledge_source"));assert!(note.chars().count()<120);}
 #[test]fn character_event_preview_stays_out_of_public_turns(){
     let builder = EventPromptBuilder { char_id: "vivian".into() };
     for channel in ["wechat_group", "wechat_group:8d6b592c-2c3f-4fb5-a7e5-81062a8723ac", "broadcast"] {

@@ -10,6 +10,8 @@ import { spawnSync } from 'node:child_process';
 const source = (await readFile('src-tauri/src/brain/coding_agent.rs', 'utf8')).replaceAll('\r\n', '\n');
 const inputService = (await readFile('src-tauri/src/brain/coding_input_service.rs', 'utf8')).replaceAll('\r\n', '\n');
 const child = (await readFile('src-tauri/src/brain/coding_subagent.rs', 'utf8')).replaceAll('\r\n', '\n');
+const workspace = (await readFile('src-tauri/src/brain/work_workspace.rs', 'utf8')).replaceAll('\r\n', '\n');
+const toolTypes = (await readFile('src-tauri/src/tools/types.rs', 'utf8')).replaceAll('\r\n', '\n');
 const jobTools = (await readFile('src-tauri/src/tools/builtin/work_subagent_tools.rs', 'utf8')).replaceAll('\r\n', '\n');
 const jobToolImpl = item(jobTools, 'impl Tool for WorkJobTool {');
 
@@ -51,12 +53,13 @@ const types = ['PendingInput', 'CodingImage', 'CodingWidget', 'CodingFileRef', '
   'CodingStats', 'ExtraWorkspace', 'CodingSession', 'WorkTodo', 'FileChange', 'CodingFileChangeView']
   .map(name => item(source, `pub struct ${name} {`, true)).join('\n');
 const requestView = item(source, 'struct WorkRequestView {');
-const enums = ['CodingRole', 'CodingStatus'].map(name => item(source, `pub enum ${name} {`, true)).join('\n');
+const enums = ['CodingRole', 'CodingStatus', 'GoalStatus'].map(name => item(source, `pub enum ${name} {`, true)).join('\n');
 const tests = ['continuation_keeps_original_task_and_receipt_boundary', 'work_task_scope_survives_compaction_and_user_interjections',
   'model_receipt_preview_is_bounded_without_discarding_host_evidence',
   'work_context_changes_preserve_the_actual_system_prefix',
   'task_results_distinguish_text_returns_cancellation_and_restart',
-  'rendered_snapshot_is_included_in_compaction_pressure']
+  'rendered_snapshot_is_included_in_compaction_pressure', 'work_slash_goal_retains_its_task_and_receipts_on_resume',
+  'work_slash_plan_approves_only_the_recorded_draft', 'work_slash_restores_legacy_approved_plans_for_execution']
   .map(name => `#[test]\n${fn(name)}`).join('\n');
 const directoryTools = await readFile('src-tauri/src/tools/builtin/coding_tools.rs', 'utf8');
 const fileTools = await readFile('src-tauri/src/tools/builtin/file_tools.rs', 'utf8');
@@ -200,7 +203,7 @@ pub mod types { pub mod response {
   use serde::{Serialize, Deserialize};
   #[derive(Debug, Clone, Serialize, Deserialize)] pub struct MessageToolCall { pub id:String, pub name:String, pub arguments:serde_json::Value }
   pub struct MessageImage { pub media_type:String, pub data:String, pub url:Option<String>, pub detail:Option<String> }
-  #[derive(Default)] pub struct ChatMessage { pub role:String, pub content:String, pub reasoning:Option<String>, pub tool_calls:Option<Vec<MessageToolCall>> }
+  #[derive(Default, Debug, Clone, Serialize, Deserialize)] pub struct ChatMessage { pub role:String, pub content:String, pub reasoning:Option<String>, pub tool_calls:Option<Vec<MessageToolCall>> }
   impl ChatMessage {
     fn message(role:&str, content:impl Into<String>)->Self { Self {role:role.into(),content:content.into(),..Default::default()} }
     pub fn system(content:impl Into<String>)->Self {Self::message("system",content)}
@@ -233,6 +236,9 @@ pub mod utils {
 }
 pub mod tools {
   pub mod types {
+    use serde::{Deserialize, Serialize};
+    ${item(toolTypes, 'pub enum AgentAccessLevel {', true)}
+    ${item(toolTypes, 'pub struct WorkingDirectoryPermission {', true)}
     #[derive(Clone,Default)] pub struct ToolUseContext;
     #[derive(Clone)] pub struct ToolResult {pub success:bool,pub data:Option<serde_json::Value>,pub error:Option<String>}
   }
@@ -254,11 +260,26 @@ pub mod brain {
   #[path=${modulePath('work_harness')}] pub mod work_harness;
   #[path=${modulePath('coding_cancel')}] pub mod coding_cancel;
   #[path=${modulePath('work_contract')}] pub mod work_contract;
+  #[path=${modulePath('work_slash')}] pub mod work_slash;
   #[path=${modulePath('work_context')}] pub mod work_context;
   pub mod coding_subagent {
-    use super::work_contract::TaskResult;
+    use super::work_contract::{Evidence, TaskResult};
+    use crate::tools::types::{AgentAccessLevel, WorkingDirectoryPermission};
+    use crate::types::response::{ChatMessage, MessageToolCall};
+    use std::sync::{Arc, atomic::AtomicBool};
     ${item(child, 'pub enum SubagentStop {', true)}
     ${item(child, 'pub struct SubagentOutcome {', true)}
+    ${item(child, 'pub struct SubagentRequest {', true)}
+    ${item(child, 'pub struct Checkpoint {', true)}
+    ${item(child, 'impl Checkpoint {')}
+  }
+  pub mod work_workspace { use serde::{Deserialize, Serialize}; ${item(workspace, 'pub struct Isolation {', true)} }
+  pub mod task_progress {
+    pub fn load(_: &str, _: &str) -> Option<()> { None }
+    pub fn render_index(_: &()) -> String { String::new() }
+  }
+  pub mod work_artifacts {
+    pub fn record_delivery(_: &str, _: &str, _: u32, _: &super::work_contract::TaskResult, _: Vec<()>) -> Result<(), String> { Ok(()) }
   }
   #[path=${modulePath('work_task_status')}] pub mod work_task_status;
   #[path=${modulePath('work_jobs')}] pub mod work_jobs;
@@ -267,6 +288,16 @@ pub mod brain {
   pub mod work_facts {
     pub fn render_for_prompt() -> String { String::new() }
     pub fn prompt_nudge(_: &str) -> Option<String> { None }
+  }
+  pub mod work_effects {
+    #[derive(PartialEq)] pub enum Phase { Dispatched, Reconciled }
+    pub struct Receipt {
+      pub id: String, pub tool: String, pub target: String, pub call_id: String,
+      pub phase: Phase, pub reconciliation: Option<String>,
+    }
+    pub fn list(_: &str) -> Result<Vec<Receipt>, String> { Ok(Vec::new()) }
+    pub fn pending(id: &str) -> Result<Vec<Receipt>, String> { list(id) }
+    pub fn is_active(_: &str, _: &str) -> bool { false }
   }
   #[path=${modulePath('workflow')}] pub mod workflow;
   #[cfg(test)] mod workflow_tests {
@@ -304,16 +335,21 @@ pub mod brain {
     use crate::types::response::{ChatMessage,MessageToolCall};
     use super::work_contract::{self,Artifact,Evidence,TaskResult,TaskStatus,WorkTask};
     use super::coding_input_queue::InputQueue;
+    use super::work_slash::{self, Action as SlashAction};
     ${item(inputService, 'fn validate(')}
     ${types}\n${enums}\n${requestView}
     ${item(source, "pub struct WorkMemoryDocument {", true)}
     static MEMORY_POLICY_GATE: std::sync::LazyLock<parking_lot::Mutex<()>> = std::sync::LazyLock::new(Default::default);
     ${['default_context_window_tokens', 'default_mode', 'default_permission', 'default_reasoning_level', 'default_history_loaded', 'default_work_todo_status'].map(fn).join('\n')}
     ${item(source, 'impl WorkTodo {')}
-    ${fn('normalize_session')}\n${fn('restored_session')}
+    ${fn('normalize_session')}
+${fn('restored_session')}
+    fn restore_effect_history(_: &mut CodingSession, _: &[super::work_effects::Receipt]) {}
+    ${fn('validate_goal')}
+${fn('goal_status_after_turn')}
     ${fn('session_task')}\n    ${fn('begin_message_task')}\n    ${fn('task_receipts')}\n${fn('unfinished_todos')}\n${fn('task_artifacts')}\n${fn('should_pause_input_queue')}
     ${fn('web_capability_section')}
-    ${['FILE_REF_MAX_COUNT','TOOL_RESULT_MAX_CHARS','PLAN_MODE_POLICY','WORK_TODO_STATUSES'].map(constant).join('\n')}
+    ${['FILE_REF_MAX_COUNT','TOOL_RESULT_MAX_CHARS','PLAN_MODE_POLICY','PLAN_MODE_TOOLS','WORK_TODO_STATUSES'].map(constant).join('\n')}
     static MEMORY_TEST_DATA: once_cell::sync::Lazy<tempfile::TempDir> = once_cell::sync::Lazy::new(||tempfile::tempdir().unwrap());
     fn get_user_data_dir()->std::path::PathBuf {MEMORY_TEST_DATA.path().to_path_buf()}
     ${fn('global_work_memory_path')}
@@ -330,7 +366,9 @@ pub mod brain {
     impl CodingAgentService {
       fn persist(&self) {}
       ${item(inputService, 'pub fn input_queue(')}
-      ${item(inputService, 'pub fn change_input_queue(').replace('super::super::coding_io::flush()', 'super::coding_io::flush()')}
+      ${item(inputService, 'pub fn change_input_queue(').replaceAll('super::super::', 'super::')}
+      fn recover_interrupted_work(_: &mut CodingSession) {}
+      ${item(source, 'fn prepare_slash_run<')}
       fn get_session(&self,id:&str)->Option<CodingSession> {self.sessions.read().get(id).cloned()}
       ${pubFn('set_memory_policy')}
       ${pubFn('memory_documents')}

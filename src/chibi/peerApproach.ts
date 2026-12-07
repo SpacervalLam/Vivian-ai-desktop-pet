@@ -17,7 +17,8 @@ export function peerApproachPosition(source: PetRect, target: PetRect, peers: re
   const minX = area.x;
   const maxX = area.x + area.width - source.width;
   const minY = area.y;
-  const maxY = area.y + area.height - source.height;
+  // 脚底之上还有一段透明留白：物理模式把它留在工作区外，整窗夹位会把整只桌宠抬高。
+  const maxY = area.y + area.height - own.top - own.height;
   if (minX > maxX || minY > maxY) return null;
 
   const targetLeft = target.x + other.left;

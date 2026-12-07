@@ -22,7 +22,7 @@ use tauri::{Emitter, Manager};
 
 use crate::pipeline::doom_loop::{DoomLoopTracker, LoopStatus};
 use crate::providers::base::{LLMRequest, StreamEvent, ToolDefinition};
-use crate::providers::reasoning::{ReasoningEffort, ReasoningMode, ReasoningPreference};
+use crate::providers::reasoning::ReasoningPreference;
 use crate::providers::router::ModelRouter;
 use crate::resilience::{classify_llm_error_from_str, LlmErrorKind};
 use crate::tools::executor::{execute_bound_tool_use, CanUseTool};
@@ -190,9 +190,25 @@ const MEMORY_DISTILL_SYSTEM_PROMPT: &str = "你是项目记忆沉淀模块。从
 /// 超过该行数时由程序去除同分节内完全相同的普通条目，保留约定和来源。
 const PROJECT_MEMORY_MERGE_LINES: usize = 100;
 /// /plan 开启计划模式时注入的上下文策略。
+const PLAN_MODE_TOOLS: &[&str] = &[
+    "list_dir", "glob", "grep_search", "read_file", "read_spilled_result",
+    "tool_list", "tool_search", "web_search", "read_content", "work_ask_user",
+];
+
+use super::work_slash::{self, Action as SlashAction};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    Complete,
+}
+
 const PLAN_MODE_POLICY: &str = "\n# 计划模式（当前已开启）\n\
     你现在处于**计划模式**：先用只读研究（list_dir / grep_search / read_file）理解问题并制定方案。\
-    输出方案后停下来等待用户批准（用户会回应「批准」或执行 /plan approve）——在方案得到批准之前，\
+    输出方案后停下来等待用户批准（用户可执行 /plan approve）——在方案得到批准之前，\
     **不要修改任何文件，不要执行可能改变状态的命令**。方案说明要包含步骤与预期改动，一次输出完整方案，不要边做边问。";
 
 /// Full task coverage without forcing pointless retries before reporting a blocker.
@@ -208,15 +224,9 @@ fn tools_for_mode(mode: &str) -> Vec<&'static str> {
     }
 }
 
-/// 会话推理等级 → 推理偏好（low 关闭；medium / high 按档位开启）。
-/// 档位经 provider 层按模型能力校验，不支持的档位自动回退默认档。
+/// 会话档位 → 请求偏好；无法识别的档位不干预服务端默认。
 pub(crate) fn reasoning_level_to_pref(level: &str) -> ReasoningPreference {
-    match level {
-        "low" => ReasoningPreference { mode: ReasoningMode::Off, effort: None, budget_tokens: None },
-        "medium" => ReasoningPreference::on(Some(ReasoningEffort::Medium)),
-        "high" => ReasoningPreference::on(Some(ReasoningEffort::High)),
-        _ => ReasoningPreference::AUTO,
-    }
+    super::work_reasoning::preference(level)
 }
 
 /// 校验模式字符串合法。
@@ -451,9 +461,13 @@ pub struct CodingSession {
     /// 会话选中的工作智能体模型 id（None 跟随默认路由；与 config.active_work_model 同步）
     #[serde(default)]
     pub model_id: Option<String>,
-    /// 推理等级：low / medium / high（缺省 high）
+    /// 推理等级：auto / off / on / minimal / low / medium / high / xhigh / max（缺省 high）
     #[serde(default = "default_reasoning_level")]
     pub reasoning_level: String,
+    /// 推理档位编码版本。旧存档没有该字段，其中的 `low` 表示「关闭推理」，
+    /// 读盘时一次性迁移为 `off`；写入版本后 `low` 专指低档，两者不再混淆。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_level_version: Option<u8>,
     #[serde(default)]
     pub memory_policy: super::work_memory::MemoryPolicy,
     #[serde(skip)]
@@ -461,6 +475,10 @@ pub struct CodingSession {
     /// 会话目标（/goal 设置，注入 system prompt）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_status: Option<GoalStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_task_id: Option<String>,
     /// 前台任务号。任务的 goal / 结果由 work 任务注册表持有，会话只存引用；
     /// 旧存档里的 `task` 字段读入时被忽略（未知字段），不会造成反序列化失败。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,6 +489,8 @@ pub struct CodingSession {
     /// 已批准的执行方案（/plan approve 或回复「批准」后固化，注入 system prompt）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_draft_index: Option<usize>,
     /// 会话反馈记录（/feedback 追加）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback: Vec<String>,
@@ -584,6 +604,7 @@ struct WorkRequestView {
     memory_policy: super::work_memory::MemoryPolicy,
     role_memory_context: String,
     goal: Option<String>,
+    goal_active: bool,
     plan_mode: bool,
     plan: Option<String>,
     compacted: Option<String>,
@@ -858,7 +879,6 @@ pub(crate) fn coding_sandbox_confirm(
 }
 
 /// 有效推理等级。
-pub const CODING_REASONING_LEVELS: &[&str] = &["low", "medium", "high"];
 
 /// 权限字符串 → 工具系统访问级别（read_only 只读、workspace_write 文件写入、full_access 完全控制）。
 pub fn permission_to_access_level(permission: &str) -> crate::tools::types::AgentAccessLevel {
@@ -889,10 +909,25 @@ impl CodingSession {
     pub fn message_count(&self) -> usize { if self.history_loaded { self.messages.len() } else { self.stored_message_count } }
 }
 fn normalize_session(session: &mut CodingSession) {
+    // 旧存档的 `low` 表示「关闭推理」；迁移后 `low` 专指低档。
+    // 这里只改档位标识，不改请求语义：两者都按 Off 发请求。
+    if session.reasoning_level_version.is_none() {
+        if session.reasoning_level == "low" {
+            session.reasoning_level = super::work_reasoning::ReasoningLevel::Off.id().into();
+        }
+        session.reasoning_level_version = Some(1);
+    }
     if !session.input_queue.items.is_empty() { session.input_queue.pause(true); }
     if session.updated_at > 0 && session.updated_at < 100_000_000_000 { session.updated_at *= 1000; }
     session.resume_available |= matches!(session.status, CodingStatus::Running | CodingStatus::Canceled);
     session.status = CodingStatus::Idle;
+    if session.goal_status == Some(GoalStatus::Active) {
+        session.goal_status = Some(GoalStatus::Paused);
+    }
+    // Older sessions kept the plan flag on after approval.
+    if session.plan_mode && session.plan.is_some() {
+        session.plan_mode = false;
+    }
     if session_task(session).is_some_and(|task| task.is_running()) {
         crate::brain::work_jobs::global_work_job_registry().settle_foreground(
             &session.session_id,
@@ -976,6 +1011,9 @@ fn restore_tool_pairs(session: &mut CodingSession, start: usize, receipts: &Hash
         let count = missing.len();
         session.messages.splice(insert_at..insert_at, missing);
         if session.context_start >= insert_at { session.context_start += count; }
+        if let Some(index) = session.plan_draft_index.as_mut().filter(|index| **index >= insert_at) {
+            *index += count;
+        }
         session.message_changes = std::mem::take(&mut session.message_changes).into_iter()
             .map(|(index, change)| (if index >= insert_at { index + count } else { index }, change)).collect();
         session.message_feedback = std::mem::take(&mut session.message_feedback).into_iter()
@@ -990,6 +1028,7 @@ fn coding_session_head(session: &CodingSession) -> CodingSession {
         "working_directory": session.working_directory, "extra_workspaces": session.extra_workspaces,
         "title": session.title, "mode": session.mode, "permission": session.permission,
         "model_id": session.model_id, "reasoning_level": session.reasoning_level,
+        "reasoning_level_version": session.reasoning_level_version,
         "messages": [], "history_loaded": false, "stored_message_count": session.message_count(),
         "resume_available": session.resume_available,
         "stage": crate::brain::work_stage::work_stage(work_signals(session)).as_str(),
@@ -1186,13 +1225,17 @@ impl CodingAgentService {
             mode: if valid_mode(mode) { mode.to_string() } else { default_mode() },
             permission: default_permission(),
             model_id: None,
-            reasoning_level: default_reasoning_level(),
+            reasoning_level: "auto".into(),
+            reasoning_level_version: Some(1),
             memory_policy: Default::default(), role_memory_context: String::new(),
             goal: None,
+            goal_status: None,
+            goal_task_id: None,
             active_task_id: None,
             stage: None,
             plan_mode: false,
             plan: None,
+            plan_draft_index: None,
             feedback: Vec::new(),
             compacted: None,
             context_start: 0,
@@ -1484,36 +1527,47 @@ impl CodingAgentService {
     }
 
     /// 设置会话选中的工作模型 id（运行中拒绝）。
-    pub fn set_model(&self, session_id: &str, model_id: &str) -> Result<(), String> {
+    pub(crate) fn set_model(&self, session_id: &str, model_id: &str,
+        options: &super::work_reasoning::Options, context_window: u64) -> Result<String, String> {
         let mut guard = self.sessions.write();
         match guard.get_mut(session_id) {
             Some(s) if s.status != CodingStatus::Running => {
                 s.model_id = Some(model_id.to_string());
+                s.reasoning_level = options.keep_or_default(&s.reasoning_level).to_string();
+                if context_window > 0 { s.context_window = context_window; }
+                let level = s.reasoning_level.clone();
                 drop(guard);
                 self.persist();
-                Ok(())
+                Ok(level)
             }
             Some(_) => Err("会话正在运行，不能切换模型".into()),
             None => Err("会话不存在".into()),
         }
     }
 
-    /// 设置会话推理等级（运行中拒绝）。
-    pub fn set_reasoning_level(&self, session_id: &str, level: &str) -> Result<(), String> {
-        if !CODING_REASONING_LEVELS.contains(&level) {
-            return Err(format!("未知推理等级: {level}（可选: {}）", CODING_REASONING_LEVELS.join("/")));
+    pub(crate) fn session_model_id(&self, session_id: &str) -> Result<Option<String>, String> {
+        self.sessions.read().get(session_id).map(|session| session.model_id.clone()).ok_or("会话不存在".into())
+    }
+
+    /// Save a validated preference only if the session still refers to the same model.
+    pub(crate) fn set_reasoning_level(&self, session_id: &str, expected_model: Option<&str>,
+        level: &str, options: &super::work_reasoning::Options) -> Result<String, String> {
+        let level = super::work_reasoning::ReasoningLevel::parse(level)
+            .ok_or_else(|| format!("未知推理档位 {level}"))?;
+        if !options.supports(level) {
+            return Err(format!("当前模型不支持推理档位 {}", level.id()));
         }
-        let mut guard = self.sessions.write();
-        match guard.get_mut(session_id) {
-            Some(s) if s.status != CodingStatus::Running => {
-                s.reasoning_level = level.to_string();
-                drop(guard);
-                self.persist();
-                Ok(())
-            }
-            Some(_) => Err("会话正在运行，不能切换推理等级".into()),
-            None => Err("会话不存在".into()),
+        let mut sessions = self.sessions.write();
+        let session = sessions.get_mut(session_id).ok_or("会话不存在")?;
+        if session.status == CodingStatus::Running || session.model_id.as_deref() != expected_model {
+            return Err("会话正在运行或模型已切换，请稍后重试".into());
         }
+        let level = level.id().to_string();
+        session.reasoning_level = level.clone();
+        session.reasoning_level_version = Some(1);
+        drop(sessions);
+        self.persist();
+        Ok(level)
     }
 
     /// 手动重命名会话（用户从侧边栏右键菜单发起）。
@@ -1852,6 +1906,9 @@ impl CodingAgentService {
         let Some(session) = guard.get_mut(session_id) else {
             return Err("会话不存在".to_string());
         };
+        if session.goal_status.is_some() {
+            return Err("该目标由用户管理，请使用 /goal 命令编辑或清除。".into());
+        }
         session.goal = normalized.clone();
         Ok(normalized)
     }
@@ -2034,20 +2091,31 @@ impl CodingAgentService {
     /// 一并撤掉该会话挂起中的提问：否则 `work_ask_user` 的 await 没人唤醒，
     /// loop 又卡在它上面，会话会永远停在 Running，连新消息都发不进来。
     pub fn cancel(&self, session_id: &str) -> bool {
-        let cancellation = self.active_runs.hold(session_id);
-        crate::tools::access::invalidate_scope(session_id);
-        let canceled = {
+        self.cancel_run(session_id, false)
+    }
+
+    fn cancel_run(&self, session_id: &str, goal_only: bool) -> bool {
+        let (canceled, cancellation) = {
             let mut guard = self.sessions.write();
-            match guard.get_mut(session_id) {
-                Some(s) => {
-                    s.input_queue.pause(true);
-                    if s.status == CodingStatus::Running { s.status = CodingStatus::Canceled; true } else { false }
-                }
-                _ => false,
+            let Some(session) = guard.get_mut(session_id) else { return false };
+            if goal_only && (session.status != CodingStatus::Running || session.goal_status != Some(GoalStatus::Active)) {
+                return false;
             }
+            session.input_queue.pause(true);
+            let cancellation = self.active_runs.hold(session_id);
+            let canceled = session.status == CodingStatus::Running;
+            if canceled { session.status = CodingStatus::Canceled; }
+            (canceled, cancellation)
         };
+        let is_command = cancellation.as_ref().is_some_and(|run| run.is_command());
+        if !is_command { crate::tools::access::invalidate_scope(session_id); }
         if canceled {
             super::coding_event_log::record(session_id, None, "cancellation_requested", serde_json::json!({"source":"user"}));
+            if is_command {
+                if let Some(run) = cancellation { run.cancel(); }
+                self.persist();
+                return true;
+            }
             crate::brain::work_question::global_work_question_registry()
                 .cancel_session(session_id);
             crate::brain::work_jobs::global_work_job_registry().cancel_session(session_id);
@@ -2467,11 +2535,28 @@ impl CodingAgentService {
         interjected: bool,
         guided: bool,
     ) -> Result<(), String> {
+        self.send_composer_message(app, session_id, Some(router), tool_system, text, images, file_refs, max_rounds, interjected, guided)
+    }
+
+    pub(crate) fn composer_requires_model(text: &str) -> bool {
+        work_slash::parse(text).requires_model()
+    }
+
+    pub(crate) fn send_composer_message(
+        self: &Arc<Self>, app: tauri::AppHandle, session_id: String, router: Option<ModelRouter>,
+        tool_system: Arc<ToolSystem>, text: String, images: Vec<CodingImage>,
+        file_refs: Vec<CodingFileRef>, max_rounds: usize, interjected: bool, guided: bool,
+    ) -> Result<(), String> {
+        let pause = matches!(work_slash::parse(&text), SlashAction::Local("goal", arg)
+            if arg.eq_ignore_ascii_case("pause") || arg == "暂停");
+        if pause && images.is_empty() && file_refs.is_empty() && self.cancel_run(&session_id, true) {
+            return Ok(());
+        }
         self.start_message(app, session_id, router, tool_system, text, images, file_refs, max_rounds, interjected, guided, None)
     }
 
     fn start_message(
-        self: &Arc<Self>, app: tauri::AppHandle, session_id: String, router: ModelRouter,
+        self: &Arc<Self>, app: tauri::AppHandle, session_id: String, router: Option<ModelRouter>,
         tool_system: Arc<ToolSystem>, mut text: String, mut images: Vec<CodingImage>,
         mut file_refs: Vec<CodingFileRef>, max_rounds: usize, interjected: bool, mut guided: bool,
         queued_id: Option<String>,
@@ -2480,7 +2565,7 @@ impl CodingAgentService {
             return Err("请先回答任务正在等待的问题".into());
         }
         // 会话存在性 + 状态检查（Running 时拒绝新消息，前端按钮已禁用，这里兜底）
-        let (run, message_index, user_message) = {
+        let (run, message_index, user_message, previous_status, command_turn, start_error) = {
             let mut guard = self.sessions.write();
             let s = guard.get_mut(&session_id).ok_or("会话不存在")?;
             if s.status == CodingStatus::Running {
@@ -2492,21 +2577,33 @@ impl CodingAgentService {
                 text = input.payload.content.clone(); images = input.payload.images.clone(); file_refs = input.payload.file_refs.clone();
                 guided = input.kind == super::coding_input_queue::InputKind::Steering;
             }
+            let action = work_slash::parse(&text);
+            if action.requires_model() && router.is_none() {
+                return Err("模型路由未初始化（请先配置模型）".into());
+            }
             let run = self.active_runs.begin(&session_id).ok_or("上一轮正在停止，请稍后再试")?;
+            let prepared = if action.is_command_turn() && (!images.is_empty() || !file_refs.is_empty()) {
+                Err("此命令不接收附件。请先将附件保留在草稿中。".into())
+            } else {
+                Self::prepare_slash_run(s, action, &text)
+            };
+            let (title_text, start_error) = match prepared {
+                Ok(title) => (title, None),
+                Err(error) if queued_id.is_some() => (None, Some(error)),
+                Err(error) => return Err(error),
+            };
+            let command_turn = action.is_command_turn() || start_error.is_some();
+            if command_turn { run.mark_command(); }
             let resolved_refs = resolve_file_refs(&s.working_directory, &s.extra_workspaces, file_refs);
             if let Some(id) = queued_id.as_deref() { s.input_queue.remove(id)?; }
+            let previous_status = s.status;
             s.status = CodingStatus::Running;
-            s.resume_available = false;
-            if !text.trim_start().starts_with('/') {
-                begin_message_task(s, &text);
-            }
-            // 新一轮开始：清空上一轮的改动标记（上一轮若异常中断会残留）
-            s.turn_changed_paths.clear();
-            let first = s.title.is_empty();
-            // 斜杠命令不作为会话标题
-            if first && !text.trim_start().starts_with('/') {
-                let t: String = text.chars().take(SESSION_TITLE_MAX_CHARS).collect();
-                s.title = t;
+            if !command_turn {
+                s.resume_available = false;
+                s.turn_changed_paths.clear();
+                if let Some(title) = title_text.filter(|_| s.title.is_empty()) {
+                    s.title = title.chars().take(SESSION_TITLE_MAX_CHARS).collect();
+                }
             }
             let user_message = CodingMessage {
                 role: CodingRole::User, content: text.clone(), images: if images.is_empty() { None } else { Some(images.clone()) },
@@ -2517,10 +2614,11 @@ impl CodingAgentService {
             let message_index = s.messages.len();
             s.messages.push(user_message.clone());
             s.updated_at = chrono::Utc::now().timestamp_millis();
-            (run, message_index, user_message)
+            (run, message_index, user_message, previous_status, command_turn, start_error)
         };
-        // A fresh invocation invalidates undelivered state from the previous turn.
-        super::work_notices::global().drop_session(&session_id);
+        if !command_turn {
+            super::work_notices::global().drop_session(&session_id);
+        }
 
         let audit_payload = serde_json::json!({
             "interjected":interjected,"guided":guided,"max_rounds":max_rounds,
@@ -2539,29 +2637,37 @@ impl CodingAgentService {
         self.emit_input_queue(&app, &session_id);
         let _ = app.emit(
             "coding:user_message",
-            serde_json::json!({ "session_id": session_id, "content": text, "images": images, "guided":guided, "queued_id":queued_id, "message":user_message }),
+            serde_json::json!({ "session_id": session_id, "content": text, "images": images, "guided":guided, "queued_id":queued_id,
+                "message":user_message, "command_state":self.command_state(&session_id) }),
         );
 
-        // 斜杠命令：拦截分发，不走 agent loop（同步命令即时处理，/compact 异步 LLM 摘要）
-        if text.trim_start().starts_with('/') {
+        if command_turn {
             let svc = Arc::clone(self);
-            let app_clone = app.clone();
-            let cmd_text = text;
             tauri::async_runtime::spawn(async move {
                 super::coding_event_log::scope(audit_context, async {
-                tokio::select! {
-                    biased;
-                    _ = run.cancelled() => svc.finish_canceled_turn(app_clone.clone(), &session_id),
-                    _ = svc.handle_slash_command(app_clone.clone(), &session_id, &router, &cmd_text) => {},
-                }
-                drop(run);
-                svc.dispatch_input_queue(app_clone, &session_id, router, tool_system, max_rounds);
+                    if let Some(error) = start_error {
+                        svc.report_slash_result(&app, &session_id, Err(error));
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = run.cancelled() => {},
+                            _ = svc.handle_slash_command(&app, &session_id, router.as_ref(), &text, previous_status) => {},
+                        }
+                    }
+                    svc.finish_slash_turn(&app, &session_id, previous_status);
+                    drop(run);
+                    if let Some(router) = router {
+                        svc.dispatch_input_queue(app, &session_id, router, tool_system, max_rounds);
+                    }
                 }).await;
             });
             return Ok(());
         }
+        let router = router.expect("model requirement checked before recording invocation");
         // 新一轮对话：清单全部完成则归档清空，否则跨轮保留继续推进
-        self.maybe_clear_completed_plan(&session_id);
+        if !self.sessions.read().get(&session_id).is_some_and(|s| s.plan_mode) {
+            self.maybe_clear_completed_plan(&session_id);
+        }
 
         let svc = Arc::clone(self);
         let app_clone = app.clone();
@@ -2576,15 +2682,29 @@ impl CodingAgentService {
     fn begin_resume(&self, session_id: &str) -> Result<super::coding_cancel::Run, String> {
         let questions = super::work_question::global_work_question_registry();
         if questions.pending_for(session_id).is_some() { return Err("请先回答任务正在等待的问题".into()); }
-        let recovered_answer = questions.recovered_answer(session_id);
         let mut sessions = self.sessions.write();
         let session = sessions.get_mut(session_id).ok_or("会话不存在")?;
         if session.status == CodingStatus::Running || !(session.resume_available || session.status == CodingStatus::Canceled) {
             return Err("只有已中断的任务可以继续".into());
         }
         let run = self.active_runs.begin(session_id).ok_or("上一轮正在停止，请稍后再试")?;
-        if let Err(error) = super::work_effects::clear_interrupted_approvals(session_id) {
-            tracing::warn!(session_id, "Work approval recovery: {error}");
+        if session.goal_task_id.is_some() && session.goal_task_id == session.active_task_id
+            && matches!(session.goal_status, Some(GoalStatus::Paused | GoalStatus::Blocked)) && !session.plan_mode {
+            Self::prepare_slash_run(session, SlashAction::GoalResume, "")?;
+        } else {
+            Self::recover_interrupted_work(session);
+            crate::brain::work_jobs::global_work_job_registry().resume_foreground(session_id);
+        }
+        session.status = CodingStatus::Running;
+        session.resume_available = false;
+        session.updated_at = chrono::Utc::now().timestamp_millis();
+        Ok(run)
+    }
+
+    fn recover_interrupted_work(session: &mut CodingSession) {
+        let recovered_answer = super::work_question::global_work_question_registry().recovered_answer(&session.session_id);
+        if let Err(error) = super::work_effects::clear_interrupted_approvals(&session.session_id) {
+            tracing::warn!(session_id = session.session_id, "Work approval recovery: {error}");
         }
         if let Some((call_id, answer)) = recovered_answer {
             if let Some(message) = session.messages.iter_mut().rev().find(|message| {
@@ -2595,11 +2715,6 @@ impl CodingAgentService {
                 message.tool_success = Some(true);
             }
         }
-        crate::brain::work_jobs::global_work_job_registry().resume_foreground(session_id);
-        session.status = CodingStatus::Running;
-        session.resume_available = false;
-        session.updated_at = chrono::Utc::now().timestamp_millis();
-        Ok(run)
     }
 
     pub fn resume(
@@ -2626,176 +2741,229 @@ impl CodingAgentService {
     // 斜杠命令
     // ========================================================================
 
-    /// 斜杠命令分发：解析命令名与参数，执行对应处理器，结果写入会话并广播。
-    async fn handle_slash_command(
-        self: &Arc<Self>,
-        app: tauri::AppHandle,
-        session_id: &str,
-        router: &ModelRouter,
-        text: &str,
-    ) {
-        let trimmed = text.trim();
-        let cmd: String = trimmed
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_lowercase();
-        let arg = trimmed[cmd.len()..].trim().to_string();
+    fn prepare_slash_run<'a>(
+        session: &mut CodingSession, action: SlashAction<'a>, text: &'a str,
+    ) -> Result<Option<&'a str>, String> {
+        let registry = super::work_jobs::global_work_job_registry();
+        match action {
+            SlashAction::Message => {
+                if session.plan_mode { session.plan_draft_index = None; }
+                begin_message_task(session, text);
+                Ok(Some(text))
+            }
+            SlashAction::GoalStart(objective) => {
+                validate_goal(objective)?;
+                if session.plan_mode { return Err("请先用 /plan off 退出计划模式，或批准当前方案。".into()); }
+                session.goal = Some(objective.into());
+                session.goal_status = Some(GoalStatus::Active);
+                session.plan = None;
+                session.work_todos.clear();
+                session.active_task_id = Some(registry.begin_foreground(&session.session_id, objective.into(), session.messages.len()));
+                session.goal_task_id.clone_from(&session.active_task_id);
+                Ok(Some(objective))
+            }
+            SlashAction::GoalResume => {
+                if session.plan_mode { return Err("请先退出计划模式。".into()); }
+                let goal = session.goal.clone().ok_or("尚未设置目标，请使用 /goal <目标>。")?;
+                if session.goal_status == Some(GoalStatus::Complete) {
+                    return Err("目标已完成。可用 /goal edit <目标> 更新目标，或提交新的目标。".into());
+                }
+                Self::recover_interrupted_work(session);
+                if session.goal_task_id.is_none() || session.goal_task_id != session.active_task_id
+                    || session_task(session).is_none_or(|task| task.goal != goal)
+                    || !registry.resume_foreground(&session.session_id) {
+                    session.work_todos.clear();
+                    session.active_task_id = Some(registry.begin_foreground(&session.session_id, goal, session.messages.len()));
+                }
+                session.goal_status = Some(GoalStatus::Active);
+                session.goal_task_id.clone_from(&session.active_task_id);
+                Ok(None)
+            }
+            SlashAction::PlanStart(task) => {
+                session.plan_mode = true;
+                session.plan = None;
+                session.plan_draft_index = None;
+                session.active_task_id = Some(registry.begin_foreground(&session.session_id, task.into(), session.messages.len()));
+                Ok(Some(task))
+            }
+            SlashAction::PlanApprove => {
+                let plan = session.plan_draft_index.filter(|_| session.plan_mode)
+                    .and_then(|index| session.messages.get(index))
+                    .filter(|message| message.role == CodingRole::Assistant && !message.content.trim().is_empty())
+                    .ok_or("还没有可批准的方案。请先用 /plan <任务> 生成方案。")?.content.clone();
+                session.plan_mode = false;
+                session.plan_draft_index = None;
+                session.plan = Some(plan);
+                session.work_todos.clear();
+                // Keep the original planning request and its research receipts in scope.
+                if !registry.resume_foreground(&session.session_id) {
+                    let objective = session_task(session).map(|task| task.goal)
+                        .unwrap_or_else(|| "执行用户批准的方案".into());
+                    session.active_task_id = Some(registry.begin_foreground(&session.session_id, objective, session.messages.len()));
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
 
-        let result = match cmd.as_str() {
-            "/goal" => self.cmd_goal(session_id, &arg),
-            "/plan" => self.cmd_plan(session_id, &arg),
-            "/compact" => self.cmd_compact(session_id, router).await,
-            "/memory" => self.cmd_memory(session_id, router, &arg).await,
-            "/permission" => self.cmd_permission(session_id, &arg),
-            "/feedback" => self.cmd_feedback(session_id, &arg),
-            "/export" => self.cmd_export(session_id, &arg),
-            _ => Err(format!(
-                "未知命令：{cmd}。可用命令：/goal /plan /compact /memory /permission /feedback /export"
-            )),
+    async fn handle_slash_command(
+        self: &Arc<Self>, app: &tauri::AppHandle, session_id: &str, router: Option<&ModelRouter>,
+        text: &str, previous_status: CodingStatus,
+    ) {
+        let (name, arg) = match work_slash::parse(text) {
+            SlashAction::Local(name, arg) | SlashAction::Model(name, arg) => (name, arg),
+            SlashAction::Unknown(name) => (name, ""),
+            _ => unreachable!("non-command passed to command dispatcher"),
+        };
+        let result = match name {
+            "help" => work_slash::help(arg),
+            "status" if arg.is_empty() => self.cmd_status(session_id, previous_status),
+            "rename" => self.rename_session(session_id, arg).map(|session| format!("已重命名为「{}」。", session.title)),
+            "mcp" if arg.is_empty() => self.cmd_mcp(app).await,
+            "goal" => self.cmd_goal(session_id, arg),
+            "plan" => self.cmd_plan(session_id, arg),
+            "compact" if arg.is_empty() => self.cmd_compact(session_id, router.expect("checked model requirement")).await,
+            "memory" => self.cmd_memory(session_id, router, arg).await,
+            "permissions" => self.cmd_permission(session_id, arg),
+            "feedback" => self.cmd_feedback(session_id, arg),
+            "export" if arg.is_empty() => self.cmd_export(session_id, arg),
+            _ => Err(work_slash::help(name).unwrap_or_else(|error| error)),
         };
 
-        if cmd=="/permission" && result.is_ok() && !arg.is_empty() {
-            let _=tauri::Emitter::emit(&app,"coding:permission_changed",serde_json::json!({"session_id":session_id,"permission":arg}));
+        if name == "permissions" && result.is_ok() && !arg.is_empty() {
+            let _ = app.emit("coding:permission_changed", serde_json::json!({"session_id":session_id,"permission":arg}));
         }
 
-        match result {
-            Ok(msg) => {
-                self.push_message(
-                    session_id,
-                    CodingMessage {
-                        role: CodingRole::Assistant,
-                        images: None,
-                        content: msg.clone(),
-                        file_refs: None,
-                        widgets: None,
-                        interjected: None,
-                        guided: None,
-                        tool_name: None,
-                        tool_arguments: None,
-                        tool_success: None,
-                        tool_call_id: None,
-                        timestamp: chrono::Utc::now().timestamp_millis(),
-                    },
-                );
-                let _ = app.emit(
-                    "coding:assistant_message",
-                    serde_json::json!({ "session_id": session_id, "content": msg }),
-                );
-            }
-            Err(e) => {
-                if let Some(session) = self.sessions.write().get_mut(session_id) { session.input_queue.pause(true); }
-                self.push_message(
-                    session_id,
-                    CodingMessage {
-                        role: CodingRole::Error,
-                        images: None,
-                        content: e.clone(),
-                        file_refs: None,
-                        widgets: None,
-                        interjected: None,
-                        guided: None,
-                        tool_name: None,
-                        tool_arguments: None,
-                        tool_success: None,
-                        tool_call_id: None,
-                        timestamp: chrono::Utc::now().timestamp_millis(),
-                    },
-                );
-                let _ = app.emit(
-                    "coding:error",
-                    serde_json::json!({
-                        "session_id": session_id,
-                        "kind": CodingErrorKind::CommandFailed,
-                        "message": e,
-                    }),
-                );
-            }
-        }
-        self.finish_turn(app, session_id, CodingStatus::Idle);
+        self.report_slash_result(app, session_id, result);
     }
 
-    /// /goal：无参查看目标，有参设置目标并注入 system prompt；`/goal 清除` 移除目标。
-    fn cmd_goal(&self, session_id: &str, arg: &str) -> Result<String, String> {
-        let arg = arg.trim();
-        if arg.is_empty() {
-            let guard = self.sessions.read();
-            let s = guard.get(session_id).ok_or("会话不存在")?;
-            return match &s.goal {
-                Some(g) => Ok(format!("当前目标：{g}")),
-                None => Ok("尚未设置目标。用 /goal <目标> 为长期任务设定目标。".into()),
-            };
-        }
-        let mut guard = self.sessions.write();
-        if let Some(s) = guard.get_mut(session_id) {
-            if arg.eq_ignore_ascii_case("清除") || arg.eq_ignore_ascii_case("-clear") {
-                s.goal = None;
-                drop(guard);
-                self.persist();
-                return Ok("目标已清除。".into());
-            }
-            s.goal = Some(arg.to_string());
-        } else {
-            return Err("会话不存在".into());
-        }
-        drop(guard);
+    fn report_slash_result(&self, app: &tauri::AppHandle, session_id: &str, result: Result<String, String>) {
+        let (role, event, payload) = match &result {
+            Ok(content) => (CodingRole::Assistant, "coding:assistant_message",
+                serde_json::json!({ "session_id": session_id, "content": content })),
+            Err(message) => (CodingRole::Error, "coding:error", serde_json::json!({
+                "session_id": session_id, "kind": CodingErrorKind::CommandFailed, "message": message,
+            })),
+        };
+        self.push_host_message(session_id, role, &result.unwrap_or_else(|error| error));
+        let _ = app.emit(event, payload);
+    }
+
+    fn command_state(&self, session_id: &str) -> Option<serde_json::Value> {
+        self.sessions.read().get(session_id).map(|s| serde_json::json!({
+            "goal": s.goal, "goal_status": s.goal_status, "plan_mode": s.plan_mode,
+            "plan": s.plan, "plan_draft_index": s.plan_draft_index
+        }))
+    }
+
+    fn finish_slash_turn(&self, app: &tauri::AppHandle, session_id: &str, status: CodingStatus) {
+        let resume_available = {
+            let mut sessions = self.sessions.write();
+            let Some(session) = sessions.get_mut(session_id) else { return };
+            session.status = status;
+            session.resume_available
+        };
+        super::coding_event_log::record(session_id, None, "turn_finished", serde_json::json!({"status":status}));
+        super::coding_event_log::release_turn(session_id);
         self.persist();
-        Ok(format!("目标已设置：{arg}"))
+        let _ = app.emit("coding:turn_done", serde_json::json!({
+            "session_id": session_id, "status": status, "resume_available": resume_available,
+            "command_state": self.command_state(session_id),
+        }));
     }
 
-    /// /plan：进入/退出计划模式；`/plan approve` 把最近一条方案消息固化为已批准方案。
-    fn cmd_plan(&self, session_id: &str, arg: &str) -> Result<String, String> {
-        let arg = arg.trim().to_lowercase();
-        match arg.as_str() {
-            "off" | "-off" => {
-                let mut guard = self.sessions.write();
-                let s = guard.get_mut(session_id).ok_or("会话不存在")?;
-                s.plan_mode = false;
-                s.plan = None;
-                drop(guard);
-                self.persist();
-                Ok("计划模式已关闭：可直接执行修改。".into())
+    async fn cmd_mcp(&self, app: &tauri::AppHandle) -> Result<String, String> {
+        let state = app.try_state::<Arc<crate::state::AppState>>().ok_or("MCP 服务尚未初始化。")?;
+        let servers = state.mcp_manager.list_servers().await;
+        if servers.is_empty() { return Ok("当前没有已注册的 MCP 服务。".into()); }
+        Ok(servers.iter().map(|server| {
+            let connection = match server.status.as_str() {
+                "connected" => "已连接",
+                "disabled" => "已禁用",
+                "blocked" => "已阻止",
+                "failed" => "连接失败",
+                "reconnecting" => "正在重连",
+                _ => "未连接",
+            };
+            format!("- {} · {} · {} 个工具", server.name, connection, server.tool_count)
+        }).collect::<Vec<_>>().join("
+"))
+    }
+
+    fn cmd_status(&self, session_id: &str, status: CodingStatus) -> Result<String, String> {
+        let sessions = self.sessions.read();
+        let s = sessions.get(session_id).ok_or("会话不存在")?;
+        let context = if s.context_window > 0 {
+            format!("{} / {} tokens", s.last_context_tokens, s.context_window)
+        } else {
+            format!("{} tokens（窗口未知）", s.last_context_tokens)
+        };
+        let task = session_task(s).and_then(|task| task.result)
+            .map(|result| format!("{:?}", result.status)).unwrap_or_else(|| "—".into());
+        Ok(format!("**会话状态**
+
+- 会话：`{}`
+- 运行：{:?}（任务结果：{}）
+- 工作区：{}
+- 模型：{}（推理：{}）
+- 权限：`{}`
+- 上下文：{}
+- 待发消息：{}
+- 目标：{}",
+            s.session_id, status, task, s.working_directory, s.model_id.as_deref().unwrap_or("默认"),
+            s.reasoning_level, s.permission, context, s.input_queue.items.len(), goal_summary(s)))
+    }
+
+    fn cmd_goal(&self, session_id: &str, arg: &str) -> Result<String, String> {
+        let mut sessions = self.sessions.write();
+        let s = sessions.get_mut(session_id).ok_or("会话不存在")?;
+        match arg.to_ascii_lowercase().as_str() {
+            "" | "status" | "状态" => Ok(goal_summary(s)),
+            "clear" | "-clear" | "清除" => {
+                s.goal = None;
+                s.goal_status = None;
+                s.goal_task_id = None;
+                Ok("目标已清除。".into())
             }
-            "approve" | "-approve" => {
-                let latest_plan = {
-                    let guard = self.sessions.read();
-                    let s = guard.get(session_id).ok_or("会话不存在")?;
-                    s.messages
-                        .iter()
-                        .rev()
-                        .find(|m| m.role == CodingRole::Assistant)
-                        .filter(|m| !m.content.trim().is_empty())
-                        .map(|m| m.content.clone())
-                };
-                let Some(plan) = latest_plan else {
-                    return Err("还没有待批准的方案消息，请先让智能体输出方案。".into());
-                };
-                {
-                    let mut guard = self.sessions.write();
-                    let s = guard.get_mut(session_id).ok_or("会话不存在")?;
-                    s.plan = Some(plan.clone());
-                    s.plan_mode = true;
-                }
-                self.persist();
-                Ok("方案已批准：将按该方案继续执行。".into())
+            "pause" | "暂停" => {
+                if s.goal.is_none() { return Err("尚未设置目标。".into()); }
+                if s.goal_status == Some(GoalStatus::Complete) { return Err("目标已完成。".into()); }
+                s.goal_status = Some(GoalStatus::Paused);
+                Ok("目标已暂停。用 /goal resume 从已有进展继续。".into())
             }
+            "edit" => Err("请输入新目标，例如 /goal edit 整理季度报告并核对数据。".into()),
             _ => {
-                let mut guard = self.sessions.write();
-                let s = guard.get_mut(session_id).ok_or("会话不存在")?;
-                s.plan_mode = !s.plan_mode;
-                if !s.plan_mode {
-                    s.plan = None;
+                let objective = arg.split_once(char::is_whitespace).map(|(_, text)| text.trim()).unwrap_or_default();
+                validate_goal(objective)?;
+                if s.goal.is_none() { return Err("尚未设置目标，请使用 /goal <目标>。".into()); }
+                if s.goal.as_deref() != Some(objective) {
+                    s.goal = Some(objective.into());
+                    s.goal_status = Some(GoalStatus::Paused);
                 }
-                let on = s.plan_mode;
-                drop(guard);
-                self.persist();
-                if on {
-                    Ok("计划模式已开启：输出方案等待你批准，批准后再动手改文件。".into())
-                } else {
-                    Ok("计划模式已关闭：可直接执行修改。".into())
-                }
+                Ok(format!("目标已更新。{}", goal_summary(s)))
             }
         }
+    }
+
+    fn cmd_plan(&self, session_id: &str, arg: &str) -> Result<String, String> {
+        let mut sessions = self.sessions.write();
+        let s = sessions.get_mut(session_id).ok_or("会话不存在")?;
+        let enabled = match arg.to_ascii_lowercase().as_str() {
+            "status" => return Ok(if s.plan_mode {
+                if s.plan_draft_index.is_some() { "方案待批准。用 /plan approve 执行。" } else { "计划模式已开启，等待起草方案。" }
+            } else { "计划模式已关闭。" }.into()),
+            "on" => true,
+            "off" | "-off" => false,
+            _ => !s.plan_mode,
+        };
+        if !enabled || s.plan_mode != enabled {
+            s.plan = None;
+            s.plan_draft_index = None;
+        }
+        s.plan_mode = enabled;
+        Ok(if enabled { "计划模式已开启。输入任务后将先起草只读方案。" }
+            else { "计划模式已关闭。" }.into())
     }
 
     /// /compact：把较早的历史消息交给 LLM 压缩成摘要，替换进上下文。
@@ -2999,7 +3167,7 @@ impl CodingAgentService {
     async fn cmd_memory(
         &self,
         session_id: &str,
-        router: &ModelRouter,
+        router: Option<&ModelRouter>,
         arg: &str,
     ) -> Result<String, String> {
         let arg = arg.trim();
@@ -3061,7 +3229,7 @@ impl CodingAgentService {
                     super::coding_memory_persistence::write_snapshot(&path, || &job)?;
                 }
             }
-            Self::resume_project_memory_jobs(router);
+            Self::resume_project_memory_jobs(router.expect("checked model requirement"));
             return Ok("项目记忆任务已恢复重试。".into());
         }
         // 清除
@@ -3094,7 +3262,7 @@ impl CodingAgentService {
                 return Err("会话还没有实质内容，先聊几轮再提炼。".into());
             }
             std::fs::create_dir_all(&wd).map_err(|e| e.to_string())?;
-            return match Self::distill_project_memory(&wd, router, &messages, Some(session_id), None, None).await {
+            return match Self::distill_project_memory(&wd, router.expect("checked model requirement"), &messages, Some(session_id), None, None).await {
                 Ok(Some(msg)) => Ok(msg),
                 Ok(None) => Ok("会话中没有值得新沉淀的项目知识（或与已有记忆重复）。".into()),
                 Err(e) => Err(e),
@@ -3257,7 +3425,25 @@ impl CodingAgentService {
         max_rounds: usize,
         run: super::coding_cancel::Run,
     ) {
-        Self::resume_project_memory_jobs(router);
+        let configured_model = app.try_state::<Arc<crate::state::AppState>>().and_then(|state| {
+            let config = state.config.read().get_all();
+            let selected = self.session_model_id(session_id).ok().flatten().or_else(|| config.active_work_model.clone())?;
+            let route = config.work_models.iter().find(|model| model.id == selected)?.route.clone();
+            Some((config, route))
+        });
+        let default_router = router;
+        let scoped_router = if let Some((config, route)) = configured_model {
+            match router.for_work_model(&route, &config) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    self.finish_stopped_turn(&app, session_id, router, &error.to_string(), "检查当前会话的工作模型配置后继续。").await;
+                    return;
+                }
+            }
+        } else { None };
+        let router = scoped_router.as_ref().unwrap_or(router);
+        let planning = self.sessions.read().get(session_id).is_some_and(|s| s.plan_mode);
+        if !planning { Self::resume_project_memory_jobs(router); }
         tokio::select! { biased; _ = run.cancelled() => {}, _ = self.recall_role_memory(session_id) => {} }
         let canceled = tokio::select! {
             biased;
@@ -3267,17 +3453,18 @@ impl CodingAgentService {
         drop(run);
         // A user stop must not start another model request for a memory summary.
         if canceled { return; }
-        let completed_session = self.get_session(session_id);
-
-        // 本轮结束（含正常/取消/错误所有出口）：异步摘要入库，不阻塞会话
-        let svc = Arc::clone(self);
-        let app_clone = app.clone();
-        let router_clone = router.clone();
-        let sid = session_id.to_string();
-        tauri::async_runtime::spawn(async move {
-            if let Some(session) = completed_session { svc.summarize_turn_to_memory(app_clone, &sid, &router_clone, session).await; }
-        });
-        self.dispatch_input_queue(app, session_id, router.clone(), tool_system, max_rounds);
+        // Draft plans stay in their session and do not enter long-term memory as execution records.
+        if !planning {
+            let completed_session = self.get_session(session_id);
+            let svc = Arc::clone(self);
+            let app_clone = app.clone();
+            let router_clone = router.clone();
+            let sid = session_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                if let Some(session) = completed_session { svc.summarize_turn_to_memory(app_clone, &sid, &router_clone, session).await; }
+            });
+        }
+        self.dispatch_input_queue(app, session_id, default_router.clone(), tool_system, max_rounds);
     }
 
     /// Direct work is adaptive: inspect results before choosing subsequent steps.
@@ -3312,7 +3499,12 @@ impl CodingAgentService {
         };
         self.stats_turn_started(session_id);
         let turn_output_baseline = self.stats_snapshot(session_id).map(|stats| stats.usage.output_tokens).unwrap_or(0);
+        let (planning, goal_active) = self.sessions.read().get(session_id)
+            .map(|s| (s.plan_mode, s.goal_status == Some(GoalStatus::Active))).unwrap_or_default();
         let mut mode = self.select_work_mode(session_id);
+        if mode == "code" && (planning || goal_active) {
+            mode = "standard".into();
+        }
         if self.is_canceled(session_id) {
             self.finish_turn(app, session_id, CodingStatus::Canceled);
             return;
@@ -3335,7 +3527,7 @@ impl CodingAgentService {
             mode = "standard".into();
         }
 
-        let allowed = tools_for_mode(&mode);
+        let allowed = if planning { PLAN_MODE_TOOLS.to_vec() } else { tools_for_mode(&mode) };
         let mut seen_call_ids = self.sessions.read().get(session_id).map(|session|
             session.messages.iter().filter_map(|message| message.tool_call_id.clone()).collect()).unwrap_or_default();
         // Discovery sees the eligible catalogue. ToolOffer binds each request's smaller schema set.
@@ -3345,7 +3537,7 @@ impl CodingAgentService {
             // session_id 供 send_image 等工具路由回本会话（编程页图片消息推送）
             session_id: session_id.to_string(),
             working_directory: working_directory.clone(),
-            access_level: Some(permission_to_access_level(&permission)),
+            access_level: Some(permission_to_access_level(if planning { "read_only" } else { &permission })),
             // 工作智能体标记：场景敏感工具据此取工作侧默认（如 web_search 默认 10 条）
             agent_kind: "work".to_string(),
             allowed_tools: Some(allowed_names),
@@ -3385,6 +3577,7 @@ impl CodingAgentService {
         let mut delivery_hinted = false;
         let mut reference_hinted = false;
         let mut premature_returns = 0usize;
+        let mut goal_text_retries = 0usize;
         let mut loaded_tools = self.sessions.read().get(session_id).map(loaded_work_tools).unwrap_or_default();
         let reader = crate::tools::content_visibility::READER;
         let mut invalid_returns = 0usize;
@@ -3471,7 +3664,7 @@ impl CodingAgentService {
             }
             let offered = super::work_tool_offer::ToolOffer::capture(&tool_system, &visible);
             let mut definitions = offered.definitions.clone();
-            definitions.push(task_return_definition());
+            if !planning { definitions.push(task_return_definition()); }
             // 智能压缩：上轮请求真实上下文接近窗口上限时自动归档早期历史为摘要，
             // 防止多轮工具调用的历史累积超出模型上下文窗口
             self.consume_steering(&app, session_id);
@@ -3491,7 +3684,7 @@ impl CodingAgentService {
             tracing::debug!(session_id, elapsed_us = preparing.elapsed().as_micros() as u64,
                 tools = definitions.len(), messages = messages.len(), "Work input assembled");
             for _ in 0..3 {
-                if !self.maybe_auto_compact(&app, session_id, router, &mut compaction_gate).await { break; }
+                if planning || !self.maybe_auto_compact(&app, session_id, router, &mut compaction_gate).await { break; }
                 messages = self.build_llm_messages(session_id, &char_id, &mode);
                 append_work_tool_index(&mut messages, &display_available, &definitions);
                 append_settlements(&mut messages);
@@ -3505,7 +3698,7 @@ impl CodingAgentService {
                 return;
             }
             // 清单已全部完成但循环仍在继续：提醒一次收尾，避免模型无视计划继续空转
-            if !plan_done_hinted && self.plan_all_completed(session_id) {
+            if !planning && !plan_done_hinted && self.plan_all_completed(session_id) {
                 plan_done_hinted = true;
                 messages.push(ChatMessage::system(
                     "[系统提示] 你的工作待办已全部 completed，但本轮任务尚未结束。\
@@ -3572,7 +3765,7 @@ impl CodingAgentService {
                 let mut attempt_req =
                     LLMRequest::new(crate::providers::base::TASK_WORK_AGENT, attempt_msgs).with_tools(definitions.clone())
                     .with_character_id(char_id.clone());
-                // 推理等级：low 关闭思维链，medium/high 按档位开启（按模型能力映射 wire 字段）
+                // Translate the session preference via the selected model’s protocol adapter.
                 attempt_req.reasoning = reasoning_level_to_pref(&reasoning_level);
                 let mut workflow = self.workflow_capture(&app, session_id, router, &mut attempt_req, rounds_used, attempt, "assistant");
                 // SSE 连续中断后只尝试一次非流式原生工具调用。
@@ -3827,9 +4020,14 @@ impl CodingAgentService {
             // 无工具调用：assistant 文本回复即轮次结束（流式已逐步推送，此处落库 + 通知前端定型）
             if calls.is_empty() {
                 let content = streamed_text.trim().to_string();
+                if goal_active && goal_text_retries < 2 {
+                    goal_text_retries += 1;
+                    self.record_work_text(&app, session_id, CodingRole::Commentary, &content);
+                    pending_hint.offer(5, "持久目标仍在进行。先完成并核验剩余工作，再单独调用 return_task_result。确实遇到阻塞时，使用 blocked 并说明剩余工作。".into());
+                    continue;
+                }
                 let open = self.open_task_work(session_id);
-                let plan_mode = self.sessions.read().get(session_id).is_some_and(|s| s.plan_mode);
-                if !plan_mode && !open.is_empty() && premature_returns < 2 {
+                if !planning && !open.is_empty() && premature_returns < 2 {
                     premature_returns += 1;
                     self.record_work_text(&app, session_id, CodingRole::Commentary, &content);
                     pending_hint.offer(4, format!("[任务结算检查] 仍有未完成待办或未收集子任务：{open:?}。继续推进；若确实需要结束，单独调用 return_task_result，status=partial/blocked 并说明 remaining_work。若核对后确认这些待办本身无需处理，先用 work_todo_write 把清单改成实际剩余（可为空），再以 status=dropped 结束并说明查了什么。不要因只输出文本而把整个任务标为完成。"));
@@ -3856,6 +4054,11 @@ impl CodingAgentService {
                     "coding:assistant_message",
                     serde_json::json!({ "session_id": session_id, "content": content }),
                 );
+                if planning && !content.is_empty() {
+                    if let Some(s) = self.sessions.write().get_mut(session_id) {
+                        s.plan_draft_index = s.messages.iter().rposition(|message| message.role == CodingRole::Assistant);
+                    }
+                }
                 self.report_final_reply(session_id, &content);
                 self.finish_turn(app.clone(), session_id, CodingStatus::Idle);
                 return;
@@ -3934,7 +4137,9 @@ impl CodingAgentService {
                 if call.name == work_contract::RETURN_TOOL {
                     let mut audit = super::coding_event_log::Span::start(Some(super::coding_event_log::context(session_id)),
                         Some(call.id.clone()), "tool", serde_json::json!({"name":call.name,"arguments":call.arguments}));
-                    let returned = if calls.len() != 1 {
+                    let returned = if planning {
+                        Err("计划模式只接受文字方案。请输出方案并等待用户批准。".into())
+                    } else if calls.len() != 1 {
                         Err("return_task_result must be called alone, after other tools have returned".into())
                     } else {
                         self.validate_task_return(session_id, call.arguments.clone()).and_then(|result| {
@@ -4233,6 +4438,10 @@ impl CodingAgentService {
                 // Canceled 保留标记（前端可感知），下次发消息时重置为 Running
                 s.status = status;
                 s.resume_available |= status == CodingStatus::Canceled;
+                if s.goal_status == Some(GoalStatus::Active) {
+                    s.goal_status = Some(goal_status_after_turn(status, task.as_ref()));
+                    s.resume_available |= matches!(s.goal_status, Some(GoalStatus::Paused | GoalStatus::Blocked));
+                }
                 if should_pause_input_queue(s, status, pending_jobs) {
                     s.input_queue.pause(true);
                 }
@@ -4259,9 +4468,10 @@ impl CodingAgentService {
             "coding:turn_done",
             serde_json::json!({ "session_id": session_id, "stats": stats, "status":status,
                 "resume_available": self.sessions.read().get(session_id).is_some_and(|s| s.resume_available),
+                "command_state": self.command_state(session_id),
                 "task_result": self.sessions.read().get(session_id).and_then(|s| session_task(&s)).and_then(|t| t.result) }),
         );
-        if status == CodingStatus::Idle {
+        if status == CodingStatus::Idle && self.sessions.read().get(session_id).is_some_and(|s| !s.plan_mode) {
             self.spawn_facts_review(&app, session_id);
         }
     }
@@ -4920,7 +5130,9 @@ impl CodingAgentService {
                     (WorkRequestView {
                         working_directory: s.working_directory.clone(), extra_workspaces: s.extra_workspaces.clone(),
                         memory_policy: s.memory_policy.clone(), role_memory_context: s.role_memory_context.clone(),
-                        delegated_by_companion: s.delegated_by_companion, goal: s.goal.clone(),
+                        delegated_by_companion: s.delegated_by_companion,
+                        goal: s.goal.clone().filter(|_| matches!(s.goal_status, None | Some(GoalStatus::Active))),
+                        goal_active: s.goal_status == Some(GoalStatus::Active),
                         plan_mode: s.plan_mode, plan: s.plan.clone(), compacted: s.compacted.clone(),
                         work_todos: s.work_todos.clone(), messages: s.messages[s.context_start.min(s.messages.len())..].to_vec(),
                     }, receipts)
@@ -4968,6 +5180,11 @@ impl CodingAgentService {
         // Volatile state goes after history; fixed instructions remain cacheable.
         if let Some(g) = &session.goal {
             context.set("goal", g.clone());
+        }
+        if session.goal_active {
+            system.push_str("
+# 持久目标
+持续推进直到核对完整目标，沿用已有回执，避免重复产生副作用。只有具备实际完成依据才用 return_task_result 结算完成。遇到真实阻塞时报告剩余工作。");
         }
         if let Some(p) = &session.plan {
             context.set("approved_plan", p.clone());
@@ -5054,12 +5271,20 @@ impl CodingAgentService {
         context.set("recent_tool_receipts", serde_json::to_value(&receipts).unwrap_or_default());
         context.set("pending_or_uncollected_jobs", serde_json::json!(crate::brain::work_jobs::global_work_job_registry().pending_for(session_id)));
         context.set("recent_background_results", serde_json::json!(crate::brain::work_jobs::global_work_job_registry().recent_results(session_id)));
-        if mode != "code" { system.push_str(&format!("\n\n{}", work_contract::RETURN_INSTRUCTIONS)); }
+        if mode != "code" && !session.plan_mode { system.push_str(&format!("\n\n{}", work_contract::RETURN_INSTRUCTIONS)); }
         system.push_str("\n工具输出的预览截断不是执行失败，也不是任务阻塞。读取分页时必须使用返回的 next_offset，不能用请求的 max_chars 推算偏移；实际页长可能因预算缩小。output_file 是可继续读取的输出；只有 dropped_chars 等明确证据才能说明内容丢失。保留原任务的交付目标，读取必要结果后继续执行和验证，无需用户发送继续。");
         context.instructions = system;
         let mut messages = vec![ChatMessage::system(&context.instructions)];
         let mut pending_reasoning = String::new();
+        let mut local_command = false;
         for msg in &session.messages {
+            if msg.role == CodingRole::User {
+                local_command = !msg.guided.unwrap_or(false) && work_slash::parse(&msg.content).is_command_turn();
+            }
+            if local_command && matches!(msg.role, CodingRole::User | CodingRole::Assistant | CodingRole::Error) {
+                if msg.role != CodingRole::User { local_command = false; }
+                continue;
+            }
             match msg.role {
                 CodingRole::User => {
                     pending_reasoning.clear();
@@ -5302,7 +5527,7 @@ impl CodingAgentService {
 
 fn available_work_tools(tool_system: &ToolSystem, allowed: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = allowed.iter().map(|name| (*name).into()).collect();
-    if allowed != crate::provider_preset_updates::TOOLS {
+    if allowed != crate::provider_preset_updates::TOOLS && allowed != PLAN_MODE_TOOLS {
         names.extend(tool_system.work_extension_names());
         if crate::browser_bridge::tools::global_bridge().is_some_and(|b| b.is_connected()) {
             names.extend(WORK_WEB_BROWSER_TOOLS.iter().map(|name| (*name).into()));
@@ -5403,6 +5628,34 @@ fn task_artifacts(session: &CodingSession) -> Vec<Artifact> {
     }).collect()
 }
 
+fn validate_goal(text: &str) -> Result<(), String> {
+    if text.is_empty() { return Err("目标不能为空。".into()); }
+    if text.chars().count() > 4000 { return Err("目标最多 4000 字。".into()); }
+    Ok(())
+}
+
+fn goal_summary(session: &CodingSession) -> String {
+    let Some(goal) = &session.goal else { return "尚未设置。用 /goal <目标> 开始。".into() };
+    let status = match session.goal_status {
+        Some(GoalStatus::Active) => "进行中",
+        Some(GoalStatus::Paused) => "已暂停",
+        Some(GoalStatus::Blocked) => "受阻",
+        Some(GoalStatus::Complete) => "已完成",
+        None => "已记录",
+    };
+    format!("{status} · {goal}")
+}
+
+fn goal_status_after_turn(status: CodingStatus, task: Option<&WorkTask>) -> GoalStatus {
+    if status == CodingStatus::Canceled { return GoalStatus::Paused; }
+    let result = task.and_then(|task| task.result.as_ref());
+    match result.map(|result| (result.status, result.contract_validated)) {
+        Some((TaskStatus::Completed | TaskStatus::Dropped, true)) => GoalStatus::Complete,
+        Some((TaskStatus::Blocked, true)) => GoalStatus::Blocked,
+        _ => GoalStatus::Paused,
+    }
+}
+
 /// Resume explicit continuation requests without losing the original goal or receipts.
 fn begin_message_task(session: &mut CodingSession, text: &str) {
     let registry = crate::brain::work_jobs::global_work_job_registry();
@@ -5412,7 +5665,9 @@ fn begin_message_task(session: &mut CodingSession, text: &str) {
         registry.resume_foreground(&session.session_id);
         return;
     }
-    let goal = session.goal.clone().unwrap_or_else(|| text.to_string());
+    let goal = session.goal.clone()
+        .filter(|_| !session.plan_mode && matches!(session.goal_status, None | Some(GoalStatus::Active)))
+        .unwrap_or_else(|| text.to_string());
     let job_id = registry.begin_foreground(&session.session_id, goal, session.messages.len());
     session.active_task_id = Some(job_id);
 }
@@ -6675,6 +6930,84 @@ mod compaction_boundary_tests {
     }
 
     #[test]
+    fn work_slash_goal_retains_its_task_and_receipts_on_resume() {
+        let mut session = test_session("slash-goal-resume", "", 1);
+        let request = "/goal Check the ledger";
+        CodingAgentService::prepare_slash_run(&mut session, work_slash::parse(request), request).unwrap();
+        assert_eq!(session.goal.as_deref(), Some("Check the ledger"));
+        assert_eq!(session.goal_status, Some(GoalStatus::Active));
+        let task_id = session.active_task_id.clone();
+        let registry = super::super::work_jobs::global_work_job_registry();
+        let task = session_task(&session).unwrap();
+        assert_eq!(task.start_message, session.messages.len());
+        registry.settle_foreground(&session.session_id,
+            work_contract::unvalidated_return("Paused at row 6".into(), TaskStatus::Partial,
+                vec!["check the remaining rows".into()], vec![]));
+        session.goal_status = Some(GoalStatus::Paused);
+        CodingAgentService::prepare_slash_run(&mut session, SlashAction::GoalResume, "/goal resume").unwrap();
+        assert_eq!(session.active_task_id, task_id);
+        assert_eq!(session_task(&session).unwrap().start_message, task.start_message);
+        assert_eq!(session.goal_status, Some(GoalStatus::Active));
+        assert_eq!(goal_status_after_turn(CodingStatus::Canceled, Some(&task)), GoalStatus::Paused);
+        assert_eq!(goal_status_after_turn(CodingStatus::Idle, Some(&task)), GoalStatus::Paused);
+    }
+
+    #[test]
+    fn work_slash_restores_legacy_approved_plans_for_execution() {
+        let mut session = test_session("slash-legacy-plan", "", 1);
+        session.goal = Some("Legacy session objective".into());
+        session.plan_mode = true;
+        session.plan = Some("Approved proposal".into());
+        normalize_session(&mut session);
+        assert!(!session.plan_mode);
+        assert_eq!(session.plan.as_deref(), Some("Approved proposal"));
+        assert_eq!(session.goal.as_deref(), Some("Legacy session objective"));
+        assert_eq!(session.goal_status, None);
+    }
+
+    #[test]
+    fn legacy_low_reasoning_level_migrates_to_off_once() {
+        let mut session = test_session("legacy-reasoning", "", 1);
+        session.reasoning_level = "low".into();
+        normalize_session(&mut session);
+        assert_eq!(session.reasoning_level, "off");
+        assert_eq!(session.reasoning_level_version, Some(1));
+        // 迁移不改请求语义：旧 low 仍是「关闭推理」。
+        assert_eq!(
+            reasoning_level_to_pref(&session.reasoning_level).mode,
+            crate::providers::reasoning::ReasoningMode::Off
+        );
+        // 迁移后 low 是真正的低档，重读不会被再改写成关闭。
+        session.reasoning_level = "low".into();
+        normalize_session(&mut session);
+        assert_eq!(session.reasoning_level, "low");
+        assert_eq!(
+            reasoning_level_to_pref("low"),
+            ReasoningPreference::on(Some(crate::providers::reasoning::ReasoningEffort::Low))
+        );
+    }
+
+    #[test]
+    fn work_slash_plan_approves_only_the_recorded_draft() {
+        let mut session = test_session("slash-plan-draft", "", 1);
+        CodingAgentService::prepare_slash_run(&mut session, SlashAction::PlanStart("Compare budgets"), "/plan Compare budgets").unwrap();
+        assert!(session.plan_mode);
+        session.messages.push(message(CodingRole::Assistant, "A local command result"));
+        assert!(CodingAgentService::prepare_slash_run(&mut session, SlashAction::PlanApprove, "/plan approve").is_err());
+        session.messages.push(message(CodingRole::Assistant, "Compare two budget tables"));
+        session.plan_draft_index = Some(2);
+        session.messages.push(message(CodingRole::Assistant, "Another local command result"));
+        CodingAgentService::prepare_slash_run(&mut session, SlashAction::PlanApprove, "/plan approve").unwrap();
+        assert!(!session.plan_mode);
+        assert_eq!(session.plan.as_deref(), Some("Compare two budget tables"));
+        assert_eq!(session.plan_draft_index, None);
+        assert_eq!(session_task(&session).unwrap().goal, "Compare budgets");
+        for tool in ["run_command", "edit_file", "write_file", "work_delegate"] {
+            assert!(!PLAN_MODE_TOOLS.contains(&tool));
+        }
+    }
+
+    #[test]
     fn minimal_mode_is_respected_and_small_histories_are_not_dropped_by_message_count() {
         let mut session = test_session("small-history", "", 1);
         session.mode = "minimal".into();
@@ -7075,7 +7408,7 @@ mod compaction_boundary_tests {
             working_directory: String::new(), isolation: None, extra_workspaces: Vec::new(), title: String::new(),
             mode: "standard".into(), permission: "workspace_write".into(), model_id: None,
             memory_policy: Default::default(), role_memory_context: String::new(),
-            reasoning_level: "low".into(), stage: None, goal: None, active_task_id: None, plan_mode: false, plan: None,
+            reasoning_level: "low".into(), reasoning_level_version: Some(1), stage: None, goal: None, goal_status: None, goal_task_id: None, active_task_id: None, plan_mode: false, plan: None, plan_draft_index: None,
             feedback: Vec::new(), compacted: None, context_start: 0, deliverables: Vec::new(),
             file_changes: Vec::new(), message_feedback: HashMap::new(),
             message_changes: HashMap::new(), history_loaded: true, stored_message_count: 0, last_reply_preview: None, search_excerpt: None, messages: vec![message(CodingRole::User, "old")],
@@ -7125,7 +7458,7 @@ mod compaction_boundary_tests {
             working_directory: String::new(), isolation: None, extra_workspaces: Vec::new(), title: String::new(),
             mode: "standard".into(), permission: "workspace_write".into(), model_id: None,
             memory_policy: Default::default(), role_memory_context: String::new(),
-            reasoning_level: "low".into(), stage: None, goal: None, active_task_id: None, plan_mode: false, plan: None,
+            reasoning_level: "low".into(), reasoning_level_version: Some(1), stage: None, goal: None, goal_status: None, goal_task_id: None, active_task_id: None, plan_mode: false, plan: None, plan_draft_index: None,
             feedback: Vec::new(), compacted: None, context_start: 0, deliverables: Vec::new(),
             file_changes: Vec::new(), message_feedback: HashMap::new(),
             message_changes: HashMap::new(), history_loaded: true, stored_message_count: 0, last_reply_preview: None, search_excerpt: None, messages: vec![message(CodingRole::User, "old")],
@@ -7273,7 +7606,7 @@ impl CodingAgentService {
 
     pub async fn memory_action(&self, id: &str, router: &ModelRouter, action: &str) -> Result<String, String> {
         if !["提炼", "状态", "重试", "清除"].contains(&action) { return Err("未知记忆操作".into()); }
-        self.cmd_memory(id, router, action).await
+        self.cmd_memory(id, Some(router), action).await
     }
     pub fn memory_jobs(&self, id: &str) -> Result<serde_json::Value, String> {
         let session = self.get_session(id).ok_or("会话不存在")?;

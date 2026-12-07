@@ -34,6 +34,18 @@ impl Opportunity {
     }
 
     pub fn evaluate(self, now: f64, last_spoken: Option<f64>) -> Decision {
+        self.evaluate_with_social_context(now, last_spoken, 0.75)
+    }
+
+    /// 融合社交电量的旁观插话评估：
+    /// - 电量充沛（≥0.75）时保持原门槛（与旧版逐字等价）；
+    /// - 电量偏低时增加轻微精力阻力（最多 +0.10），让刚连聊过的角色更懂得留白。
+    pub fn evaluate_with_social_context(
+        self,
+        now: f64,
+        last_spoken: Option<f64>,
+        social_battery: f32,
+    ) -> Decision {
         let confidence = 0.45 * self.relevance + 0.30 * self.novelty + 0.25 * self.timing;
         let time_penalty = last_spoken
             .map(|last| {
@@ -41,10 +53,15 @@ impl Opportunity {
                 0.20 * (-elapsed / 60.0).exp()
             })
             .unwrap_or(0.0);
-        let score = confidence - time_penalty;
+        let battery_penalty = if social_battery >= 0.65 {
+            0.0
+        } else {
+            ((0.65 - social_battery.clamp(0.0, 1.0)) as f64 * 0.16).min(0.10)
+        };
+        let score = confidence - time_penalty - battery_penalty;
         Decision {
             confidence,
-            time_penalty,
+            time_penalty: time_penalty + battery_penalty,
             score,
             accepted: self.relevance >= 0.55
                 && self.novelty >= 0.55
@@ -192,5 +209,19 @@ mod tests {
                 .time_penalty,
             0.20
         );
+    }
+
+    #[test]
+    fn social_battery_modulates_interjection_threshold() {
+        let borderline = Opportunity::new(0.70, 0.68, 0.68).unwrap();
+        let rested = borderline.evaluate_with_social_context(500.0, None, 0.85);
+        let tired = borderline.evaluate_with_social_context(500.0, None, 0.15);
+        assert!(rested.accepted, "high battery should accept solid interjection");
+        assert!(!tired.accepted, "very low battery should stay quiet on borderline interjection");
+        assert!(rested.score > tired.score);
+
+        // Truly exceptional moment still breaks through even when tired
+        let must_chime = Opportunity::new(0.98, 0.96, 0.96).unwrap();
+        assert!(must_chime.evaluate_with_social_context(500.0, None, 0.15).accepted);
     }
 }

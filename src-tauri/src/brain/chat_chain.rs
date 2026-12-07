@@ -1397,6 +1397,10 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                 "perspective": "speaker",
                 "knowledge_source": if is_cross_character_input { "heard" } else if is_broadcast { "broadcast" } else { "direct" },
             });
+            if is_broadcast {
+                crate::spoken_turn::apply_room_audience(&mut user_metadata);
+                crate::spoken_turn::apply_room_audience(&mut ai_metadata);
+            }
             let mut ai_msg = ChatMessage::assistant(&clean_ai);
             ai_msg.meta = Some(
                 crate::messages::MessageMeta::assistant().with_channel(&channel),
@@ -1558,8 +1562,10 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
             let mut message = ChatMessage::assistant(&MemorySavingRunnable::strip_json_if_any(&response.text));
             message.meta = Some(crate::messages::MessageMeta::assistant().with_channel(&self.dialogue.get_channel()));
             let metadata = if self.dialogue.get_channel() == "broadcast" && crate::spoken_turn::require_reply() {
-                serde_json::json!({"utterance_id":format!("{}-fallback", crate::spoken_turn::utterance_id(&self.char_id).unwrap_or_default()),
-                    "speaker":self.char_id,"listener":"all","channel":"broadcast","perspective":"speaker","knowledge_source":"broadcast"})
+                let mut metadata = serde_json::json!({"utterance_id":format!("{}-fallback", crate::spoken_turn::utterance_id(&self.char_id).unwrap_or_default()),
+                    "speaker":self.char_id,"listener":"all","channel":"broadcast","perspective":"speaker","knowledge_source":"broadcast"});
+                crate::spoken_turn::apply_room_audience(&mut metadata);
+                metadata
             } else {
                 serde_json::json!({ "speaker": self.char_id, "listener": "user", "content_type": "bystander_interjection" })
             };

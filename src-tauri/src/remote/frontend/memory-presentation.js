@@ -67,7 +67,11 @@ var MemoryPresentation = (() => {
     noteFullscreen: ["\u5168\u5C4F\u9605\u8BFB", "Read fullscreen", "\u5168\u753B\u9762\u3067\u8AAD\u3080"],
     noteExitFullscreen: ["\u9000\u51FA\u5168\u5C4F", "Exit fullscreen", "\u5168\u753B\u9762\u3092\u9589\u3058\u308B"],
     conversationTitle: ["\u4E0E{{names}}\u7684\u5BF9\u8BDD", "Conversation with {{names}}", "{{names}}\u3068\u306E\u4F1A\u8A71"],
-    conversationParticipants: ["{{first}}\u4E0E{{others}}\u7684\u5BF9\u8BDD", "Conversation between {{first}} and {{others}}", "{{first}}\u3068{{others}}\u306E\u4F1A\u8A71"],
+    roomConversation: ["\u623F\u95F4\u95F2\u804A", "Room chat", "\u90E8\u5C4B\u3067\u306E\u96D1\u8AC7"],
+    gatheringConversation: ["\u591A\u4EBA\u95F2\u804A", "Group conversation", "\u307F\u3093\u306A\u3067\u306E\u4F1A\u8A71"],
+    desktopConversation: ["\u684C\u9762\u4EA4\u8C08", "Desktop conversation", "\u30C7\u30B9\u30AF\u30C8\u30C3\u30D7\u3067\u306E\u4F1A\u8A71"],
+    peerConversation: ["\u684C\u5BA0\u4EA4\u8C08", "Companion conversation", "\u4EF2\u9593\u540C\u58EB\u306E\u4F1A\u8A71"],
+    wechatConversation: ["\u5FAE\u4FE1\u804A\u5929", "WeChat conversation", "WeChat\u3067\u306E\u4F1A\u8A71"],
     conversationYou: ["\u4F60", "you", "\u3042\u306A\u305F"],
     user: ["\u7528\u6237", "You", "\u30E6\u30FC\u30B6\u30FC"],
     everyone: ["\u5927\u5BB6", "Everyone", "\u307F\u3093\u306A"],
@@ -313,15 +317,18 @@ var MemoryPresentation = (() => {
     }
     return [...groups.values()].sort((a, b) => b.time - a.time || a.id.localeCompare(b.id));
   };
+  var isPublicTurn = (turn) => turn.listener === "all" || turn.listener === "everyone";
+  var isRoomConversation = (record) => record.turns.length > 0 && record.turns.every(isPublicTurn);
   function conversationTitle(record, character, language = "zh-CN") {
-    const others = record.participants.filter((name2) => name2 !== character);
-    const originalNames2 = others.map((name2) => name2 === "user" ? "\u4F60" : characterName(name2));
-    if (record.title !== `\u4E0E${originalNames2.join("\u3001")}\u7684\u5BF9\u8BDD`) return record.title;
-    const firstTurn = record.turns.reduce((first2, turn) => !first2 || turn.timestamp < first2.timestamp ? turn : first2, void 0);
-    const first = firstTurn?.speaker ?? (record.participants.includes("user") ? "user" : record.participants[0] ?? character);
-    const participants = [.../* @__PURE__ */ new Set([first, ...record.participants])];
-    const name = (person) => person === "user" ? recordText("conversationYou", language) : speakerName(person, character);
-    return recordText("conversationParticipants", language).replace("{{first}}", name(first)).replace("{{others}}", participants.filter((person) => person !== first).map(name).join(recordLocale(language) === "en" ? ", " : "\u3001"));
+    const others = record.participants.filter((name) => name !== character);
+    const originalNames2 = others.map((name) => name === "user" ? "\u4F60" : characterName(name));
+    const room = isRoomConversation(record);
+    if (record.title !== `\u4E0E${originalNames2.join("\u3001")}\u7684\u5BF9\u8BDD` && !(room && ["\u623F\u95F4\u95F2\u804A", "\u591A\u4EBA\u95F2\u804A"].includes(record.title))) return record.title;
+    if (room) return recordText(record.participants.length > 2 ? "gatheringConversation" : "roomConversation", language);
+    if (record.channels.length > 0 && record.channels.every((channel) => channel.startsWith("wechat"))) {
+      return recordText(record.channels.some((channel) => channel.startsWith("wechat_group")) ? "gatheringConversation" : "wechatConversation", language);
+    }
+    return recordText(privatePetConversation(record) ? "peerConversation" : "desktopConversation", language);
   }
   var turnImage = (turn) => {
     const description = turn.visual_description?.trim();
@@ -329,24 +336,30 @@ var MemoryPresentation = (() => {
     return { path: turn.image_path, description: description || void 0 };
   };
   var turnText = (turn) => turn.visual_description?.trim() || turn.text;
-  var conversationThreads = (records, character, language = "zh-CN") => records.map((record) => ({
-    id: record.id,
-    title: conversationTitle(record, character, language),
-    time: record.ended_at,
-    startedAt: record.started_at,
-    canonical: true,
-    turns: record.turns.map((turn) => ({
-      id: turn.id,
-      speaker: speakerName(turn.speaker, character),
-      audience: speakerName(turn.listener === "all" ? "\u5927\u5BB6" : turn.listener, character),
-      text: turnText(turn),
-      timestamp: turn.timestamp,
-      sticker: turn.sticker,
-      image: turnImage(turn)
-    })),
-    items: [],
-    searchText: `${[.../* @__PURE__ */ new Set([conversationTitle(record, character, language), record.title])].join(" ")} ${record.turns.map(turnText).join(" ")}`
-  })).sort((a, b) => b.time - a.time);
+  var conversationThreads = (records, character, language = "zh-CN") => records.map((record) => {
+    const title = conversationTitle(record, character, language);
+    const participants = record.participants.map((person) => person === "user" ? recordText("conversationYou", language) : speakerName(person, character));
+    return {
+      id: record.id,
+      title,
+      participants,
+      time: record.ended_at,
+      startedAt: record.started_at,
+      canonical: true,
+      turns: record.turns.map((turn) => ({
+        id: turn.id,
+        speaker: speakerName(turn.speaker, character),
+        audience: turn.channel === "cross_character" && !isPublicTurn(turn) ? speakerName(turn.listener, character) : void 0,
+        text: turnText(turn),
+        timestamp: turn.timestamp,
+        sticker: turn.sticker,
+        image: turnImage(turn)
+      })),
+      items: [],
+      searchText: [title, record.title, ...participants, ...record.turns.map(turnText)].join(" ")
+    };
+  }).sort((a, b) => b.time - a.time);
+  var privatePetConversation = (record) => record.participants.length === 2 && record.participants.every((participant) => isCharacterId(participant) || isOriginalCharacterId(participant));
 
   // src/utils/ActionText.ts
   function splitActionText(text) {

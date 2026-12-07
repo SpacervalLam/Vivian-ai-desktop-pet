@@ -21,7 +21,7 @@ const assetPath=(character,path)=>PACKS.has(character)
  :`public${path}`;
 const assetFor=(character,template,direction)=>assetPath(character,
  template.replaceAll('{character}',character).replaceAll('{direction}',direction??'left'));
-const ATLAS_LOOPS=new Set(['drag','dizzy','talk','listen']);
+const ATLAS_LOOPS=new Set(['dizzy','talk','listen']);
 function specOf(character,motion){
  if(ATLAS_LOOPS.has(motion)){
   const clip=manifest.entries.find(row=>row.character===character&&row.motion===motion);
@@ -69,6 +69,10 @@ function animationInfo(buffer){
 // 窗口位移脱钩）与倚墙（每帧的横向贴墙偏移由实时窗口几何算出，必须逐帧施加）。
 const FRAME_CLOCK_ONLY=new Set(['walk','lean']);
 const REVERSIBLE_SHEETS=new Set(['turn','busy-in','edge','edge-bottom']);
+// walkPlan 读取每个角色的步态周期。ChatGPT 的左右图集都是 27 格，每格 42ms。
+const WALK_CYCLE_MS={chatgpt:1134};
+const appliesTo=(animation,character)=>animation.characters?animation.characters.includes(character)
+ :!(animation.excludedCharacters??[]).includes(character);
 
 const rows=new Map(manifest.entries.map(row=>[`${row.character}:${row.motion}:${row.direction??''}:${row.role??''}`,row]));
 const atlasOnly=process.argv.includes('--atlas');
@@ -183,9 +187,7 @@ for(const [character,animations] of suites){
   const tag=`${character}/${animation.name}`;
   if(animation.name==='blink'||FRAME_CLOCK_ONLY.has(animation.name)||REVERSIBLE_SHEETS.has(animation.name))continue;
   // 条目可以只声明给部分角色（`characters` / `excludedCharacters`），别把不适用的人算成缺口。
-  const applies=animation.characters?animation.characters.includes(character)
-   :!(animation.excludedCharacters??[]).includes(character);
-  if(!applies)continue;
+  if(!appliesTo(animation,character))continue;
   assert.equal(spec.sheet,undefined,`${tag}: 图集已出仓库，声明里不该再留 sheet`);
   const directions=spec.directions??[null];
   for(const direction of directions){
@@ -206,6 +208,7 @@ console.log(`Chibi native motions: ${manifest.entries.length} animated WebPs cov
 for(const [character,animations] of suites){
  for(const animation of animations){
   if(!FRAME_CLOCK_ONLY.has(animation.name)&&!REVERSIBLE_SHEETS.has(animation.name))continue;
+  if(!appliesTo(animation,character))continue;
   const spec=specOf(character,animation.name);
   assert.ok(spec.sheet,`${character}/${animation.name}: 逐帧推进的动作必须留在图集上`);
   for(const direction of spec.directions??[null]){
@@ -220,7 +223,7 @@ for(const [character,animations] of suites){
     assert.ok(1000*moving.length/moving.reduce((sum,value)=>sum+value,0)>=22,
      `${tag}: 平均帧率不低于 22fps`);
    }
-   if(animation.name==='walk')assert.equal(total,1090,`${tag}: 走动周期时长与 walkPlan 的地面速度绑定`);
+   if(animation.name==='walk')assert.equal(total,WALK_CYCLE_MS[character]??1090,`${tag}: 走动周期时长与 walkPlan 的地面速度绑定`);
    const meta=await sharp(sheet).metadata();
    assert.deepEqual([meta.width,meta.height],[spec.cols*512,spec.rows*512],`${tag}: 网格与图集尺寸一致`);
    assert.ok(spec.cols*spec.rows>=spec.frames,`${tag}: 格位够放每一帧`);

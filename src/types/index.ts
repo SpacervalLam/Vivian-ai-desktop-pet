@@ -536,6 +536,7 @@ export interface ProactiveMessage {
   trigger: string;
   timestamp: number;
   priority: number;
+  listener?: string | null;
   /** 投递渠道：bubble=桌宠气泡，chat_window=微信风格聊天窗口 */
   delivery_channel?: 'bubble' | 'chat_window';
 }

@@ -32,18 +32,20 @@ assert.equal(threads.length, 1);
 assert.deepEqual(threads[0].turns.map(t => t.id), ['a', 'b']);
 assert.equal(threads[0].turns[0].text, '你好（挥手）');
 assert.equal(conversationThreads([], 'vivian').length, 0);
-for (const [language, expected] of [['en', 'Conversation between you and Vivian'], ['ja', 'あなたとVivianの会話']]) {
+for (const [language, expected] of [['en', 'Desktop conversation'], ['ja', 'デスクトップでの会話']]) {
   const original = { id: 'localized', title: '与你的对话', started_at: 1, ended_at: 2, participants: ['user','vivian'], channels: ['direct'], turns: [] };
   assert.equal(conversationThreads([original], 'vivian', language)[0].title, expected);
   assert.equal(conversationThreads([{ ...original, title: '我自己写的标题' }], 'vivian', language)[0].title, '我自己写的标题');
 }
-assert.equal(threads[0].title, '你与Vivian的对话');
+assert.equal(threads[0].title, '桌面交谈');
+assert.deepEqual(threads[0].participants, ['你', 'Vivian']);
+assert.equal(threads[0].turns[0].audience, undefined);
 const userChat = (owner, speaker) => ({ owner, id: `${owner}-chat`, title: '与你的对话', participants: ['user', owner],
   channels: ['direct'], started_at: 1, ended_at: 1,
   turns: [{ id: `${owner}-first`, speaker, listener: speaker === 'user' ? owner : 'user', text: '你好', timestamp: 1, channel: 'direct' }] });
 for (const [owner, name] of [['vivian', 'Vivian'], ['nana', 'Nana']]) {
-  assert.equal(conversationThreads([userChat(owner, owner)], owner)[0].title, `${name}与你的对话`);
-  assert.equal(conversationThreads([userChat(owner, 'user')], owner)[0].title, `你与${name}的对话`);
+  assert.deepEqual(conversationThreads([userChat(owner, owner)], owner)[0].participants, ['你', name]);
+  assert.equal(conversationThreads([userChat(owner, 'user')], owner)[0].title, '桌面交谈');
 }
 const petChat = (owner, first = 'vivian') => ({ owner, id: `${owner}:pets`, source_session_id: 'shared-pet-session',
   title: owner === 'vivian' ? '与Nana的对话' : '与Vivian的对话', participants: ['nana', 'vivian'],
@@ -51,12 +53,13 @@ const petChat = (owner, first = 'vivian') => ({ owner, id: `${owner}:pets`, sour
     { id: `${owner}-a`, utterance_id: 'speech-a', speaker: first, listener: first === 'vivian' ? 'nana' : 'vivian', text: '你好', timestamp: 10, channel: 'cross_character' },
     { id: `${owner}-b`, utterance_id: 'speech-b', speaker: first === 'vivian' ? 'nana' : 'vivian', listener: first, text: '你好', timestamp: 20, channel: 'cross_character' },
   ] });
-for (const [first, title] of [['vivian', 'Vivian与Nana的对话'], ['nana', 'Nana与Vivian的对话']]) {
+for (const first of ['vivian', 'nana']) {
   const joined = unifiedConversationThreads([petChat('vivian', first)], [petChat('nana', first)]);
   assert.equal(joined.length, 1);
-  assert.equal(joined[0].title, title);
+  assert.equal(joined[0].title, '桌宠交谈');
   assert.equal(joined[0].owner, first);
   assert.equal(joined[0].turns.length, 2);
+  assert.equal(joined[0].turns[0].audience, first === 'vivian' ? 'Nana' : 'Vivian');
   assert.deepEqual(new Set(joined[0].sourceIds), new Set(['vivian:pets', 'nana:pets']));
 }
 const extra = { ...petChat('nana').turns[1], id: 'new-repeat', utterance_id: 'speech-c', timestamp: 21 };
@@ -69,7 +72,24 @@ assert.equal(unifiedConversationThreads([petChat('vivian')], [separate]).length,
 const legacy = owner => ({ ...petChat(owner), turns: petChat(owner).turns.map(({ utterance_id, ...turn }) => turn) });
 assert.equal(unifiedConversationThreads([legacy('vivian')], [legacy('nana')])[0].turns.length, 2, 'legacy same-session mirrors merge one-for-one');
 assert.equal(unifiedConversationThreads([userChat('vivian', 'user')], [userChat('nana', 'user')]).length, 2, 'user conversations retain their own pet identity');
-console.log('unified conversations: initiator titles, mirrored IDs, partial histories, source aliases and repeated speech passed');
+
+const room = { ...userChat('vivian', 'user'), id: 'vivian:room', title: '多人闲聊',
+  participants: ['nana', 'user', 'vivian'], channels: ['broadcast'], turns: [
+    { id: 'public-a', utterance_id: 'public-a', speaker: 'vivian', listener: 'all', text: '今天有月亮', timestamp: 1, channel: 'broadcast' },
+    { id: 'public-b', utterance_id: 'public-b', speaker: 'nana', listener: 'all', text: '今天有月亮', timestamp: 2, channel: 'broadcast' },
+  ] };
+const roomMirror = { ...room, id: 'nana:room', owner: 'nana', turns: room.turns.slice(0, 1) };
+const privateChat = userChat('nana', 'user');
+const publicAndPrivate = unifiedConversationThreads([room], [roomMirror, privateChat]);
+assert.equal(publicAndPrivate.length, 2);
+assert.deepEqual(publicAndPrivate[0].sourceIds, ['vivian:room', 'nana:room']);
+assert.deepEqual(publicAndPrivate[0].turns.map(turn => [turn.speaker, turn.audience]), [['Vivian', undefined], ['Nana', undefined]]);
+assert.equal(publicAndPrivate[0].title, '多人闲聊');
+assert.equal(conversationThreads([room], 'vivian', 'en')[0].title, 'Group conversation');
+const onePet = { ...room, title: '房间闲聊', participants: ['user', 'vivian'], turns: room.turns.slice(0, 1) };
+assert.equal(conversationThreads([onePet], 'vivian')[0].title, '房间闲聊');
+assert.equal(JSON.stringify(mobile.conversationThreads([room], 'vivian')), JSON.stringify(conversationThreads([room], 'vivian')));
+console.log('unified conversations: room and peer mirrors, separate private records, source aliases and repeated speech passed');
 console.log('memory presentation: explicit categories and original history only');
 
 const record = (id, messageId, text, time) => ({ id, title: '会话', started_at: time, ended_at: time,
@@ -119,7 +139,7 @@ console.log('desktop/mobile memory projections agree');
  assert.equal(merged.length,2);
  const thread=merged.find(t=>t.owner==='deepseek');assert(thread);
  assert.equal(thread.turns.length,2);assert.equal(thread.sourceIds.length,2);
- assert.match(thread.title,/DeepSeek/);assert.match(thread.title,/Claude/);
+ assert.deepEqual(thread.participants, ['DeepSeek','Claude']);
  assert(merged.some(t=>t.owner==='claude'&&t.sourceIds.includes('claude:user')));
  console.log('New companion memories: explicit owners, correct names and mirrored peer dialogue deduplication passed.');
 }

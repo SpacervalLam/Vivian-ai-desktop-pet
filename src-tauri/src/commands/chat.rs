@@ -410,11 +410,16 @@ pub async fn send_spoken_message(
     result
 }
 
-fn present_listeners(state: &AppState) -> Vec<String> {
+pub(crate) fn room_pets(state: &AppState) -> Vec<String> {
     let mut ids: Vec<_> = state.characters.read().iter()
         .filter(|(_, character)| *character.online.read() && character.brain.presence.current().is_in_presence())
         .map(|(id, _)| id.clone()).collect();
     ids.sort();
+    ids
+}
+
+fn present_listeners(state: &AppState) -> Vec<String> {
+    let mut ids = room_pets(state);
     // Rotate the fallback listener, rather than making one character always answer.
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     if !ids.is_empty() {
@@ -495,7 +500,7 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
 }
 
 fn remember_public_input(state: &AppState, id: &str, user_id: &str, message: &str,
-    timestamp: chrono::DateTime<chrono::Local>, observer: bool, attachment: Option<&serde_json::Value>) {
+    timestamp: chrono::DateTime<chrono::Local>, observer: bool, attachment: Option<&serde_json::Value>, room: &[String]) {
     if let Ok(character) = state.get_character(Some(id)) {
         let mut input = crate::types::response::ChatMessage::user(message);
         input.timestamp = Some(timestamp);
@@ -505,6 +510,7 @@ fn remember_public_input(state: &AppState, id: &str, user_id: &str, message: &st
             "perspective":if observer { "observer" } else { "speaker" },"knowledge_source":"broadcast",
         });
         crate::spoken_turn::merge_attachment(&mut metadata, attachment);
+        crate::spoken_turn::set_room_audience(&mut metadata, room);
         character.brain.dialogue.add_message_with_metadata(input, metadata);
     }
 }
@@ -539,14 +545,15 @@ pub(crate) async fn send_spoken_turn(
         conversation = matches!(plan, crate::spoken_turn::Plan::Conversation { .. }), "[SpokenTurn] dispatched");
     for id in &listeners {
         if !plan.responds(id) {
-            remember_public_input(state, id, &user_id, &message, timestamp, true, file_metadata.as_ref());
+            remember_public_input(state, id, &user_id, &message, timestamp, true, file_metadata.as_ref(), &listeners);
         }
     }
     let heard_replies = parking_lot::Mutex::new(Vec::new());
     let results = crate::spoken_turn::dispatch(plan, |id, required, role| {
         let context = crate::spoken_turn::Context::new(user_id.clone(), id.clone(),
             uuid::Uuid::new_v4().to_string(), required, heard_replies.lock().clone(), role)
-            .with_input(timestamp.timestamp_millis(), file_metadata.clone());
+            .with_input(timestamp.timestamp_millis(), file_metadata.clone()).with_room(listeners.clone());
+        let room = &listeners;
         let message = message.clone();
         let metadata = file_metadata.clone();
         let heard_replies = &heard_replies;
@@ -563,7 +570,7 @@ pub(crate) async fn send_spoken_turn(
             }
             // Keep the input even if a responder went silent. The shared ID
             // deduplicates it when the normal chain already recorded this turn.
-            remember_public_input(state, &id, &user_id, &message, timestamp, false, metadata.as_ref());
+            remember_public_input(state, &id, &user_id, &message, timestamp, false, metadata.as_ref(), room);
             if let Ok(Some(response)) = &result {
                 if !response.text.trim().is_empty() { heard_replies.lock().push((id, response.text.clone())); }
             }
@@ -589,10 +596,13 @@ pub(crate) async fn send_spoken_turn(
                             heard.timestamp = chrono::DateTime::from_timestamp_millis((source.timestamp * 1000.0) as i64)
                                 .map(|time| time.with_timezone(&chrono::Local));
                             heard.meta = Some(crate::messages::MessageMeta::assistant().with_channel("broadcast"));
-                            character.brain.dialogue.add_message_with_metadata(heard, json!({
+                            let mut metadata = json!({
                                 "utterance_id":source.id,"channel":"broadcast","speaker":speaker,"listener":"all",
                                 "perspective":"observer","knowledge_source":"broadcast",
-                            }));
+                            });
+                            if let Some(sticker) = source.metadata.get("sticker") { metadata["sticker"] = sticker.clone(); }
+                            crate::spoken_turn::set_room_audience(&mut metadata, &listeners);
+                            character.brain.dialogue.add_message_with_metadata(heard, metadata);
                         }
                     }
                 }
@@ -2152,13 +2162,14 @@ pub async fn send_image_message(
             .map(|inst| inst.brain.memory.clone());
         if let Some(memory_mgr) = memory_mgr {
             let char_id_for_mem = memory_mgr.char_id().to_string();
-            let init_meta = json!({
+            let mut init_meta = json!({
                 "channel": &channel_str,
                 "speaker": "user",
                 "listener": if channel_str == "broadcast" { "all" } else { char_id_for_mem.as_str() },
                 "perspective": "speaker",
                 "knowledge_source": if channel_str == "broadcast" { "broadcast" } else { "direct" },
             });
+            if channel_str == "broadcast" { crate::spoken_turn::set_room_audience(&mut init_meta, &image_listeners); }
             match memory_mgr
                 .add_memory_with_metadata(
                     &description_for_memory,

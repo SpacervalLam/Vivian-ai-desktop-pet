@@ -86,11 +86,16 @@ pub(super) fn work_area(cursor: POINT) -> Option<RECT> {
         .then_some(info.rcWork)
 }
 
+/// `allow_vertical` 为 false 时只考虑横向落点。
+///
+/// 重力模式下纵向躲开没有意义：窗口被挪到半空后没有支撑面，物理会立刻把它拉回
+/// 原处，用户看到的是「往上躲了一下又掉回来」。横向落点则始终有地面可站。
 pub(super) fn destination(
     pet: RECT,
     work: RECT,
     cursor: POINT,
     dock_side: Option<&str>,
+    allow_vertical: bool,
 ) -> Option<(i32, i32)> {
     let width = pet.right - pet.left;
     let height = pet.bottom - pet.top;
@@ -108,12 +113,14 @@ pub(super) fn destination(
     };
     // 贴边时沿边移动，保留窗口的裁剪与停靠状态。
     for gap in [24, 0] {
-        let candidates = [
+        let mut candidates = vec![
             (clamp_x(cursor.x - width - gap), y),
             (clamp_x(cursor.x + gap + 1), y),
-            (x, clamp_y(cursor.y - height - gap)),
-            (x, clamp_y(cursor.y + gap + 1)),
         ];
+        if allow_vertical {
+            candidates.push((x, clamp_y(cursor.y - height - gap)));
+            candidates.push((x, clamp_y(cursor.y + gap + 1)));
+        }
         let target = candidates
             .into_iter()
             .filter(|&(x, y)| {
@@ -176,7 +183,10 @@ mod tests {
             bottom: 700,
         };
         let pointer = POINT { x: -445, y: 550 };
-        assert_eq!(destination(pet, work, pointer, None), Some((-420, 400)));
+        assert_eq!(
+            destination(pet, work, pointer, None, true),
+            Some((-420, 400))
+        );
     }
 
     #[test]
@@ -195,8 +205,54 @@ mod tests {
         };
         let pointer = POINT { x: 25, y: 205 };
         assert_eq!(
-            destination(pet, work, pointer, Some("left")),
+            destination(pet, work, pointer, Some("left"), true),
             Some((-250, 230))
         );
+    }
+
+    #[test]
+    fn gravity_avoids_sideways_instead_of_hopping_up() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1_920,
+            bottom: 1_040,
+        };
+        let pet = RECT {
+            left: 700,
+            top: 500,
+            right: 1_000,
+            bottom: 720,
+        };
+        // 光标压在胸口偏下：向上挪（406）比横向（526）更近，非重力模式会选向上。
+        let pointer = POINT { x: 850, y: 650 };
+        assert_eq!(
+            destination(pet, work, pointer, None, true),
+            Some((700, 406))
+        );
+        // 重力模式下纵向躲开没有支撑点，只能沿地面横向躲。
+        assert_eq!(
+            destination(pet, work, pointer, None, false),
+            Some((526, 500))
+        );
+    }
+
+    #[test]
+    fn a_full_width_pet_has_no_sideways_escape_under_gravity() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1_000,
+            bottom: 800,
+        };
+        let pet = RECT {
+            left: 0,
+            top: 300,
+            right: 1_000,
+            bottom: 520,
+        };
+        let pointer = POINT { x: 500, y: 400 };
+        // 横向没有可挪的空间：宁可不躲，也不挪到半空再被重力拉回来。
+        assert_eq!(destination(pet, work, pointer, None, false), None);
     }
 }

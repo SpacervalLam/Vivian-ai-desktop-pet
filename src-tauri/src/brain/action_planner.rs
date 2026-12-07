@@ -161,22 +161,21 @@ impl ActionPlanner {
             }
         }
 
-        // 来源 3：长时间无活动 → 健康提醒类
+        // 来源 3：长时间无活动 → 盘点待办/日程（真实注册工具 `list_todo`，替代旧占位 `memory_recall`）
         if context.idle_seconds > 1800.0 && context.user_present {
             let mut action = PlannedAction::new(
                 "idle_health_reminder",
-                "memory_recall",
+                "list_todo",
                 serde_json::json!({
-                    "intent": "health_reminder",
-                    "idle_seconds": context.idle_seconds
+                    "status": "pending"
                 }),
             );
             action.activation = ActionActivationType::Random;
             action.probability = 0.08;
             action.priority = 0.3;
-            action.rationale = "idle>30min".to_string();
+            action.rationale = "idle>30min:audit_pending_todos".to_string();
             actions.push(action);
-            rationales.push("idle_health".to_string());
+            rationales.push("idle_todo_audit".to_string());
         }
 
         // 去重（按 tool_name + activation 去重，保留优先级高的）
@@ -205,33 +204,43 @@ impl ActionPlanner {
         }
     }
 
-    /// 从 Goal 推导动作
+    /// 从 Goal 推导动作（全部映射到真实注册的只读/低风险超级智能体工具）
     fn action_from_goal(goal: &Goal, context: &TickContext) -> Option<PlannedAction> {
         let desc = goal.description.to_lowercase();
-        // 简单的关键词匹配，把目标描述映射到工具调用
-        if desc.contains("提醒") || desc.contains("喝水") || desc.contains("休息") {
+        if desc.contains("提醒") || desc.contains("喝水") || desc.contains("休息") || desc.contains("日程") || desc.contains("待办") {
             let mut action = PlannedAction::new(
                 format!("goal_{}", goal.id),
-                "memory_recall",
+                "manage_scheduled",
                 serde_json::json!({
-                    "intent": "reminder",
-                    "goal_description": goal.description
+                    "action": "list"
                 }),
             );
             action.activation = ActionActivationType::Random;
             action.probability = 0.15;
             action.priority = goal.priority;
             action.source_goal_id = Some(goal.id.clone());
-            action.rationale = format!("goal_reminder:{}", goal.description);
+            action.rationale = format!("goal_schedule_audit:{}", goal.description);
             return Some(action);
         }
-        if desc.contains("陪伴") || desc.contains("逗") {
+        if desc.contains("任务") || desc.contains("工作") || desc.contains("进度") {
             let mut action = PlannedAction::new(
                 format!("goal_{}", goal.id),
-                "memory_recall",
+                "get_work_status",
+                serde_json::json!({}),
+            );
+            action.activation = ActionActivationType::LlmJudge;
+            action.priority = goal.priority * 0.9;
+            action.source_goal_id = Some(goal.id.clone());
+            action.rationale = format!("goal_work_check:{}", goal.description);
+            return Some(action);
+        }
+        if desc.contains("陪伴") || desc.contains("逗") || desc.contains("了解") {
+            let mut action = PlannedAction::new(
+                format!("goal_{}", goal.id),
+                "search_memory",
                 serde_json::json!({
-                    "intent": "companionship",
-                    "goal_description": goal.description
+                    "query": goal.description,
+                    "top_k": 3
                 }),
             );
             action.activation = ActionActivationType::LlmJudge;
@@ -244,7 +253,7 @@ impl ActionPlanner {
         None
     }
 
-    /// 从 BehaviorDrive 推导动作
+    /// 从 BehaviorDrive 推导动作（真实只读工具）
     fn action_from_drive(
         label: DriveLabel,
         value: f64,
@@ -252,22 +261,38 @@ impl ActionPlanner {
     ) -> Option<PlannedAction> {
         match label {
             DriveLabel::Explore => {
+                let query = if context.active_window.trim().is_empty() {
+                    "近期感兴趣的话题"
+                } else {
+                    context.active_window.as_str()
+                };
                 let mut action = PlannedAction::new(
                     "drive_explore",
-                    "memory_recall",
-                    serde_json::json!({ "intent": "explore_topic" }),
+                    "search_memory",
+                    serde_json::json!({ "query": query, "top_k": 3 }),
                 );
                 action.activation = ActionActivationType::LlmJudge;
                 action.priority = value * 0.6;
                 action.rationale = "drive:explore".to_string();
-                let _ = context;
+                Some(action)
+            }
+            DriveLabel::Approach => {
+                let mut action = PlannedAction::new(
+                    "drive_peer_check",
+                    "get_roommate_status",
+                    serde_json::json!({}),
+                );
+                action.activation = ActionActivationType::Random;
+                action.probability = 0.12;
+                action.priority = value * 0.5;
+                action.rationale = "drive:approach_peer_status".to_string();
                 Some(action)
             }
             DriveLabel::Help => {
                 let mut action = PlannedAction::new(
                     "drive_help",
-                    "memory_recall",
-                    serde_json::json!({ "intent": "help_suggestion" }),
+                    "list_todo",
+                    serde_json::json!({ "status": "pending" }),
                 );
                 action.activation = ActionActivationType::Keyword;
                 action.keywords = vec!["累".to_string(), "忙".to_string(), "烦".to_string()];
@@ -718,7 +743,7 @@ mod tests {
     fn keyword_match_logic() {
         let action = PlannedAction {
             id: "a1".to_string(),
-            tool_name: "memory_recall".to_string(),
+            tool_name: "search_memory".to_string(),
             arguments: Value::Null,
             activation: ActionActivationType::Keyword,
             keywords: vec!["累".to_string()],
@@ -732,5 +757,47 @@ mod tests {
         assert!(ActionExecutor::match_keywords(&action, &ctx));
         ctx.user_emotion = "happy".to_string();
         assert!(!ActionExecutor::match_keywords(&action, &ctx));
+    }
+
+    #[test]
+    fn planned_actions_use_real_registered_tools_never_legacy_placeholder() {
+        use crate::mind::goal::GoalOrigin;
+        use crate::psychology::{BehaviorDrive, DriveSource};
+
+        let mut ctx = make_context();
+        ctx.idle_seconds = 2400.0;
+        let goals = vec![
+            Goal::new("g1", "提醒喝水和日程", GoalOrigin::UserRequest, 0.9, 0),
+            Goal::new("g2", "查看后台工作进度", GoalOrigin::UserRequest, 0.85, 0),
+            Goal::new("g3", "多了解用户的喜好并陪伴", GoalOrigin::UserRequest, 0.8, 0),
+        ];
+        let drive = BehaviorDrive {
+            approach: 0.8,
+            avoid: 0.1,
+            explore: 0.2,
+            express: 0.2,
+            rest: 0.1,
+            observe: 0.1,
+            play: 0.2,
+            help: 0.2,
+            source: DriveSource::Rule,
+        };
+        let seq = ActionPlanner::plan(&goals, Some(&drive), &ctx);
+        assert!(!seq.is_empty());
+        let allowed = [
+            "list_todo",
+            "manage_scheduled",
+            "get_work_status",
+            "search_memory",
+            "get_roommate_status",
+        ];
+        for action in &seq.actions {
+            assert_ne!(action.tool_name, "memory_recall", "legacy unregistered tool must not appear");
+            assert!(
+                allowed.contains(&action.tool_name.as_str()),
+                "unexpected tool {}",
+                action.tool_name
+            );
+        }
     }
 }

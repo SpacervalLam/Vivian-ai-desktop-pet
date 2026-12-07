@@ -83,6 +83,7 @@
     const summary = summaries.get(thread.id), viewSummary = state.summaryViews.has(thread.id) && summary?.content;
     const turns = state.expanded.has(thread.id) || state.query.trim() ? thread.turns : thread.turns.slice(0,6);
     return `<article class="memory-entry" id="mobile-conversation-${idAttr(thread.id)}"><h4>${highlighted(thread.title)}</h4><div class="memory-thread-meta">${thread.turns.length} 条消息 · ${date(thread.startedAt)}${thread.startedAt!==thread.time?' — '+date(thread.time):''}</div>
+      ${thread.participants.length?`<div class="memory-thread-meta">${highlighted(thread.participants.join(' · '))}</div>`:''}
       ${viewSummary?`<p class="memory-copy">${highlighted(summary.content)}</p>`:turns.map(turn=>`<div class="memory-turn"><span class="memory-speaker" title="${e(turn.audience?'对 '+turn.audience+' 说':'')}">${e(turn.speaker)}</span><div><p>${dialogue(turn.text)}</p>${turn.sticker?`<img class="memory-sticker" loading="lazy" src="/api/characters/${idAttr(turn.sticker.character_id)}/stickers/${idAttr(turn.sticker.id)}/${idAttr(turn.sticker.version)}" alt="${e(turn.sticker.label||'贴纸')}">`:''}</div></div>`).join('')}
       <div class="memory-actions">${!viewSummary&&thread.turns.length>6&&!state.query.trim()?button('expand',thread.id,state.expanded.has(thread.id)?'收起':'展开全部 '+thread.turns.length+' 条消息'):''}
       ${button('organize',thread.id,state.organizing===state.owner+':'+thread.id?'正在整理…':summary?.metadata?.summary_status==='partial'?'继续整理':summary?'更新摘要':'整理这次对话',!!state.organizing)}

@@ -21,9 +21,7 @@ export function discoverArtwork(directory, relative = '') {
       : /-(sheet|atlas)\.webp$/.test(path) ? [path] : [];
   });
 }
-export const releaseArtwork = discoverArtwork(join(projectRoot, 'public/chibi'))
-  .filter(path => path !== 'motion/nana/nana-idle-sheet.webp' && path !== 'motion/vivian/vivian-busy-out-sheet.webp')
-  .sort();
+export const releaseArtwork = discoverArtwork(join(projectRoot, 'public/chibi')).sort();
 export const releaseSheets = releaseArtwork.filter(path => path.endsWith('-sheet.webp'));
 // effort 6 相对 4 只再省约 3~4% 体积，编码耗时却高一个数量级（实测 2.6s vs 0.04s/张）。
 export const releaseProfile = Object.freeze({ quality: 90, alphaQuality: 100, effort: 4 });

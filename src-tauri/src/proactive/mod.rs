@@ -30,6 +30,7 @@ pub mod output;
 pub mod generation_retry;
 pub(crate) mod work_relay;
 pub mod mind_state;
+pub mod peer_social;
 pub mod preference_learner;
 pub mod recap;
 pub mod services;
@@ -52,6 +53,7 @@ pub use behavior_modes::{BehaviorModeManager, PetBehaviorMode};
 pub use habits::{classify_app, AppCategory, HabitTracker};
 pub use icebreaker::{IceBreakerLevel, IcebreakerGenerator};
 pub use mind_state::PetMindState;
+pub use peer_social::{PeerExchangePacer, PeerSocialOrchestrator, PeerTriggerKind};
 pub use services::{HealthReminder, StressLevel, StressMonitor};
 pub use timing::TimingJudger;
 pub use topics::{MemoryRecall, TopicPool};
@@ -856,6 +858,13 @@ fn obvious_channel_for_new_topic(trigger: ProactiveTrigger, user_present: bool) 
     }
 }
 
+fn speaks_to_room(trigger: ProactiveTrigger, listener_hint: Option<&str>) -> bool {
+    listener_hint.is_none_or(|listener| listener == "all") && matches!(trigger,
+        ProactiveTrigger::HourlyGreeting | ProactiveTrigger::IdleGreeting | ProactiveTrigger::Icebreaker
+        | ProactiveTrigger::Spontaneous | ProactiveTrigger::MoodDriven | ProactiveTrigger::BystanderInterjection
+        | ProactiveTrigger::Sunrise | ProactiveTrigger::Sunset | ProactiveTrigger::MusicChanged)
+}
+
 /// Recall against the concrete event and latest user topic, rather than the same generic query.
 fn proactive_recall_query(trigger: ProactiveTrigger, ctx: &behavior::LlmContext, history: &[ChatMessage]) -> Option<String> {
     if matches!(trigger, ProactiveTrigger::TeasingResponse | ProactiveTrigger::SystemPressure | ProactiveTrigger::WorkNotice) {
@@ -931,6 +940,9 @@ pub struct ProactiveAction {
     /// 价值评分 0.0-1.0（仅 Share 类强制，其他类型可选）
     #[serde(default)]
     pub value_score: Option<f32>,
+    /// 由 PeerSocialOrchestrator 生成的拟人跨角色火花消息（非 ThoughtThread 草案）
+    #[serde(default)]
+    pub peer_social_spark: bool,
 }
 
 fn default_importance() -> f32 {
@@ -978,6 +990,10 @@ impl ProactiveAction {
         self.work_notice_id.is_some() || self.wakeup_id.is_some()
     }
 
+    pub(crate) fn is_room_speech(&self) -> bool {
+        self.delivery_channel == DeliveryChannel::Bubble && self.listener.as_deref() == Some("all")
+    }
+
     /// 面向用户且未被请求的主动消息：占每日额度，并受接触窗口约束。
     fn is_unprompted(&self) -> bool {
         !self.is_solicited() && self.trigger != "cross_character_reply"
@@ -1005,6 +1021,7 @@ impl ProactiveAction {
             importance: 0.5,
             value_score: None,
             listener: None,
+            peer_social_spark: false,
         }
     }
 }
@@ -1203,6 +1220,11 @@ impl ProactiveOrchestrator {
 
     pub fn seconds_since_user_interaction(&self) -> f64 {
         (chrono::Local::now().timestamp() as f64 - self.state.read().last_interaction_time).max(0.0)
+    }
+
+    /// 返回最近一次感知到的用户在场缓存值（供后台跨角色微对话节拍器使用）
+    pub fn is_user_present_cached(&self) -> bool {
+        *self.last_user_active.read()
     }
 
     /// 距角色自己上一条发言（任何渠道，含普通聊天回复）过去了多少秒。
@@ -1568,28 +1590,29 @@ impl ProactiveOrchestrator {
         }
     }
 
-    /// 计算跨角色回应的动态概率（基于心情状态 + 用户在场状态 + A↔B 关系）
+    /// 计算跨角色回应的动态概率（基于正向社交共鸣 + 用户在场状态 + A↔B 关系）
     ///
-    /// 返回区间 [0.05, 0.75]。
-    /// - 基线 0.08
-    /// - loneliness 0.0→+0.00, 1.0→+0.30（主驱动）
-    /// - sadness 0.0→+0.00, 1.0→+0.10（次要驱动）
-    /// - joy 0.0→-0.00, 1.0→-0.05（抑制：自己很开心不需要找人）
-    /// - 用户不在屏幕前时 +0.15（角色无事可做，更可能找室友聊天）
+    /// 返回区间 [0.05, 0.90]。
+    /// - 基线 0.10
+    /// - curiosity 0.0→+0.00, 1.0→+0.16（好奇分享驱动）
+    /// - joy 0.0→+0.00, 1.0→+0.10（开心时更乐意和室友分享/互动）
+    /// - closeness 0.0→+0.00, 1.0→+0.10（亲近感驱动）
+    /// - loneliness 0.0→+0.00, 1.0→+0.12（轻度孤单辅助）
+    /// - 用户不在屏幕前时 +0.35（角色自由互动空间更大）
     /// - A↔B intimacy 调节：关系近更想找对方，关系远不太主动（±0.10）
     /// - 近期互动频率：1h 内刚聊过则 -0.10（防刷屏）
     fn compute_cross_reply_probability(&self, user_present: bool) -> f64 {
-        let (loneliness, sadness, joy) = {
+        let (curiosity, joy, closeness, loneliness) = {
             let psy = self.psychology.read();
             match psy.as_ref() {
                 Some(p) => {
                     let e = p.emotion();
-                    (e.loneliness, e.sadness, e.joy)
+                    (e.curiosity, e.joy, e.closeness, e.loneliness)
                 }
-                None => (0.0, 0.0, 0.0),
+                None => (0.0, 0.0, 0.0, 0.0),
             }
         };
-        let mut prob = 0.08 + loneliness * 0.30 + sadness * 0.10 - joy * 0.05;
+        let mut prob = 0.10 + curiosity * 0.16 + joy * 0.10 + closeness * 0.10 + loneliness * 0.12;
         // 用户不在屏幕前时，角色更可能找室友聊天（无事可做 + 略感孤单）
         // 用户离场时概率大幅提升，支持持续跨角色交流
         if !user_present {
@@ -1631,7 +1654,7 @@ impl ProactiveOrchestrator {
     /// - curiosity 越高越想插话（+0.20）：好奇旁听到的内容
     /// - loneliness 越高越想参与（+0.10）：想加入对话不被冷落
     /// - closeness 越高越敢插嘴（+0.05）：关系近更放得开
-    /// - joy 越高越不需要插话（-0.05）：自己开心不需要凑热闹
+    /// - joy 越高越愿意轻快接梗（+0.06）：开心时更愿意凑个热闹搭一句
     /// - 用户活跃聊天时 +0.10：三人共处一室，本来就有旁听素材，插话更自然
     /// - 被室友 cue 时 +0.35：室友主动叫你加入，插话意愿强烈（30s 内有效）
     fn compute_bystander_interjection_probability(&self, user_actively_chatting: bool) -> f64 {
@@ -1645,7 +1668,7 @@ impl ProactiveOrchestrator {
                 None => (0.0, 0.0, 0.0, 0.0),
             }
         };
-        let mut prob = 0.10 + curiosity * 0.20 + loneliness * 0.10 + closeness * 0.05 - joy * 0.05;
+        let mut prob = 0.10 + curiosity * 0.20 + loneliness * 0.08 + closeness * 0.06 + joy * 0.06;
         // 三人共处一室语义：用户和室友正在聊天时，旁听素材最丰富，插话更自然
         if user_actively_chatting {
             prob += 0.10;
@@ -1904,11 +1927,24 @@ impl ProactiveOrchestrator {
         if !prepared { self.detect_and_apply_world_events(context); }
 
         // Absence suppresses user-directed speech only. Peer contact and internal life continue.
-        // 6.7. 能力规划：Drive → Capability 决策点
-        //      根据当前主导驱动决定「是否行动」「按什么顺序尝试 Capability」。
-        //      skip_action=true 时跳过主动消息触发（Observe/Rest/Avoid 主导），
-        //      但内心独白仍由后续逻辑调度。
-        let plan = CapabilityPlanner::plan(current_drive.as_ref());
+        // 6.7. 能力规划：Drive + OwnLifePulse + 到期个人事务 → 超级智能体 Capability 决策点
+        //      根据当前主导驱动、数字生活新鲜发现、社交电量与到期个人事务决定「是否行动」
+        //      以及按什么顺序尝试 Capability。
+        let (life_snap, has_due_affair) = self.mind.read().as_ref().map_or((None, false), |m| {
+            let snap = m.own_life.snapshot(now as i64);
+            let due = m
+                .personal
+                .view(now as i64)
+                .get("due")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| !arr.is_empty());
+            (Some(snap), due)
+        });
+        let plan = CapabilityPlanner::plan_super_agent(
+            current_drive.as_ref(),
+            life_snap.as_ref(),
+            has_due_affair,
+        );
 
         let mut produced = self.fire_character_peer_opportunity(context, now);
         if !produced { produced = self.fire_environment_opportunity(context, &plan, now); }
@@ -2112,33 +2148,202 @@ impl ProactiveOrchestrator {
 
     pub(crate) fn fire_character_peer_opportunity(&self, context: &TickContext, now: f64) -> bool {
         if context.lay_low || context.is_user_chatting || !self.autonomous_contact_allowed()
-            || context.character_presence != crate::presence::PresenceState::Online
-            || !self.thought_decides_conversation() { return false; }
+            || context.character_presence != crate::presence::PresenceState::Online { return false; }
         let Some(mind) = self.mind.read().clone() else { return false; };
-        if !mind.fresh_conversation_opportunity(now).is_some_and(|candidate| candidate.intent.is_peer()) { return false; }
-        let Some(peer) = self.pick_companion() else { return false; };
-        let Some(router) = self.model_router.read().clone() else { return false; };
-        let version = mind.thought_context_version.load(Ordering::SeqCst);
-        let Some(candidate) = mind.take_conversation_opportunity_for(true, now) else { return false; };
-        let hint = serde_json::json!({"intent":format!("{:?}",candidate.intent),"topic":candidate.topic,
-            "purpose":candidate.reason,"evidence":candidate.evidence,"event_id":candidate.event_id,"meaning_key":candidate.meaning_key,
-            "listener_id":peer.id,"listener_name":peer.name,
-            "personal_thought":mind.personal_thought_for_event(&candidate.event_id, now as i64),
-            "instruction":"Express your own specific question or unspoken point to this peer. For a fallback, seek their perspective; do not complain about the user, ask them to impersonate the user, or expose private user dialogue. Silence is valid. No unrelated topic or forced extra question."}).to_string();
-        let result = self.try_llm_content(ProactiveTrigger::CrossCharacterReply, context, chrono::Local::now().hour(), &router, Some(&hint));
-        if mind.thought_context_version.load(Ordering::SeqCst) != version { return false; }
-        if let Some(content) = result {
-            mind.record_opportunity_generated(candidate, &content.text, now);
-            let mut action = content.into_action(ProactiveTrigger::CrossCharacterReply, now);
-            action.listener = Some(peer.id);
-            self.push_action(action, ProactiveTrigger::CrossCharacterReply);
-            true
-        } else {
-            if self.generation_retry.lock().retry_pending(&generation_retry::scope_key(ProactiveTrigger::CrossCharacterReply.as_str(), Some(&hint))) {
-                mind.restore_conversation_after_failure(candidate, version);
+        if self.thought_decides_conversation()
+            && mind.fresh_conversation_opportunity(now).is_some_and(|candidate| candidate.intent.is_peer())
+        {
+            if let (Some(peer), Some(router)) = (self.pick_companion(), self.model_router.read().clone()) {
+                let version = mind.thought_context_version.load(Ordering::SeqCst);
+                if let Some(candidate) = mind.take_conversation_opportunity_for(true, now) {
+                    let hint = serde_json::json!({"intent":format!("{:?}",candidate.intent),"topic":candidate.topic,
+                        "purpose":candidate.reason,"evidence":candidate.evidence,"event_id":candidate.event_id,"meaning_key":candidate.meaning_key,
+                        "listener_id":peer.id,"listener_name":peer.name,
+                        "personal_thought":mind.personal_thought_for_event(&candidate.event_id, now as i64),
+                        "instruction":"Express your own specific question or unspoken point to this peer. For a fallback, seek their perspective; do not complain about the user, ask them to impersonate the user, or expose private user dialogue. Silence is valid. No unrelated topic or forced extra question."}).to_string();
+                    let result = self.try_llm_content(ProactiveTrigger::CrossCharacterReply, context, chrono::Local::now().hour(), &router, Some(&hint));
+                    if mind.thought_context_version.load(Ordering::SeqCst) != version { return false; }
+                    if let Some(content) = result {
+                        mind.record_opportunity_generated(candidate, &content.text, now);
+                        peer_social::record_pair_initiated(&self.char_id, &peer.id, now);
+                        let mut action = content.into_action(ProactiveTrigger::CrossCharacterReply, now);
+                        action.listener = Some(peer.id);
+                        self.push_action(action, ProactiveTrigger::CrossCharacterReply);
+                        return true;
+                    } else if self.generation_retry.lock().retry_pending(&generation_retry::scope_key(ProactiveTrigger::CrossCharacterReply.as_str(), Some(&hint))) {
+                        mind.restore_conversation_after_failure(candidate, version);
+                    }
+                    return false;
+                }
             }
-            false
         }
+        // 拟人化桌宠社交编排器：当没有待处理的 ThoughtThread 室友思绪时，
+        // 基于真实数字生活发现、共同目击事件、室友回归状态与正向社交共鸣评估跨角色交流。
+        self.try_peer_social_orchestrator(context, now, &mind)
+    }
+
+    fn try_peer_social_orchestrator(
+        &self,
+        context: &TickContext,
+        now: f64,
+        mind: &Arc<crate::mind::Mind>,
+    ) -> bool {
+        let companions = self.companions_snapshot();
+        if companions.is_empty() {
+            return false;
+        }
+        let Some(router) = self.model_router.read().clone() else {
+            return false;
+        };
+
+        let social = crate::psychology::social_state::social_state();
+        let mut candidates = Vec::with_capacity(companions.len());
+        let mut unshared_discovery = None;
+        for comp in &companions {
+            let pair = social.get_pair(&self.char_id, &comp.id);
+            let (target_social_battery, recently_returned_secs) =
+                match crate::character_registry::get_brain(&comp.id) {
+                    Some(peer_brain) => {
+                        let battery = peer_brain.mind.own_life.social_battery();
+                        let returned = peer_brain
+                            .presence
+                            .recent_history(1)
+                            .into_iter()
+                            .last()
+                            .and_then(|ev| {
+                                if ev.to == "online" && ev.from != "online" {
+                                    let elapsed = (now - ev.timestamp).max(0.0);
+                                    (elapsed <= 300.0).then_some(elapsed)
+                                } else {
+                                    None
+                                }
+                            });
+                        (battery, returned)
+                    }
+                    None => (0.75, None),
+                };
+            if unshared_discovery.is_none() {
+                unshared_discovery = mind.own_life.unshared_discovery_for_peer(&comp.id, now as i64);
+            }
+            candidates.push(peer_social::PeerCandidate {
+                id: comp.id.clone(),
+                name: comp.name.clone(),
+                intimacy: pair.intimacy,
+                target_social_battery,
+                last_pair_interaction_at: pair.last_interaction_time,
+                recently_returned_secs,
+            });
+        }
+
+        let (curiosity, joy, closeness, loneliness) = {
+            let psy = self.psychology.read();
+            match psy.as_ref() {
+                Some(p) => {
+                    let e = p.emotion();
+                    (e.curiosity, e.joy, e.closeness, e.loneliness)
+                }
+                None => (0.45, 0.35, 0.35, 0.15),
+            }
+        };
+
+        // 共同目击瞬间：最近的高显著度世界事件或刚刚切到的音乐
+        let shared_moment = self
+            .detected_world_events
+            .read()
+            .iter()
+            .filter(|ev| ev.significance >= 0.45 && !ev.description.trim().is_empty())
+            .max_by(|a, b| a.significance.partial_cmp(&b.significance).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|ev| ev.description.clone())
+            .or_else(|| {
+                let last_media_ts = *self.last_media_event_ts.read();
+                if last_media_ts > 0.0 && (now - last_media_ts) <= 180.0 {
+                    self.last_music.read().as_ref().and_then(|m| {
+                        let title = m.title.trim();
+                        if title.is_empty() {
+                            None
+                        } else if m.artist.trim().is_empty() {
+                            Some(format!("桌面刚切到《{}》", title))
+                        } else {
+                            Some(format!("桌面刚切到 {} 的《{}》", m.artist.trim(), title))
+                        }
+                    })
+                } else {
+                    None
+                }
+            });
+
+        // 粗估近时段发言占比，防止同一角色反复抢先开麦
+        let own_secs = self.seconds_since_own_utterance(now).unwrap_or(f64::MAX);
+        let peer_min_secs = companions
+            .iter()
+            .filter_map(|c| c.last_spoke_secs_ago)
+            .fold(f64::MAX, f64::min);
+        let speak_ratio = if own_secs < 600.0 && own_secs < peer_min_secs {
+            0.70
+        } else if peer_min_secs < 600.0 && peer_min_secs < own_secs {
+            0.30
+        } else {
+            0.50
+        };
+
+        let input = peer_social::PeerSocialInput {
+            source_id: self.char_id.clone(),
+            now,
+            user_present: context.user_present,
+            is_user_chatting: context.is_user_chatting,
+            secs_since_user_interaction: self.seconds_since_user_interaction(),
+            user_idle_seconds: context.idle_seconds,
+            proactivity: self.config.read().proactivity,
+            speak_ratio,
+            curiosity,
+            joy,
+            closeness,
+            loneliness,
+            source_life: mind.own_life.snapshot(now as i64),
+            unshared_discovery,
+            shared_moment,
+            candidates,
+        };
+
+        let Some(proposal) = PeerSocialOrchestrator::evaluate(&input) else {
+            return false;
+        };
+
+        let public = proposal.kind == peer_social::PeerTriggerKind::SharedMomentResonance && context.can_address_user();
+        if public && !context.is_speaking_leader { return false; }
+        let (trigger, hint) = if public {
+            (ProactiveTrigger::Spontaneous, serde_json::json!({
+                "listener_id": "all", "intent": "Share", "topic": proposal.topic, "evidence": proposal.anchor_fact,
+            }).to_string())
+        } else {
+            let lang = self.persona.read().as_ref().map(|p| p.get_language()).unwrap_or_else(|| "zh-CN".to_string());
+            (ProactiveTrigger::CrossCharacterReply, PeerSocialOrchestrator::format_proposal_hint(&proposal, &lang))
+        };
+        let Some(content) = self.try_llm_content(
+            trigger,
+            context,
+            chrono::Local::now().hour(),
+            &router,
+            Some(&hint),
+        ) else {
+            return false;
+        };
+
+        peer_social::record_pair_initiated(&self.char_id, &proposal.target_id, now);
+        if let Some(disc_id) = proposal.discovery_id.as_deref() {
+            mind.own_life.mark_discovery_shared_with_peer(disc_id, &proposal.target_id);
+        }
+        tracing::info!(
+            character = %self.char_id,
+            target = %proposal.target_id,
+            kind = proposal.kind.as_str(),
+            score = format!("{:.2}", proposal.score),
+            "[peer_social] 触发拟人化跨角色交流"
+        );
+        let mut action = content.into_action(trigger, now);
+        action.peer_social_spark = !public;
+        self.push_action(action, trigger);
+        true
     }
 
     fn fire_environment_opportunity(&self, context: &TickContext, _plan: &CapabilityPlan, now: f64) -> bool {
@@ -2175,7 +2380,6 @@ impl ProactiveOrchestrator {
         let Some(content) = self.try_llm_content(trigger, context, hour, &router, hint.as_deref()) else { return false; };
         if !self.autonomous_contact_allowed() { return false; }
         let mut action = content.into_action(trigger, now);
-        action.listener = Some(opportunity.listener_id);
         action.attention_evidence_at = fresh_at.filter(|_| window == ContactWindow::FreshOnly);
         if !self.contact_allows(&action) {
             return false;
@@ -4667,10 +4871,15 @@ impl ProactiveOrchestrator {
     ) -> Option<BehaviorContent> {
         let router = self.model_router.read().clone()?;
         if trigger == ProactiveTrigger::Spontaneous && self.thought_decides_conversation() {
+            use crate::mind::conversation::{ConversationIntent, ConversationSource};
             let mind = self.mind.read().clone()?;
             let context_version=mind.thought_context_version.load(Ordering::SeqCst);
             let candidate = mind.take_conversation_opportunity(ctx.now)?;
+            let listener = (candidate.intent == ConversationIntent::AskUser
+                || candidate.source == ConversationSource::UserMessage
+                || candidate.event_id.starts_with("agreement:")).then_some("user");
             let hint = serde_json::json!({"intent": format!("{:?}", candidate.intent),
+                "listener_id": listener,
                 "source": format!("{:?}", candidate.source),
                 "topic": candidate.topic, "evidence": candidate.evidence, "purpose": candidate.reason,
                 "personal_thought": if candidate.source == crate::mind::conversation::ConversationSource::ThoughtThread {
@@ -5025,7 +5234,8 @@ impl ProactiveOrchestrator {
             })
             .unwrap_or_else(|| (String::new(), f64::MAX));
 
-        // Freeze the addressee before composing; ordinary proactive turns address the user.
+        // Peer delivery fixes the named recipient. Ordinary speech gets its audience
+        // after the medium is chosen, so private messages stay in their own channel.
         let companions = self.companions_snapshot();
         let listener_hint = generation_retry::listener_id(extra_hint);
         let recipient = if trigger == ProactiveTrigger::CrossCharacterReply {
@@ -5213,7 +5423,13 @@ impl ProactiveOrchestrator {
                 // 连续未回应轮次：用于要求模型保持安静且不做情绪化解读
                 let ignored_rounds = self.state.read().ignored_count;
                 // Select the medium before writing: an alive topic always retains its channel.
-                llm_ctx.channel = if recipient.0 == "user" && ctx.character_presence.message_channel("direct") == "wechat" {
+                llm_ctx.channel = if listener_hint.as_deref() == Some("all") {
+                    if !ctx.character_presence.is_in_presence()
+                        || crate::conversation::CONVERSATION_MANAGER.user_channel(&self.char_id).as_deref() == Some("wechat") {
+                        return None;
+                    }
+                    "direct".into()
+                } else if recipient.0 == "user" && ctx.character_presence.message_channel("direct") == "wechat" {
                     "wechat".into()
                 } else if recipient.0 != "user" {
                     "direct".into()
@@ -5245,20 +5461,28 @@ impl ProactiveOrchestrator {
                     &memory_text, &tool_history, &dialogue_messages, &self_state_text, ignored_rounds,
                 )?;
 
-                let audience_rule = if recipient.0 == "user" {
+                let in_room = llm_ctx.channel != "wechat" && speaks_to_room(trigger, listener_hint.as_deref());
+                let (listener, audience) = if in_room {
+                    ("all", if companions.is_empty() { "the shared room" } else { "everyone at the gathering" })
+                } else {
+                    (recipient.0.as_str(), recipient.1.as_str())
+                };
+                let audience_rule = if in_room {
+                    "Make a natural public contribution: a shared observation, a thought of your own, or a point for everyone present. Let anyone respond. Keep private conversations, personal details learned in private, and private screen observations out of public speech. Omit a greeting or a name if it isn't needed. Stay silent if there is nothing worth adding."
+                } else if listener == "user" {
                     "Speak directly to the user in second person when referring to them. Roommate exchanges in history are context, not this turn's audience. Do not continue a roommate exchange or discuss the user with an imagined listener. A greeting can be omitted; say nothing if there is no fresh reason to speak."
                 } else {
                     "Speak directly to this roommate. The human user is a third party in this exchange. Do not answer questions addressed to the human. This turn will be delivered through the character-to-character bus."
                 };
                 messages.push(ChatMessage::system(&format!(
-                    "Current speaker: {}. This turn's locked addressee: {} ({}). {} Do not change the addressee based on earlier dialogue. If returning a listener field, it must equal {}.",
-                    self.char_id, recipient.0, recipient.1, audience_rule, recipient.0)));
+                    "Current speaker: {}. Audience: {}. {} If returning a listener field, it must equal {}.",
+                    self.char_id, audience, audience_rule, listener)));
                 messages.push(ChatMessage::system(&format!(
                     "The topic channel is locked to {}. {} Write for this medium; return delivery_channel={} in JSON. Do not move an ongoing conversation to another medium.",
                     llm_ctx.channel, crate::pipeline::prompt_modules::build_channel_style_guide(&llm_ctx.channel),
                     if llm_ctx.channel == "wechat" { "chat_window" } else { "bubble" })));
                 if let Some(hint) = self.world_provider.read().as_ref()
-                    .filter(|_| recipient.0 == "user")
+                    .filter(|_| listener == "user")
                     .and_then(|world| world.environment.interaction_hint(&self.char_id,&recipient.0)) {
                     messages.push(ChatMessage::system(hint));
                 }
@@ -5311,8 +5535,8 @@ impl ProactiveOrchestrator {
                         return None;
                     }
                 };
-                if !output::matches_listener(&data, &recipient.0) {
-                    tracing::warn!(character = %self.char_id, planned_listener = %recipient.0,
+                if !output::matches_listener(&data, listener) {
+                    tracing::warn!(character = %self.char_id, planned_listener = %listener,
                         "主动回复对象不一致，跳过投递");
                     return None;
                 }
@@ -5328,7 +5552,7 @@ impl ProactiveOrchestrator {
                     );
                     content.text = softened;
                 }
-                content.listener = Some(recipient.0.clone());
+                content.listener = Some(listener.to_owned());
                 tracing::debug!(character = %self.char_id, trigger = trigger.as_str(), planned, "主动回复解析完成");
                 Some(content)
                 };
@@ -5387,9 +5611,19 @@ impl ProactiveOrchestrator {
             (Some(active), Some(persisted)) => Some(active.max(persisted)),
             (active, persisted) => active.or(persisted),
         };
-        let decision = opportunity.evaluate(chrono::Local::now().timestamp() as f64, last_spoken);
+        let social_battery = self
+            .mind
+            .read()
+            .as_ref()
+            .map_or(0.75, |m| m.own_life.social_battery());
+        let decision = opportunity.evaluate_with_social_context(
+            chrono::Local::now().timestamp() as f64,
+            last_spoken,
+            social_battery,
+        );
         tracing::info!(character = %self.char_id, relevance = opportunity.relevance,
             novelty = opportunity.novelty, timing = opportunity.timing,
+            social_battery = social_battery,
             confidence = decision.confidence, time_penalty = decision.time_penalty,
             score = decision.score, accepted = decision.accepted, "旁观插话机会评估");
         decision.accepted.then(|| PendingInterjection::new(
