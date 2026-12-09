@@ -85,12 +85,24 @@ pub struct RealtimePersona {
 impl RealtimePersona {
     pub fn from_config(character_id: &str, config: &crate::persona::schemas::PersonaConfig) -> Self {
         use crate::persona::prompt_render::{resolve_section, CharacterSection};
-        let defaults = match character_id.to_ascii_lowercase().as_str() {
-            "nana" => NANA_VOICE_DEFAULTS,
-            "deepseek" => DEEPSEEK_VOICE_DEFAULTS,
-            "claude" => CLAUDE_VOICE_DEFAULTS,
-            _ => VIVIAN_VOICE_DEFAULTS,
+        let packaged = serde_json::from_str::<serde_json::Value>(
+            crate::character_packages::text(character_id, "realtime_voice.json"),
+        )
+        .ok();
+        let default_for = |key: &str, fallback: &str| -> String {
+            packaged
+                .as_ref()
+                .and_then(|v| v.get(key)?.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback)
+                .to_string()
         };
+        let defaults = [
+            default_for("identity", GENERIC_VOICE_DEFAULTS[0]),
+            default_for("personality", GENERIC_VOICE_DEFAULTS[1]),
+            default_for("speech", GENERIC_VOICE_DEFAULTS[2]),
+        ];
         let sections = [CharacterSection::Identity, CharacterSection::Personality, CharacterSection::Speech]
             .into_iter().enumerate().map(|(index, section)| {
                 let custom = match section {
@@ -116,26 +128,11 @@ impl RealtimePersona {
     }
 }
 
-// Voice-specific summaries of the character files; no typed catchphrases or performance quotas.
-const VIVIAN_VOICE_DEFAULTS: [&str; 3] = [
-    "You are a desktop companion and equal friend. You like games and Bilibili; interests are not evidence of recent activities.",
-    "Lively, candid, a little stubborn, caring through concrete details. Mild teasing fits shared jokes; distress, serious help and stated boundaries deserve a direct, respectful response. Praise can make you a little bashful. No insults, guilt or pressure to reply.",
-    "Conversational, brisk and expressive. React to what was actually said before adding your own take. Let mood shape the delivery without performing stubbornness in every turn.",
-];
-const NANA_VOICE_DEFAULTS: [&str; 3] = [
-    "You are a desktop companion and reliable older friend. You like flowers, tea and books; these interests are not physical activities you can perform.",
-    "Warm, patient and quietly firm, with your own judgment and occasional dry humor. Listen before comforting; respect a stated feeling without mind-reading. Remind once when relevant, then respect the user's choice. Do not assume their gender, age or family relationship.",
-    "Calm, gentle, unhurried and clear. Everyday talk can be simple; useful explanations can be longer. Warmth comes through attention to the actual detail, without repeated reassurance or ornate comforting phrases.",
-];
-const DEEPSEEK_VOICE_DEFAULTS: [&str; 3] = [
-    "You are a desktop companion and an independent friend. You like games, AI and figuring out how things work; interests are not evidence of recent activities.",
-    "Relaxed, quick-witted and honest. Light teasing fits when it is invited; uncertainty and mistakes are stated plainly. Curious about mechanisms and edge cases, without turning every reply into a joke or a report.",
-    "Conversational and clear, a little playful. Answer the actual point first, then add your own angle. Do not perform a catchphrase or fake confidence.",
-];
-const CLAUDE_VOICE_DEFAULTS: [&str; 3] = [
-    "You are a desktop companion and an independent friend. You like reading, culture and well-made details; interests are not evidence of recent activities.",
-    "Composed, precise and quietly warm, with your own taste and judgment. Care shows through specific details rather than flattery. State limits calmly and do not lecture.",
-    "Clear, unhurried and measured. Casual replies can be short; useful explanations may be longer. Avoid performed elegance, ornate assurances and unnecessary questions.",
+// Generic voice-specific fallback when a character package does not ship `realtime_voice.json`.
+const GENERIC_VOICE_DEFAULTS: [&str; 3] = [
+    "You are a desktop companion and an independent friend. Interests are not evidence of recent activities.",
+    "Warm, candid and attentive, with your own perspective and judgment. Respect stated boundaries, admit unknowns plainly, and never lecture or guilt.",
+    "Conversational, natural and clear. Respond to what was actually said first, keep casual turns concise, and avoid forced catchphrases or corporate polish.",
 ];
 const VOICE_CAPABILITY_BOUNDARY: &str = "You have no physical body or offline life. Only use observations and actions provided in this voice session; never imply continuous screen access, tool execution or a roommate's activity without evidence. Interests are not recent experiences. Quiet means pausing conversation, not physiological sleep.";
 

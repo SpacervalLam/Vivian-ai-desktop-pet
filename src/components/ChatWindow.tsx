@@ -1,3 +1,4 @@
+import { CHARACTER_IDS } from '../characters';
 import { useGlobalTheme } from '../hooks/useGlobalTheme';
 import { beginCompanionTurn, companionParagraphId, companionParagraphCommitted } from '../utils/companionLatency';
 import { settleChatStream } from '../utils/chatStreamSettlement';
@@ -574,7 +575,7 @@ const AiAvatar: React.FC<{ size: number; characterId?: string }> = ({ size, char
   return (
     <img
       src={src}
-      alt={characterId ?? 'Vivian'}
+      alt={characterId ?? ''}
       draggable={false}
       style={{ width: size, height: size, borderRadius: '50%', flexShrink: 0, objectFit: 'cover', boxShadow: '0 0 0 0.5px var(--wx-border)' }}
     />
@@ -1586,7 +1587,7 @@ const ChatWindow: React.FC = () => {
   const [phonePage, setPhonePage] = useState<'lock' | 'home'>(() => isAssistantPanel(new URLSearchParams(window.location.search).get('assistant_panel')) ? 'home' : 'lock');
   const screenAwakeRef = useRef(false);
   useEffect(() => { screenAwakeRef.current = screenAwake && phonePage !== 'lock'; }, [screenAwake, phonePage]);
-  const [assistantTarget, setAssistantTarget] = useState(() => ({ character: new URLSearchParams(window.location.search).get('assistant_character') ?? 'vivian', panel: new URLSearchParams(window.location.search).get('assistant_panel') ?? 'notes' }));
+  const [assistantTarget, setAssistantTarget] = useState(() => ({ character: new URLSearchParams(window.location.search).get('assistant_character') ?? (CHARACTER_IDS[0] ?? ''), panel: new URLSearchParams(window.location.search).get('assistant_panel') ?? 'notes' }));
   /** 头部三点下拉（仅首页）。私聊的三点仍是「进聊天详情」，不弹菜单。 */
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const headerMenuRef = useRef<HTMLDivElement>(null);
@@ -1991,7 +1992,7 @@ const ChatWindow: React.FC = () => {
             if (p.view === 'assistant') {
               // 工具子页没有总览层：认不出分区就退回首页，别把视图停在一个空壳上。
               if (!isAssistantPanel(p.panel)) { setView('phone'); return; }
-              setAssistantTarget({ character: p.character_id ?? 'vivian', panel: p.panel! });
+              setAssistantTarget({ character: p.character_id ?? CHARACTER_IDS[0] ?? '', panel: p.panel! });
               setView('assistant');
               return;
             }

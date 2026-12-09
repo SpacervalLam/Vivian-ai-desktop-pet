@@ -7,10 +7,8 @@ import { chromium } from 'playwright';
 const release = process.argv.includes('--release');
 const releaseRoot = 'tmp/character-release/vivian';
 const releaseReport = release ? JSON.parse(await readFile('tmp/character-vivian-compression.json', 'utf8')) : null;
-const packages = release
-  ? [{ manifest: JSON.parse(await readFile(`${releaseRoot}/character.json`, 'utf8')), root: 'vivian' }]
-  : [];
-const packageStatus = { active: packages, installed: packages.map(pkg => pkg.manifest), development_builtins: release ? [] : ['vivian', 'nana'] };
+const packages = [{ manifest: JSON.parse(await readFile(`${releaseRoot}/character.json`, 'utf8')), root: 'vivian' }];
+const packageStatus = { active: packages, installed: packages.map(pkg => pkg.manifest) };
 
 // Native playback is a DOM contract, not a file contract: `tests/chibi-native-loops`
 // proves the WebPs are self-consistent with the manifest, this proves the canvas

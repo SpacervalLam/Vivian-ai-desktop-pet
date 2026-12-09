@@ -74,6 +74,17 @@ pub struct TriggerPreferenceLearner {
 impl TriggerPreferenceLearner {
     pub fn new() -> Self {
         let proactive_dir = crate::utils::path::get_companion_shared_dir().join("proactive");
+        Self::with_dir(proactive_dir)
+    }
+
+    /// 按角色隔离的触发偏好学习器：持久化到 `<char_dir>/proactive/trigger_preferences.json`，
+    /// 保证用户对角色 A 的回应/忽略不会污染角色 B 的主动触发权重。
+    pub fn for_character(char_id: &str) -> Self {
+        let proactive_dir = crate::utils::path::get_companion_data_dir(char_id).join("proactive");
+        Self::with_dir(proactive_dir)
+    }
+
+    fn with_dir(proactive_dir: std::path::PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&proactive_dir);
         let persistence_path = proactive_dir.join("trigger_preferences.json");
         let learner = Self {
@@ -245,5 +256,28 @@ mod tests {
         // 响应 5 次，success_rate 应很高，乘数应 > 1.0
         assert!(m > 1.0, "响应后乘数应升高，实际: {}", m);
         assert!(m <= MAX_MULTIPLIER, "乘数不应超过最大值");
+    }
+
+    #[test]
+    fn test_character_learners_use_distinct_persistence_files() {
+        let dir_a = std::env::temp_dir().join(format!("vivian_pref_a_{}", std::process::id()));
+        let dir_b = std::env::temp_dir().join(format!("vivian_pref_b_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+
+        let vivian = TriggerPreferenceLearner::with_dir(dir_a.clone());
+        let nana = TriggerPreferenceLearner::with_dir(dir_b.clone());
+        for _ in 0..5 {
+            vivian.record_trigger_fired(ProactiveTrigger::Spontaneous);
+            vivian.record_response(false);
+        }
+        assert!(vivian.get_probability_multiplier(ProactiveTrigger::Spontaneous) < 1.0);
+        // 重新从磁盘加载 Nana，完全不受 Vivian 多次被忽略的影响
+        let nana_reloaded = TriggerPreferenceLearner::with_dir(dir_b.clone());
+        assert!((nana.get_probability_multiplier(ProactiveTrigger::Spontaneous) - 1.0).abs() < 0.01);
+        assert!((nana_reloaded.get_probability_multiplier(ProactiveTrigger::Spontaneous) - 1.0).abs() < 0.01);
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }

@@ -14,7 +14,7 @@ export default function StickerSettings(){
   {!resourcePackInstalled('stickers') && <p role="status">{zh?'内置贴纸资源包未安装，可通过安装程序添加。仍可导入和使用自定义贴纸。':'Built-in stickers are not installed. Add the sticker pack in Setup; custom stickers remain available.'}</p>}
   <p style={{fontSize:12,color:'var(--panel-text-secondary)',lineHeight:1.6,margin:'0 0 16px'}}>{zh?'所有桌宠共用按类型分组的贴纸库。角色选择类型后，程序会从该类型中随机选一张；发送频率分别设置。偶尔：间隔五轮；正常：间隔三轮。明确要求发送时可跳过冷却，关闭时始终不发。':'All companions share one sticker library grouped by reaction type. The app randomly picks artwork from the selected type. Frequency settings remain separate. Occasional: five replies apart; normal: three. Explicit requests bypass cooldown; Off always disables stickers.'}</p>
   {CHARACTER_IDS.map(id => <CharacterStickerSettings key={id} character={id} />)}
-  <CharacterStickerSettings character="vivian" library />
+  {CHARACTER_IDS[0] && <CharacterStickerSettings character={CHARACTER_IDS[0]} library />}
  </>;
 }
 function CharacterStickerSettings({character,library=false}:{character:string;library?:boolean}){

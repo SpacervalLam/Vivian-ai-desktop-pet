@@ -108,7 +108,8 @@ impl Tool for TaskProgressTool {
     }
 
     async fn call(&self, args: Value, context: &ToolUseContext) -> ToolResult {
-        let char_id = if context.char_id.is_empty() { "vivian" } else { context.char_id.as_str() };
+        let default_char = crate::character_packages::default_character_id();
+        let char_id = if context.char_id.is_empty() { default_char.as_str() } else { context.char_id.as_str() };
         let session_id = context.session_id.as_str();
         if session_id.is_empty() {
             return ToolResult::standard_error("缺少会话上下文：进度文档按会话存储", Some("TaskProgressError"), None);

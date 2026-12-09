@@ -49,6 +49,8 @@ pub fn get_current_mood(
         Ok(serde_json::json!({
             "valence": 0.3,
             "arousal": 0.4,
+            "dominance": 0.55,
+            "sleep_pressure": 0.16,
             "primary_emotion": "curiosity",
             "secondary_emotion": "neutral",
             "primary_intensity": 0.5,
@@ -71,9 +73,9 @@ pub fn get_current_mood(
     }
 }
 
-/// 获取完整心理状态（五层架构 + 5 维关系）
+/// 获取完整心理状态（模拟生物神经内分泌 + 五层心理架构 + 5 维关系）
 ///
-/// 供前端心理面板展示：Persona / Needs / Emotion / Behavior Drive / Relationship。
+/// 供前端心理面板展示：Endocrine / Persona / Needs / Emotion / Behavior Drive / Relationship。
 #[tauri::command]
 pub fn get_psychology_state(
     character_id: Option<String>,
@@ -81,7 +83,20 @@ pub fn get_psychology_state(
 ) -> Result<Value, String> {
     if let Ok(brain) = state.get_character(character_id.as_deref()).map(|c| c.brain) {
         let snapshot = brain.psychology.snapshot();
-        Ok(serde_json::to_value(&snapshot).map_err(|e| e.to_string())?)
+        let mut val = serde_json::to_value(&snapshot).map_err(|e| e.to_string())?;
+        if let Some(obj) = val.as_object_mut() {
+            let battery = brain.mind.own_life.social_battery();
+            obj.insert(
+                "endocrine_telemetry".to_string(),
+                serde_json::to_value(brain.psychology.endocrine_snapshot(battery))
+                    .unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "brain_executive".to_string(),
+                serde_json::to_value(brain.mind.executive.snapshot()).unwrap_or(Value::Null),
+            );
+        }
+        Ok(val)
     } else {
         Ok(serde_json::json!({}))
     }
@@ -619,8 +634,18 @@ pub fn auto_expression_tick(
     let char_id = instance.id.clone();
     let manifest = instance.manifest.clone();
 
-    // 执行自动触发tick（空闲检测+心情持续表情）
-    crate::engine::auto_trigger_tick(&char_id, &manifest);
+    // 执行自动触发tick（结合 Borbély 生物睡眠压与休息态，避免白天机械 12 分钟入睡）
+    let endo = instance.brain.psychology.endocrine();
+    let is_resting = endo.is_resting
+        || instance.brain.presence.current() == crate::presence::PresenceState::Rest
+        || instance.brain.mind.executive.active_intention().kind
+            == crate::mind::BrainIntentionKind::RestAndRecover;
+    crate::engine::auto_trigger_tick_with_biology(
+        &char_id,
+        &manifest,
+        endo.sleep_pressure(),
+        is_resting,
+    );
 
     // 更新心情状态到触发器（MoodCue 判定出一个限时点缀，没有就是不出表情）
     let mood = instance.brain.psychology.compute_mood();

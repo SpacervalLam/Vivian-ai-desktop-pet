@@ -130,7 +130,7 @@ function playPetTapSound(characterId: CharacterId): void {
     petSfxContext ??= new AudioContextCtor();
     const ctx = petSfxContext;
     if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-    const notes = characterVisuals(characterId).notificationNotes ?? ({ vivian: [880, 1175], nana: [740, 988] }[characterId] ?? [784, 1047]);
+    const notes = characterVisuals(characterId).notificationNotes ?? [784, 1047];
     const startAt = ctx.currentTime;
     notes.forEach((frequency, index) => {
       const oscillator = ctx.createOscillator();
@@ -2498,7 +2498,7 @@ export default function App() {
     // vivian 延迟 0ms，nana 延迟半个周期，使两者 tick 永远错开。
     const initialDelay = (() => {
       const cid = getCharacterId();
-      const phase = Math.max(0, CHARACTER_IDS.indexOf(cid ?? 'vivian'));
+      const phase = Math.max(0, CHARACTER_IDS.indexOf(cid ?? ''));
       if (phase > 0) return Math.floor(proactiveTickIntervalRef.current * phase / 4);
       return proactiveTickIntervalRef.current;
     })();

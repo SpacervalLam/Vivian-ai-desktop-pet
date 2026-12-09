@@ -114,120 +114,14 @@ fn prepend_heading_localized(name: &str, section: CharacterSection, body: &str, 
     format!("# {name} · {title}\n\n{body}")
 }
 
-/// 一个角色的所有出厂段落内容
-struct CharacterDefaults {
-    identity: &'static str,
-    personality: &'static str,
-    background: &'static str,
-    interests: &'static str,
-    appearance: &'static str,
-    speech: &'static str,
-    canon_quotes: &'static str,
-    relationships: &'static str,
-    examples: &'static str,
-    persona_config: &'static str,
-}
-
-/// Vivian 出厂内容
-const VIVIAN_DEFAULTS: CharacterDefaults = CharacterDefaults {
-    identity: include_str!("../../prompts/characters/vivian/identity.md"),
-    personality: include_str!("../../prompts/characters/vivian/personality.md"),
-    background: include_str!("../../prompts/characters/vivian/background.md"),
-    interests: include_str!("../../prompts/characters/vivian/interests.md"),
-    appearance: include_str!("../../prompts/characters/vivian/appearance.md"),
-    speech: include_str!("../../prompts/characters/vivian/speech.md"),
-    canon_quotes: include_str!("../../prompts/characters/vivian/canon_quotes.md"),
-    relationships: include_str!("../../prompts/characters/vivian/relationships.md"),
-    examples: include_str!("../../prompts/characters/vivian/examples.md"),
-    persona_config: include_str!("../../prompts/characters/vivian/persona_config.md"),
-};
-
-/// Nana 出厂内容
-const NANA_DEFAULTS: CharacterDefaults = CharacterDefaults {
-    identity: include_str!("../../prompts/characters/nana/identity.md"),
-    personality: include_str!("../../prompts/characters/nana/personality.md"),
-    background: include_str!("../../prompts/characters/nana/background.md"),
-    interests: include_str!("../../prompts/characters/nana/interests.md"),
-    appearance: include_str!("../../prompts/characters/nana/appearance.md"),
-    speech: include_str!("../../prompts/characters/nana/speech.md"),
-    canon_quotes: include_str!("../../prompts/characters/nana/canon_quotes.md"),
-    relationships: include_str!("../../prompts/characters/nana/relationships.md"),
-    examples: include_str!("../../prompts/characters/nana/examples.md"),
-    persona_config: include_str!("../../prompts/characters/nana/persona_config.md"),
-};
-
-/// 根据角色名获取出厂段落
-fn defaults_for(name: &str) -> &'static CharacterDefaults {
-    match name {
-        "Nana" => &NANA_DEFAULTS,
-        _ => &VIVIAN_DEFAULTS,
-    }
-}
-
-/// 获取单个出厂段落文本
+/// 获取单个出厂段落文本：内容一律来自已安装的角色包，没有包时为空。
 pub fn default_section_for(name: &str, section: CharacterSection) -> &'static str {
-    if let Some(text) = crate::character_packages::section(name, section.as_key(), "zh") { return text; }
-    if !matches!(name,"Vivian"|"Nana") { return ""; }
-    let d = defaults_for(name);
-    match section {
-        CharacterSection::Identity => d.identity,
-        CharacterSection::Personality => d.personality,
-        CharacterSection::Background => d.background,
-        CharacterSection::Interests => d.interests,
-        CharacterSection::Appearance => d.appearance,
-        CharacterSection::Speech => d.speech,
-        CharacterSection::CanonQuotes => d.canon_quotes,
-        CharacterSection::Relationships => d.relationships,
-        CharacterSection::Examples => d.examples,
-        CharacterSection::PersonaConfig => d.persona_config,
-    }
+    crate::character_packages::section(name, section.as_key(), "zh").unwrap_or("")
 }
 
 pub fn localized_section_for(name: &str, section: CharacterSection, lang: &str) -> &'static str {
-    if let Some(text) = crate::character_packages::section(name, section.as_key(), crate::pipeline::prompt_templates::language(lang)) { return text; }
-    match (name, crate::pipeline::prompt_templates::language(lang), section) {
-        ("Vivian", "en", CharacterSection::Identity) => include_str!("../../prompts/characters/vivian/identity.en.md"),
-        ("Vivian", "en", CharacterSection::Personality) => include_str!("../../prompts/characters/vivian/personality.en.md"),
-        ("Vivian", "en", CharacterSection::Background) => include_str!("../../prompts/characters/vivian/background.en.md"),
-        ("Vivian", "en", CharacterSection::Interests) => include_str!("../../prompts/characters/vivian/interests.en.md"),
-        ("Vivian", "en", CharacterSection::Appearance) => include_str!("../../prompts/characters/vivian/appearance.en.md"),
-        ("Vivian", "en", CharacterSection::Speech) => include_str!("../../prompts/characters/vivian/speech.en.md"),
-        ("Vivian", "en", CharacterSection::CanonQuotes) => include_str!("../../prompts/characters/vivian/canon_quotes.en.md"),
-        ("Vivian", "en", CharacterSection::Relationships) => include_str!("../../prompts/characters/vivian/relationships.en.md"),
-        ("Vivian", "en", CharacterSection::Examples) => include_str!("../../prompts/characters/vivian/examples.en.md"),
-        ("Vivian", "en", CharacterSection::PersonaConfig) => include_str!("../../prompts/characters/vivian/persona_config.en.md"),
-        ("Vivian", "ja", CharacterSection::Identity) => include_str!("../../prompts/characters/vivian/identity.ja.md"),
-        ("Vivian", "ja", CharacterSection::Personality) => include_str!("../../prompts/characters/vivian/personality.ja.md"),
-        ("Vivian", "ja", CharacterSection::Background) => include_str!("../../prompts/characters/vivian/background.ja.md"),
-        ("Vivian", "ja", CharacterSection::Interests) => include_str!("../../prompts/characters/vivian/interests.ja.md"),
-        ("Vivian", "ja", CharacterSection::Appearance) => include_str!("../../prompts/characters/vivian/appearance.ja.md"),
-        ("Vivian", "ja", CharacterSection::Speech) => include_str!("../../prompts/characters/vivian/speech.ja.md"),
-        ("Vivian", "ja", CharacterSection::CanonQuotes) => include_str!("../../prompts/characters/vivian/canon_quotes.ja.md"),
-        ("Vivian", "ja", CharacterSection::Relationships) => include_str!("../../prompts/characters/vivian/relationships.ja.md"),
-        ("Vivian", "ja", CharacterSection::Examples) => include_str!("../../prompts/characters/vivian/examples.ja.md"),
-        ("Vivian", "ja", CharacterSection::PersonaConfig) => include_str!("../../prompts/characters/vivian/persona_config.ja.md"),
-        ("Nana", "en", CharacterSection::Identity) => include_str!("../../prompts/characters/nana/identity.en.md"),
-        ("Nana", "en", CharacterSection::Personality) => include_str!("../../prompts/characters/nana/personality.en.md"),
-        ("Nana", "en", CharacterSection::Background) => include_str!("../../prompts/characters/nana/background.en.md"),
-        ("Nana", "en", CharacterSection::Interests) => include_str!("../../prompts/characters/nana/interests.en.md"),
-        ("Nana", "en", CharacterSection::Appearance) => include_str!("../../prompts/characters/nana/appearance.en.md"),
-        ("Nana", "en", CharacterSection::Speech) => include_str!("../../prompts/characters/nana/speech.en.md"),
-        ("Nana", "en", CharacterSection::CanonQuotes) => include_str!("../../prompts/characters/nana/canon_quotes.en.md"),
-        ("Nana", "en", CharacterSection::Relationships) => include_str!("../../prompts/characters/nana/relationships.en.md"),
-        ("Nana", "en", CharacterSection::Examples) => include_str!("../../prompts/characters/nana/examples.en.md"),
-        ("Nana", "en", CharacterSection::PersonaConfig) => include_str!("../../prompts/characters/nana/persona_config.en.md"),
-        ("Nana", "ja", CharacterSection::Identity) => include_str!("../../prompts/characters/nana/identity.ja.md"),
-        ("Nana", "ja", CharacterSection::Personality) => include_str!("../../prompts/characters/nana/personality.ja.md"),
-        ("Nana", "ja", CharacterSection::Background) => include_str!("../../prompts/characters/nana/background.ja.md"),
-        ("Nana", "ja", CharacterSection::Interests) => include_str!("../../prompts/characters/nana/interests.ja.md"),
-        ("Nana", "ja", CharacterSection::Appearance) => include_str!("../../prompts/characters/nana/appearance.ja.md"),
-        ("Nana", "ja", CharacterSection::Speech) => include_str!("../../prompts/characters/nana/speech.ja.md"),
-        ("Nana", "ja", CharacterSection::CanonQuotes) => include_str!("../../prompts/characters/nana/canon_quotes.ja.md"),
-        ("Nana", "ja", CharacterSection::Relationships) => include_str!("../../prompts/characters/nana/relationships.ja.md"),
-        ("Nana", "ja", CharacterSection::Examples) => include_str!("../../prompts/characters/nana/examples.ja.md"),
-        ("Nana", "ja", CharacterSection::PersonaConfig) => include_str!("../../prompts/characters/nana/persona_config.ja.md"),
-        _ => default_section_for(name, section),
-    }
+    crate::character_packages::section(name, section.as_key(), crate::pipeline::prompt_templates::language(lang))
+        .unwrap_or_else(|| default_section_for(name, section))
 }
 
 /// 用户覆盖字段名 → 段落映射
@@ -610,29 +504,14 @@ pub fn load_style_preset(name: &str) -> &'static str {
 // 硬约束指令标志（PERSONA_LOAD）
 // ============================================================================
 
-/// Vivian 硬约束指令标志：以全大写 config/flag 形式编码角色不可违背的核心约束，
-/// 放在 Character 块最顶部，让 LLM 将其当作硬配置而非叙述。
-const VIVIAN_BUILTIN_FLAGS: &str = include_str!("../../prompts/characters/vivian/flags.json");
-const NANA_BUILTIN_FLAGS: &str = include_str!("../../prompts/characters/nana/flags.json");
-
-/// 内置角色的出厂标志：角色包未安装时使用，与打包进 starter 包的 flags.json 同源。
-fn builtin_flags(name: &str) -> Vec<String> {
-    let json = match name {
-        "Vivian" => VIVIAN_BUILTIN_FLAGS,
-        "Nana" => NANA_BUILTIN_FLAGS,
-        _ => return Vec::new(),
-    };
-    serde_json::from_str(json).unwrap_or_default()
-}
-
 /// 渲染角色硬约束指令标志块（config/flag 风格）
 ///
 /// 以 `[PERSONA_LOAD ...]` 标记包裹的全大写标记列表，编码角色的硬性约束。
-/// 语言标志按界面语言动态生成，不固定为中文；其余标志为角色静态骨架。
+/// 语言标志按界面语言动态生成，不固定为中文；其余标志来自角色包的 `flags.json`。
 /// 注入位置在 Character 块最顶部，利用首位效应让 LLM 将其当作硬配置遵守。
 pub fn render_persona_flags_block(config: &PersonaConfig, lang: &str) -> String {
     let package_flags: Vec<String> = crate::character_packages::active().into_iter().find(|p|p.name==config.identity.name).and_then(|p|serde_json::from_str(crate::character_packages::text(&p.id,"flags.json")).ok()).unwrap_or_default();
-    let flags = if package_flags.is_empty() { builtin_flags(&config.identity.name) } else { package_flags };
+    let flags = package_flags;
     let lang_flag = match crate::pipeline::prompt_modules::normalize_lang(lang) {
         "en" => "LANG_EN_US_ONLY",
         "ja" => "LANG_JA_JP_ONLY",
@@ -803,13 +682,8 @@ pub fn render_language_style_block(config: &PersonaConfig) -> String { render_la
 pub fn render_language_style_block_localized(config: &PersonaConfig, lang: &str) -> String {
     use crate::pipeline::prompt_templates::{text, render};
     let ls = &config.language_style;
-    let factory = &super::schemas::default_persona_for(&config.identity.name.to_lowercase());
-    let catchphrases = if config.identity.name == "Vivian" && ls.catchphrases == factory.language_style.catchphrases {
-        match crate::pipeline::prompt_templates::language(lang) { "zh"=>"哈哈 / 说真的 / …", "ja"=>"あはは / 正直 / …",_=>"lol / ngl / tbh / …" }.to_string()
-    } else { ls.catchphrases.join(" / ") };
-    let particles = if config.identity.name == "Nana" && ls.preferred_sentence_final_particles == factory.language_style.preferred_sentence_final_particles {
-        match crate::pipeline::prompt_templates::language(lang) { "en"=>"hmm …", "ja"=>"ね かな …",_=>"呀 呢 …" }.to_string()
-    } else { ls.preferred_sentence_final_particles.join(" ") };
+    let catchphrases = ls.catchphrases.join(" / ");
+    let particles = ls.preferred_sentence_final_particles.join(" ");
     let mut lines = Vec::new();
     if !ls.catchphrases.is_empty() { lines.push(format!("CATCHPHRASES     {}", render(lang,"catchphrases",&[("value",&catchphrases)]))); }
     if ls.use_sentence_final_particles && !ls.preferred_sentence_final_particles.is_empty() { lines.push(format!("SENTENCE_FINAL   {}",render(lang,"particles",&[("value",&particles)]))); }
@@ -1151,7 +1025,7 @@ mod example_budget_tests {
     use super::*;
     #[test]
     fn dialogue_resources_follow_locale_and_keep_authored_overrides() {
-        for config in [super::super::DEFAULT_PERSONA.clone(), super::super::DEFAULT_NANA_PERSONA.clone()] {
+        for config in [super::super::DEFAULT_PERSONA.clone()] {
             for (lang, identity, note, style) in [("zh-CN","身份","当前说话者","默认风格"),
                 ("en-US","Identity","The selected speaker","Default Style"),("ja-JP","身元","現在の話者","デフォルトスタイル")] {
                 let card = render_dialogue_card(&config,lang,&[]);
@@ -1169,11 +1043,10 @@ mod example_budget_tests {
 
     #[test]
     fn static_dialogue_has_rules_but_no_authored_response_examples() {
-        for character in ["vivian", "nana"] {
+        for character in ["uninstalled", "vivian", "nana"] {
             let config = default_persona_for(character);
             for lang in ["zh", "en", "ja"] {
                 let full = render_examples_block_tiered(&config, lang, CharacterBlockTier::Full);
-                assert!(!full.trim().is_empty());
                 assert!(!full.contains("**Example ") && !full.contains("Response:"));
                 assert!(render_dialogue_seed_examples_localized(&config, &[], false, lang).is_none());
                 assert!(render_dialogue_seed_examples_localized(&config, &[], true, lang).is_none());

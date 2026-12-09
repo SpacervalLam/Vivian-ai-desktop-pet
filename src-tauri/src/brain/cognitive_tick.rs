@@ -265,8 +265,78 @@ impl CognitiveTickRunner {
     // speech 阶段复用此次更新，不重复调用 homeostasis_tick。
     fn phase_self_update(&self, brain: &Brain, context: &TickContext) -> PhaseDecision {
         let now = context.now;
-        // Homeostasis tick（每次执行）
+        // Homeostasis + 神经内分泌 ODE tick（每次执行）
         brain.psychology.homeostasis_tick();
+
+        // System 1 大脑执行中枢稳态评估：将生物睡眠压/阈值信号/个人日程到期统一收口
+        {
+            let now_i64 = now as i64;
+            let bio_signal = brain.psychology.take_biological_signal();
+            let endo = brain.psychology.endocrine();
+            let directive = brain.mind.executive.evaluate_system1_tick(
+                &endo,
+                bio_signal,
+                context.is_user_chatting,
+                now_i64,
+            );
+
+            if let Some(resting) = directive.sync_resting {
+                brain.psychology.set_resting(resting);
+                let cur_presence = brain.presence.current();
+                if resting
+                    && cur_presence == crate::presence::PresenceState::Online
+                    && !context.is_user_chatting
+                    && !brain.presence.is_task_in_progress()
+                {
+                    let _ = brain.presence.transition(
+                        crate::presence::PresenceState::Rest,
+                        crate::presence::PresenceChangeReason::PersonalNeeds,
+                    );
+                } else if !resting && cur_presence == crate::presence::PresenceState::Rest {
+                    let _ = brain.presence.transition(
+                        crate::presence::PresenceState::Online,
+                        crate::presence::PresenceChangeReason::RestedEnough,
+                    );
+                }
+            }
+
+            if directive.wake_system2.is_some() {
+                brain.mind.request_thought_refresh();
+            }
+
+            // 大脑自主发起的私下探索（无需向用户汇报，满足多巴胺 SEEKING 内在好奇）
+            if directive.trigger_private_explore.is_some() {
+                if let Some(topic) = brain.mind.executive.take_pending_explore(now_i64) {
+                    brain.mind.own_life.record_activity(
+                        crate::mind::own_life::LifeEventKind::Reading,
+                        &topic,
+                        &format!("顺着自己的兴致私下琢磨了一下「{}」", topic),
+                        now_i64,
+                    );
+                    brain.mind.push_working_memory(
+                        format!("私下翻看/琢磨了感兴趣的话题：{}", topic),
+                        crate::mind::WorkingMemorySource::InnerMonologue,
+                    );
+                    brain.psychology.apply_endocrine_stimulus(
+                        crate::psychology::EndocrineStimulus::PrivateDiscovery {
+                            satisfaction: 0.45,
+                        },
+                    );
+                }
+            }
+
+            // 大脑自主发起的私下反思记录
+            if directive.trigger_private_reflect.is_some() {
+                if let Some(focus) = brain.mind.executive.take_pending_reflect(now_i64) {
+                    brain.mind.own_life.record_activity(
+                        crate::mind::own_life::LifeEventKind::ThoughtSpark,
+                        &focus,
+                        &format!("静下来理了理自己的思绪：{}", focus),
+                        now_i64,
+                    );
+                }
+            }
+        }
 
         // Current Activity 状态机更新（每次执行，规则层）
         // 根据当前 presence/behavior_mode/对话状态自动切换活动类型，
@@ -361,9 +431,11 @@ impl CognitiveTickRunner {
                 if can_think { brain.mind.claim_due_continuation(now as i64); }
                 let refresh_requested = brain.mind.thought_refresh_requested();
                 let continuation_waiting = brain.mind.conversation_opportunities.read().threads.continuation.has_pending();
+                let is_resting_brain = brain.mind.executive.active_intention().kind
+                    == crate::mind::BrainIntentionKind::RestAndRecover;
                 let mut last_thought = self.last_thought_at.lock();
                 let thought_dt = now - *last_thought;
-                if should_refresh_thought(thought_dt, refresh_requested, context.user_present)
+                if should_refresh_thought(thought_dt, refresh_requested, context.user_present && !is_resting_brain)
                     && (refresh_requested || !continuation_waiting)
                     && can_think
                     && !brain.mind.thought_refresh_in_flight.load(std::sync::atomic::Ordering::SeqCst) {
@@ -462,25 +534,44 @@ impl CognitiveTickRunner {
             }
         }
 
-        // 读取人格决策权重：think_propensity 高 → 阈值降低，更易触发思考
+        // 读取人格与大脑执行器/生物内分泌状态：
+        // - 明确处于 ReflectAndJournal 意图时优先允许深思
+        // - 处于 RestAndRecover 生理休息态且无显著应激时，让大脑安静休息而不是空转独白
+        let active_intention = brain.mind.executive.active_intention().kind;
+        let endo = brain.psychology.endocrine();
+        if active_intention == crate::mind::BrainIntentionKind::RestAndRecover
+            && endo.cortisol < 0.55
+        {
+            return PhaseDecision::skipped("resting quietly (RestAndRecover)");
+        }
+
         let persona_weights = brain.persona.decision_weights();
         let urge_threshold = persona_weights.think_threshold();
+        let deliberation_depth = endo
+            .cognitive_modulation(
+                &brain.psychology.persona(),
+                brain.mind.own_life.social_battery(),
+            )
+            .deliberation_depth;
 
         // 规则决策
         let snapshot = brain.self_state.snapshot();
         let should_think = {
+            let brain_wants_reflect =
+                active_intention == crate::mind::BrainIntentionKind::ReflectAndJournal;
             // 条件 1：social_urge 高但被防打扰阻止（阈值受人格影响）
             let urge_blocked = snapshot.social_urge > urge_threshold && context.lay_low;
-            // 条件 2：用户长时间不在（固定阈值，不受人格影响）
+            // 条件 2：用户长时间不在 → 让内心生活继续
             let user_away = context.idle_seconds > 300.0;
-            // 条件 3：长时间未发言 + 非安静模式（固定阈值）
+            // 条件 3：长时间未发言 + 非安静模式
             let long_silent = snapshot
                 .last_spoken_secs_ago
                 .map(|s| s > 600.0)
                 .unwrap_or(false)
                 && !snapshot.quiet_mode;
 
-            urge_blocked || user_away || long_silent
+            brain_wants_reflect
+                || (deliberation_depth >= 0.35 && (urge_blocked || user_away || long_silent))
         };
 
         if !should_think {
@@ -525,9 +616,13 @@ impl CognitiveTickRunner {
             }
         }
 
-        // 防打扰窗口下不主动行动
+        // 防打扰窗口或大脑处于生理休息态时不主动执行外显工具动作
         if context.lay_low || context.user_contact_blocked {
             return PhaseDecision::skipped("lay_low or user contact blocked");
+        }
+        let active_intention = brain.mind.executive.active_intention().kind;
+        if active_intention == crate::mind::BrainIntentionKind::RestAndRecover {
+            return PhaseDecision::skipped("resting quietly (RestAndRecover)");
         }
 
         // 收集规划输入：active goals + current behavior drive
@@ -535,6 +630,10 @@ impl CognitiveTickRunner {
             let store = brain.mind.goals.read();
             store.active_top_n(3).into_iter().cloned().collect()
         };
+        // 在 QuietPresence 且没有任何明确活跃 Goal 时，避免无意义的 60s 周期随机工具轮询
+        if active_intention == crate::mind::BrainIntentionKind::QuietPresence && goals.is_empty() {
+            return PhaseDecision::skipped("quiet_presence with no active goals");
+        }
         let drive = brain.psychology.current_drive();
 
         let sequence = ActionPlanner::plan(&goals, drive.as_ref(), context);
@@ -544,12 +643,13 @@ impl CognitiveTickRunner {
 
         *self.last_act_at.lock() = now;
 
-        // fire-and-forget：不阻塞认知循环
+        // fire-and-forget：不阻塞认知循环，并将实际工具观测结果回灌到 Mind::working_memory
         let executor = ActionExecutor::new(
             Some(Arc::clone(&brain.router)),
             Arc::clone(&brain.tool_system),
             brain.char_id.clone(),
         );
+        let mind = Arc::clone(&brain.mind);
         let tool_ctx = ToolUseContext::default();
         let ctx = context.clone();
         let seq = sequence.clone();
@@ -558,6 +658,25 @@ impl CognitiveTickRunner {
             match executor.execute(&seq, &ctx, &tool_ctx).await {
                 Ok(results) => {
                     let executed = results.iter().filter(|r| r.executed).count();
+                    for res in results.iter().filter(|r| r.executed) {
+                        if let Some(ref tr) = res.tool_result {
+                            if tr.success {
+                                if let Some(ref data) = tr.data {
+                                    let rendered = match data {
+                                        serde_json::Value::String(s) => s.clone(),
+                                        other => other.to_string(),
+                                    };
+                                    let brief: String = rendered.trim().chars().take(180).collect();
+                                    if !brief.is_empty() && brief != "null" && brief != "{}" {
+                                        mind.push_working_memory(
+                                            format!("[工具观察:{}] {}", res.tool_name, brief),
+                                            crate::mind::WorkingMemorySource::WorldEvent,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if executed > 0 {
                         tracing::info!(
                             "[cognitive_tick:{}] act executed {}/{} actions (plan: {})",
@@ -609,10 +728,10 @@ impl CognitiveTickRunner {
 
 /// Keep thoughts fresh for meaningful events without paying for an unchanged scene each minute.
 ///
-/// 用户在场时 7 分钟一次兜底：陪伴对象的"想法"如果 15 分钟才更新一次，
-/// 主动开口的内容就会明显滞后于场景。用户离开时降到 40 分钟，仍避免空转。
+/// 事件驱动优先；场景未变时只为兜底付费：用户在场 15 分钟一次，用户离开后 60 分钟一次。
+/// 想法更新的时效性由真实事件触发保证，不再依赖过高频的空转刷新。
 fn should_refresh_thought(elapsed: f64, requested: bool, user_present: bool) -> bool {
-    requested || elapsed >= if user_present { 420.0 } else { 2400.0 }
+    requested || elapsed >= if user_present { 900.0 } else { 3600.0 }
 }
 
 #[cfg(test)]
@@ -622,10 +741,12 @@ mod thought_refresh_tests {
     #[test]
     fn unchanged_scene_waits_but_a_new_event_does_not_wait_for_a_clock_slot() {
         assert!(!should_refresh_thought(60.0, false, true));
+        assert!(!should_refresh_thought(899.0, false, true));
         assert!(should_refresh_thought(1.0, true, true));
         assert!(should_refresh_thought(89.0, true, true));
         assert!(should_refresh_thought(900.0, false, true));
         assert!(!should_refresh_thought(900.0, false, false));
+        assert!(!should_refresh_thought(3599.0, false, false));
         assert!(should_refresh_thought(3600.0, false, false));
     }
 }

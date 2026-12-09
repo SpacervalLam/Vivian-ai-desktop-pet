@@ -1067,7 +1067,9 @@ mod tests {
 
     #[test]
     fn companion_cards_keep_overrides_and_do_not_load_persona_protocols() {
-        for config in [crate::persona::DEFAULT_PERSONA.clone(), crate::persona::DEFAULT_NANA_PERSONA.clone()] {
+        let mut base = crate::persona::DEFAULT_PERSONA.clone();
+        base.appearance_definition = "authored appearance text".into();
+        for config in [base] {
             let mut customized = config.clone();
             customized.personality_definition = "explicit_character_preference".into();
             let card = crate::persona::prompt_render::render_dialogue_card(&customized, "zh", &[]);
@@ -1199,7 +1201,7 @@ mod tests {
         ];
         let export = std::env::var_os("VIVIAN_COMPANION_PROBE_DIR").map(std::path::PathBuf::from);
         if let Some(dir) = &export { std::fs::create_dir_all(dir).unwrap(); }
-        for (id, config) in [("vivian", crate::persona::DEFAULT_PERSONA.clone()), ("nana", crate::persona::DEFAULT_NANA_PERSONA.clone())] {
+        for (id, config) in [("vivian", crate::persona::DEFAULT_PERSONA.clone())] {
             let retriever = crate::persona::example_retriever::ExampleRetriever::new(id, crate::memory::embedding::default_embedding());
             // 生产路径用的是 `dialogue_stable_card_for_prompt`（五段：身份/人格/说话/
             // 关系/经典台词），背景-兴趣-外观走 `persona_focus` 到近因位。夹具这里

@@ -206,10 +206,13 @@ impl Brain {
             ),
         );
 
-        // 初始化工具语义筛选器（复用嵌入 provider，对工具描述做语义匹配）
+        // 初始化工具语义筛选器（复用嵌入 provider，按角色隔离工具使用偏好语料，避免跨角色串味）
         let tool_semantic_filter = Arc::new(
-            crate::tools::ToolSemanticFilter::new(embedding_provider, language)
-                .with_corpus_path(crate::utils::path::get_user_data_dir().join("memory/tool_usage_corpus.json")),
+            crate::tools::ToolSemanticFilter::new(embedding_provider, language).with_corpus_path(
+                crate::utils::path::get_companion_data_dir(char_id)
+                    .join("memory")
+                    .join("tool_usage_corpus.json"),
+            ),
         );
         // 启动预加载：工具描述嵌入，避免首个工具推荐请求触发懒嵌入
         tool_semantic_filter.preload(&tool_system);
@@ -440,18 +443,16 @@ impl Brain {
         };
 
         // 初始化补充回复服务（slow 检索后异步生成补充回复）
-        // 全局单例：OnceCell 第一次初始化后，后续角色不再覆盖，只注册自己的 MemoryManager。
-        // call_slow_retrieve 会按 req.char_id 路由到对应角色的 MemoryManager，
-        // 避免单例只持有第一个角色的 MemoryManager 导致跨角色记忆污染。
+        // 全局单例按 char_id 严格隔离每个角色的 MemoryManager、ModelRouter、冷却与 pending 队列。
         let augment_service =
             match crate::brain::augment_reply_service::try_get_augment_reply_service() {
                 Some(svc) => svc,
                 None => crate::brain::augment_reply_service::init_augment_reply_service(
-                    crate::brain::augment_reply_service::AugmentReplyService::new()
-                        .with_router(brain.router.clone()),
+                    crate::brain::augment_reply_service::AugmentReplyService::new(),
                 ),
             };
         augment_service.register_memory_for_char(char_id, memory.clone());
+        augment_service.register_router_for_char(char_id, brain.router.clone());
 
         // 注入到 presence_tools 静态 map，供 set_presence_state 工具按 char_id 取用
         crate::tools::builtin::presence_tools::register_presence_manager(
@@ -1165,13 +1166,14 @@ impl Brain {
                 let items = crate::memory::companion_policy::dedup_recall(
                     items, crate::memory::types::current_timestamp(), 3,
                 );
+                let self_name = self.persona.get_name();
                 let parts: Vec<String> = items
                     .iter()
                     .map(|m| {
                         let role = if m.tags.iter().any(|t| t == "user") {
                             "用户"
                         } else if m.tags.iter().any(|t| t == "assistant") {
-                            "Vivian"
+                            self_name.as_str()
                         } else {
                             ""
                         };

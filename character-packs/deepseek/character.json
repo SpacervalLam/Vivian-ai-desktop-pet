@@ -44,7 +44,7 @@
     "prompts/background.en.md": "7b5905c6a662589cee8cc8b4ae37c2480fd99f97c8eeb25d494cb2cadebd4e4c",
     "prompts/background.ja.md": "def09a0f604e3759157908329fca28175351bc9e3bcdd6529cac56960279c794",
     "prompts/background.md": "21c6cef9de4e3c76099d8d74e794b31210bd41ab42933453c4ce71d090b7141c",
-    "prompts/behavior.json": "d4b58168d02e89a028d0a24e1923ef5e43af4c75d6cecef6b37591d225e109da",
+    "prompts/behavior.json": "77cb404eea76a0519b254f1c14b8d90a85b54523ab3c0a2ef929bd2e9f2301cf",
     "prompts/canon_quotes.en.md": "f511c89055b885d167e2af90ac72a8c4c31cf392084a3874b768445f1a8439ab",
     "prompts/canon_quotes.ja.md": "976684e3f373ccd4728a52439510a27853ff9cfda7d374fe36b060d9ba0524e2",
     "prompts/canon_quotes.md": "35313e2ad54cef4988874c4715044ad51e1a230cf8392ad21997adbf228ab556",
@@ -91,7 +91,7 @@
     "prompts/stickers.json": "9ec6254038e4b414406653cabc69fa8f64595a9e6b89d9b185b9beee85fa7429",
     "prompts/style.json": "d9e2098c04c516febab6addd7fc864d5065d365e36d78f39efb8f35a46dea827",
     "prompts/traits.json": "bc16ecfd0c1d37aac8ea38b790a66be5b5ebb2f59163d75c3fb02df695c38584",
-    "prompts/voice_fragments.json": "891c2d3778d47eaa3a72a747bf4f60b10eef613e62d975fdc7d27f312c1cb352",
+    "prompts/voice_fragments.json": "25c5a284ce8172ea71db05fec86e746a96b8bfb2ea0a02042c2fa660280cadc8",
     "assets/chibi/motion/deepseek/deepseek-turn-left-sheet.webp": "258c0d97c57a68943ceaa2796802a2893b2aa1130d14a6259b165b78c5f6d6cd",
     "assets/chibi/motion/deepseek/deepseek-turn-right-sheet.webp": "2ed477e59766a40438a8824c410f6200e479bc62928cb14a08c16bd7195a4138",
     "assets/chibi/motion/deepseek/deepseek-busy-in-sheet.webp": "ad9ddf9d36cbc8f94a32129e65e457209b1e4465e49ac202a4432e3eebe2cb78",
@@ -99,7 +99,13 @@
     "assets/chibi/motion/deepseek/deepseek-edge-bottom-sheet.webp": "e849986390f8352a7720d7e97bbc273409bcdfd0cc418a28533f272d53ee4eb9",
     "assets/chibi/motion/deepseek/deepseek-dizzy-animated.webp": "657a3326813f25bb738dc03f6970ab0a036e55cc9394997e9710ebef2256052f",
     "assets/chibi/motion/deepseek/deepseek-talk-animated.webp": "d9172ebd32407719b98eb1a10caeb02768a00876bbfc3c2080e16213d76e9669",
-    "assets/chibi/motion/deepseek/deepseek-listen-animated.webp": "e801073ce095e0686d235c20582f9951cfa218db48f67e14ccfe8cada9736c89"
+    "assets/chibi/motion/deepseek/deepseek-listen-animated.webp": "e801073ce095e0686d235c20582f9951cfa218db48f67e14ccfe8cada9736c89",
+    "prompts/reaction_voice.md": "e242506fc0a64940678934dffe5ecdaa0e77cdc0f3fcd2857325589d44b60558",
+    "prompts/realtime_voice.json": "6e84ec3a734f8904eb8ee06daee076119f75dd17ed0aa51aec7eb15a783229b3",
+    "prompts/reminder_wording.json": "f2e6fc89512dc44dc80a89eb7abe13ef9a26a052ff7621654f441eda40b2bf27",
+    "prompts/thought_directions.json": "157e7c1df76e692904a8bc0aaa1381147079f51c89f1a4181a86aa1120db1b06",
+    "prompts/topic_interests.json": "14117e25f82605c8f2351375aa01acc662c0f82d2c6ee9b6cd24c5f2d9b8f74f",
+    "prompts/voice_guides.json": "f084617b377c77e766150ba62adc6f9a637f37ba58953ebb676835381e51e4de"
   },
   "anchors": {
     "/chibi/deepseek-atlas.webp": [

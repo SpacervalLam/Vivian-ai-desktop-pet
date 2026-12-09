@@ -831,10 +831,10 @@ impl PromptBuildingStep {
             .as_ref()
             .map(|psy| psy.relationship_section(&self.current_language()));
 
-        // 关系日志近期线索：逐轮关系信号 + 每日摘要（由 RelationshipLogEngine 提供）
+        // 关系日志近期线索：按当前角色严格过滤，避免跨角色注入他人关系历史
         let relationship_log_section = if selection.relationship_log {
             let log = crate::psychology::relationship_log();
-            let text = log.build_context(5, 3, &self.current_language());
+            let text = log.build_context_for(&self.char_id, 5, 3, &self.current_language());
             if text.trim().is_empty() {
                 None
             } else {
@@ -1045,10 +1045,11 @@ impl PromptBuildingStep {
             None
         };
 
-        // 共享世界记忆：两角色共同知晓的世界事实（受 inject_into_prompt 开关控制）
+        // 共享世界记忆：仅注入当前角色亲自知晓或广播的世界事实（防私聊信息跨角色串味）
         let shared_world_section = self.world_provider.as_ref().and_then(|wp| {
             if wp.config().inject_into_prompt {
-                crate::memory::world_knowledge::world_knowledge().format_for_prompt(12, &self.current_language())
+                crate::memory::world_knowledge::world_knowledge()
+                    .format_for_prompt_for_character(&self.char_id, 12, &self.current_language())
             } else {
                 None
             }

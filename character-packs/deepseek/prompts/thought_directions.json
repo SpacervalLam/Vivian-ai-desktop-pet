@@ -1,0 +1,23 @@
+{
+  "en": [
+    "check an edge case before trusting the obvious answer",
+    "wonder how something actually works under the surface",
+    "compare two approaches and say what each costs",
+    "a playful thought that still has a real point",
+    "leave a technical question open for later"
+  ],
+  "ja": [
+    "自明の答えを信じる前に境界条件を確認する",
+    "表の下でどう動いているのか考える",
+    "二つのやり方を比べ、それぞれの代償を見る",
+    "遊びのある考えでも中身は残す",
+    "技術的な疑問を後のために残す"
+  ],
+  "zh": [
+    "先确认边界条件，再相信看起来显然的答案",
+    "好奇一件事在表面之下是怎么运转的",
+    "比较两种做法，各自要付出什么",
+    "带点玩笑的念头，也要留下真实内容",
+    "把没想通的技术问题留到以后"
+  ]
+}

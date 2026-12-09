@@ -71,49 +71,46 @@ impl ReminderContext {
     /// Vary only confirmed deliveries, never transport attempts or inferred user attitude.
     pub fn wording(&self, message: &str, character: &str, language: &str) -> String {
         let index = self.confirmed_delivery_count as usize % 3;
-        let text = if language.starts_with("en") {
-            [
+        let lang_key = if language.starts_with("en") {
+            "en"
+        } else if language.starts_with("ja") {
+            "ja"
+        } else {
+            "zh"
+        };
+        let packaged = serde_json::from_str::<serde_json::Value>(
+            crate::character_packages::text(character, "reminder_wording.json"),
+        )
+        .ok()
+        .and_then(|v| {
+            let arr = v.get(lang_key)?.as_array()?;
+            if arr.is_empty() {
+                return None;
+            }
+            arr[self.confirmed_delivery_count as usize % arr.len()]
+                .as_str()
+                .map(|tpl| tpl.replace("{message}", message))
+        });
+        let text = packaged.unwrap_or_else(|| match lang_key {
+            "en" => [
                 format!("It's time: {message}"),
                 format!("A reminder for you: {message}"),
                 format!("Your scheduled reminder: {message}"),
             ][index]
-                .clone()
-        } else if language.starts_with("ja") {
-            [
+                .clone(),
+            "ja" => [
                 format!("時間だよ：{message}"),
                 format!("予定のリマインダー：{message}"),
                 format!("今の予定は、{message}だよ。"),
             ][index]
-                .clone()
-        } else if character == "nana" {
-            [
-                format!("嗯，到时间了：{message}"),
-                format!("提醒你一下，{message}"),
+                .clone(),
+            _ => [
+                format!("到时间了：{message}"),
+                format!("提醒一下：{message}"),
                 format!("现在的安排是：{message}"),
             ][index]
-                .clone()
-        } else if character == "deepseek" {
-            [
-                format!("到点了：{message}"),
-                format!("提醒一下，{message}"),
-                format!("别错过：{message}"),
-            ][index]
-                .clone()
-        } else if character == "claude" {
-            [
-                format!("时间到了：{message}"),
-                format!("提醒你：{message}"),
-                format!("该处理这件事了：{message}"),
-            ][index]
-                .clone()
-        } else {
-            [
-                format!("喂，到时间啦：{message}"),
-                format!("提醒一下：{message}"),
-                format!("这会儿该是：{message}"),
-            ][index]
-                .clone()
-        };
+                .clone(),
+        });
         if self.current_time - self.scheduled_time < 60.0 {
             return text;
         }

@@ -1,0 +1,12 @@
+[
+  {
+    "name": "xiaohongshu",
+    "query_modifier": "小红书",
+    "focus_hint": "小红书热门话题、生活穿搭、美食、情感热词"
+  },
+  {
+    "name": "weibo",
+    "query_modifier": "site:weibo.com 微博热搜",
+    "focus_hint": "微博热搜话题、社会热点、明星娱乐、流行语"
+  }
+]

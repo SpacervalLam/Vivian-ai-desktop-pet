@@ -374,6 +374,33 @@ impl CircadianFactors {
         }
         CIRCADIAN_MORNING
     }
+
+    /// 融合神经内分泌状态对昼夜调制因子的生物耦合偏移（不修改持久化 set_points）
+    ///
+    /// 让多巴胺/血清素/皮质醇/催产素/睡眠压自然成为情绪稳态的慢底色与惯性调节器。
+    pub fn coupled_with_endocrine(&self, endocrine: &super::endocrine::EndocrineState) -> Self {
+        let d = endocrine.emotion_set_point_deltas();
+        let rec_mult = endocrine.emotional_recovery_multiplier();
+        Self {
+            joy_delta: self.joy_delta + d.joy,
+            sadness_delta: self.sadness_delta + d.sadness,
+            anger_delta: self.anger_delta + d.anger,
+            fear_delta: self.fear_delta + d.fear,
+            closeness_delta: self.closeness_delta + d.closeness,
+            loneliness_delta: self.loneliness_delta + d.loneliness,
+            curiosity_delta: self.curiosity_delta + d.curiosity,
+            belonging_delta: self.belonging_delta,
+            autonomy_delta: self.autonomy_delta,
+            security_delta: self.security_delta + (endocrine.cortisol - 0.35).max(0.0) * 0.12,
+            novelty_delta: self.novelty_delta + (endocrine.dopamine - 0.50) * 0.08,
+            expression_delta: self.expression_delta,
+            recovery_mult: (self.recovery_mult * rec_mult).clamp(0.4, 1.8),
+            positive_noise_mult: self.positive_noise_mult,
+            negative_noise_mult: (self.negative_noise_mult
+                * (1.0 + (endocrine.cortisol - 0.35).max(0.0) * 0.35))
+                .clamp(0.6, 1.6),
+        }
+    }
 }
 
 /// Homeostasis 引擎 — 对 Needs 和 Emotion 执行稳态调节

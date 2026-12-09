@@ -3,18 +3,18 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
-import { CHARACTER_IDS, BUILTIN_CHARACTER_IDS, registerCharacters } from '../src/characters.js';
+import { CHARACTER_IDS, registerCharacters } from '../src/characters.js';
 
-assert.deepEqual(BUILTIN_CHARACTER_IDS, ['vivian', 'nana']);
 assert.deepEqual(CHARACTER_IDS, []);
 const manifest=JSON.parse(await readFile('character-packs/chatgpt/character.json','utf8'));
 registerCharacters([manifest]);
 assert.deepEqual(CHARACTER_IDS,['chatgpt']);
 registerCharacters([{id:'nana',name:'Nana'}]);
 assert.deepEqual(CHARACTER_IDS,['nana']);
-registerCharacters([manifest], ['vivian', 'nana']);
-assert.deepEqual(CHARACTER_IDS,['vivian','nana','chatgpt']);
+registerCharacters([manifest, {id:'vivian',name:'Vivian'}, {id:'nana',name:'Nana'}]);
+assert.deepEqual(CHARACTER_IDS,['chatgpt','vivian','nana']);
 registerCharacters([]);
+assert.deepEqual(CHARACTER_IDS,[]);
 const core=JSON.parse(await readFile('src/chibi/animations.json','utf8'));
 assert.deepEqual(core.characters,['vivian','nana']);
 const built=await build({stdin:{contents:`
@@ -40,7 +40,7 @@ createRoot(document.getElementById('root')).render(<main style={{maxWidth:1040,m
   b.onResolve({filter:/^@tauri-apps\//},()=>({path:'native',namespace:'native'}));
   b.onLoad({filter:/.*/,namespace:'native'},()=>({contents:`
 const manifest=${JSON.stringify(manifest)};
-const state={active:[],installed:[],development_builtins:['vivian','nana']};
+const state={active:[],installed:[]};
 const listeners=new Map();
 const emit=(name,payload)=>listeners.get(name)?.forEach(fn=>fn({payload}));
 window.nativeActivate=()=>{state.installed.forEach(p=>delete p.pending_update);state.active=state.installed.map(manifest=>({manifest,root:'C:/characters/chatgpt'}));emit('character-package:changed',{phase:'loaded',id:'chatgpt'});};
@@ -90,7 +90,7 @@ try {
  await page.getByRole('button',{name:'导入角色包 ZIP'}).waitFor();
  await page.getByRole('heading',{name:'角色与资源',exact:true}).waitFor();
  await page.getByRole('heading',{name:'可选资源包',exact:true}).waitFor();
- assert.deepEqual(await page.evaluate(()=>window.characterIds()),['vivian','nana']);
+ assert.deepEqual(await page.evaluate(()=>window.characterIds()),[]);
  assert.equal(await page.evaluate(()=>window.routingTasks().includes('companion_chatgpt')),false);
  await page.getByRole('button',{name:'导入角色包 ZIP'}).click();
  await page.getByText('正在准备入住',{exact:true}).waitFor();
@@ -101,15 +101,11 @@ try {
  assert.deepEqual(await portraits.evaluateAll(async images=>Promise.all(images.map(async img=>{
   await img.decode();
   return img.getAttribute('src');
- }))),['/icons/charaters/vivian.webp','/icons/charaters/nana.webp','http://asset.test/C:/characters/chatgpt/assets/icons/charaters/chatgpt.webp'],'the pending resident preview comes from its imported package');
- assert.deepEqual(await page.evaluate(()=>window.characterIds()),['vivian','nana'],'import does not activate a character in the running window');
+ }))),['http://asset.test/C:/characters/chatgpt/assets/icons/charaters/chatgpt.webp'],'the pending resident preview comes from its imported package');
+ assert.deepEqual(await page.evaluate(()=>window.characterIds()),[],'import does not activate a character in the running window');
  await page.evaluate(()=>window.activateForTest());
  await page.getByText('已入住',{exact:true}).waitFor();
- assert.deepEqual(await page.evaluate(()=>window.characterIds()),['vivian','nana','chatgpt']);
- for(const id of ['vivian','nana']){
-  const portrait=`/icons/charaters/${id}.webp`;
-  assert.deepEqual(await page.evaluate(id=>window.lineAvatarSources(id),id),[portrait,portrait]);
- }
+ assert.deepEqual(await page.evaluate(()=>window.characterIds()),['chatgpt']);
  const packagedPortrait='http://asset.test/C:/characters/chatgpt/assets/icons/charaters/chatgpt.webp';
  assert.deepEqual(await page.evaluate(()=>window.lineAvatarSources('chatgpt')),[packagedPortrait,packagedPortrait]);
  assert.equal(await page.evaluate(()=>window.routingTasks().includes('companion_chatgpt')),true,'new model routes appear without reopening settings');
@@ -121,7 +117,7 @@ try {
  assert.equal(await page.getByRole('button',{name:'卸载',exact:true}).count(),0,'no uninstall action is exposed');
  await page.getByRole('button',{name:'导入角色包 ZIP'}).click();
  await page.getByText('等待空闲更新',{exact:true}).waitFor();
- assert.deepEqual(await page.evaluate(()=>window.characterIds()),['vivian','nana','chatgpt'],'staged update keeps the running registry');
+ assert.deepEqual(await page.evaluate(()=>window.characterIds()),['chatgpt'],'staged update keeps the running registry');
  const output = process.env.VIVIAN_SCREENSHOT_DIR;
  if (output) await mkdir(output, {recursive:true});
  const capture = async name => {
@@ -135,7 +131,7 @@ try {
  await page.setViewportSize({width:390,height:850});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'narrow settings module does not overflow');
  await capture('resources-narrow.png');
  await page.evaluate(()=>window.activateForTest());
- assert.deepEqual(await page.evaluate(()=>window.characterIds()),['vivian','nana','chatgpt']);
+ assert.deepEqual(await page.evaluate(()=>window.characterIds()),['chatgpt']);
  await page.getByRole('switch',{name:'自动更新角色包'}).click();
  assert.equal(await page.evaluate(()=>window.autoUpdate), true);
  await page.evaluate(()=>window.addUpdateTarget());

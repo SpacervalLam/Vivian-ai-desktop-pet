@@ -1,0 +1,17 @@
+{
+  "zh": [
+    "时间到了：{message}",
+    "提醒你：{message}",
+    "该处理这件事了：{message}"
+  ],
+  "en": [
+    "It's time: {message}",
+    "A reminder for you: {message}",
+    "Time to handle this: {message}"
+  ],
+  "ja": [
+    "時間になりました：{message}",
+    "リマインダーです：{message}",
+    "今の予定：{message}"
+  ]
+}

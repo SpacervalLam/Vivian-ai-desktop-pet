@@ -171,7 +171,7 @@ impl DynamicBehaviorProfile {
         Self {
             inner: RwLock::new(ProfileData::default()),
             persistence_path: PathBuf::new(),
-            character_id: "vivian".to_string(),
+            character_id: String::new(),
         }
     }
 

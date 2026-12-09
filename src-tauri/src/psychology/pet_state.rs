@@ -206,6 +206,74 @@ pub fn compute_pet_state(
     PetState::Neutral
 }
 
+/// 由 EmotionState + Needs + Relationship + EndocrineState 推导生物真实 PetState
+///
+/// 困倦/疲惫直接源自 Borbély 睡眠压与皮质醇，不再把“用户没理我”误判为疲劳。
+pub fn compute_pet_state_with_endocrine(
+    emotion: &EmotionState,
+    needs: &NeedsState,
+    relationship: &RelationshipState,
+    endocrine: &super::endocrine::EndocrineState,
+) -> PetState {
+    let valence = emotion.valence();
+    let arousal = emotion.arousal();
+    let sp = endocrine.sleep_pressure();
+    let bio_fatigue = endocrine.biological_fatigue();
+
+    if emotion.anger > 0.6 && arousal > 0.6 {
+        return PetState::Angry;
+    }
+    if emotion.fear > 0.6 && arousal > 0.5 {
+        return PetState::Anxious;
+    }
+    if valence < -0.3 && arousal > 0.5 {
+        return PetState::Frustrated;
+    }
+    if emotion.fear > 0.4 || endocrine.cortisol > 0.62 || (valence < -0.2 && arousal > 0.4) {
+        return PetState::Worried;
+    }
+    if endocrine.is_resting || sp >= super::endocrine::SLEEP_GATE_ENTER_THRESHOLD {
+        return PetState::Sleepy;
+    }
+    if bio_fatigue > 62.0 {
+        return PetState::Tired;
+    }
+    if emotion.loneliness > 0.6 && relationship.intimacy < 0.4 {
+        return PetState::Lonely;
+    }
+    if arousal < 0.25 && valence < 0.0 {
+        return PetState::Bored;
+    }
+    if emotion.sadness > 0.5 {
+        return PetState::Sad;
+    }
+    if emotion.joy > 0.6 && arousal > 0.6 && bio_fatigue < 45.0 {
+        return PetState::Excited;
+    }
+    if emotion.joy > 0.5 && arousal > 0.5 {
+        return PetState::Playful;
+    }
+    if emotion.joy > 0.5 {
+        return PetState::Joyful;
+    }
+    if (emotion.closeness > 0.6 || endocrine.oxytocin > 0.68) && relationship.intimacy > 0.4 {
+        return PetState::Affectionate;
+    }
+    if (valence > 0.2 || endocrine.serotonin > 0.62) && arousal < 0.42 {
+        return PetState::Content;
+    }
+    if valence > 0.0 && arousal < 0.35 {
+        return PetState::Calm;
+    }
+    if (emotion.curiosity > 0.5 || endocrine.dopamine > 0.62) && arousal > 0.35 {
+        return PetState::Curious;
+    }
+    if relationship.intimacy > 0.3 && relationship.trust < 0.5 && needs.security > 0.45 {
+        return PetState::Shy;
+    }
+    PetState::Neutral
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

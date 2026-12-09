@@ -31,6 +31,15 @@ pub struct ThoughtSynthesisOutput {
     pub learning_updates: Vec<super::peer_learning::LearningUpdate>,
     #[serde(default, deserialize_with = "super::continuation::parse_request")]
     pub next_thought: Option<super::continuation::ContinuationRequest>,
+    /// 大脑统一主意图（安静共处 / 休息 / 私下探索 / 反思日记 / 与用户交流 / 与同伴交流）
+    #[serde(default)]
+    pub primary_intention: Option<super::executive::BrainIntentionKind>,
+    /// 角色自我规划的个人日程更新（有界容错）
+    #[serde(default, deserialize_with = "super::agenda::parse_updates")]
+    pub agenda_updates: Vec<super::agenda::AgendaUpdate>,
+    /// 自主情绪/精力自我调节（如深呼吸平复、进入休息）
+    #[serde(default)]
+    pub self_regulation: Option<super::executive::SelfRegulationIntent>,
 }
 pub fn default_social_urge() -> f32 { 0.5 }
 

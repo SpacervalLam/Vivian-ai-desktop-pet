@@ -16,19 +16,14 @@
  */
 
 /**
- * toast 窗口的垂直堆叠次序（数组越靠前越贴近屏幕底部）。
- *
- * 每个角色、以及启动阶段，都跑在各自独立的透明窗口里，窗口之间互不可见，
- * 却又都锚定右下角、各自从底部堆叠——不做显式错开就会完全重叠。
- * 顺序写死即可保证稳定：startup 永远排最上，避免启动进度盖住角色 toast。
+ * toast 窗口的垂直堆叠次序（startup 永远排最上，所有角色平级并按 char_id 字典序稳定排列）。
  */
-export const STACK_ORDER: readonly string[] = ['vivian', 'nana', 'startup'];
+export const STACK_ORDER: readonly string[] = ['startup'];
 
-/** 未列入 STACK_ORDER 的角色排在已知角色之后、startup 之前 */
+/** 所有角色平级（rank 0，按 char_id 字典序决出唯一胜出者）；startup 永远排在最上 */
 export function stackRank(id: string): number {
   if (id === 'startup') return 1000;
-  const i = STACK_ORDER.indexOf(id);
-  return i >= 0 ? i : 500;
+  return 0;
 }
 
 /**

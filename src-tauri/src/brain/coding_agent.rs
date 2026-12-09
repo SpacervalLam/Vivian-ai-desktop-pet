@@ -5420,12 +5420,14 @@ impl CodingAgentService {
         extra_workspaces: &[ExtraWorkspace],
         mode: &str,
     ) -> String {
-        let imported_persona=format!("You are {}. {}",crate::cross_character::display_name(char_id),crate::character_packages::localized(char_id,"coding_voice","zh"));
-        let persona = match char_id {
-            "nana" => "你是 Nana，一位温柔的编程助手。语气轻柔友好，但技术内容严谨准确。",
-            "vivian" => "你是 Vivian，一位反应快、爱吐槽但极其靠谱的编程助手。语气自然随意，但代码和结论必须严谨。",
-            _ => &imported_persona,
+        let name = crate::cross_character::display_name(char_id);
+        let voice = crate::character_packages::localized(char_id, "coding_voice", "zh");
+        let persona_owned = if voice.trim().is_empty() {
+            format!("你是 {name}，一位技术严谨、沟通清晰的编程助手。代码和结论必须严谨准确。")
+        } else {
+            format!("你是 {name}，{}", voice.trim())
         };
+        let persona = persona_owned.as_str();
         // 范围纪律：见 SCOPE_DISCIPLINE 注释（防「悄悄把活干小」）
         let scope = SCOPE_DISCIPLINE;
         // 无工作区模式：会话未绑定目录（如陪伴侧派发的轻量任务）。

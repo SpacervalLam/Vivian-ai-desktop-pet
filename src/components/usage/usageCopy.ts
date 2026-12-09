@@ -21,7 +21,17 @@ const zh = {
   modelHelp: '同名模型合并显示；历史记录没有服务商或 API Key 的独立维度。',
   choose: '选择记录查看每日趋势与完整 Token 明细',
   export: '导出明细 CSV', exportFailed: '导出失败，请重试。',
-  purpose: { current_thought: '当前想法', proactive_channel: '主动消息渠道判断', proactive_message: '主动消息正文', proactive_share: '主动分享', unattributed: '未归属用途' } as Record<string, string>,
+  purpose: {
+    current_thought: '当前想法', proactive_channel: '主动消息渠道判断', proactive_message: '主动消息正文', proactive_share: '主动分享',
+    tool_execution: '工具执行', tool_usage_evolution: '工具用法演化', result_reply_review: '工具结果回复复核', result_reply_eval: '工具结果回复评估',
+    dialogue_eval: '对话质量评估', route_capability_eval: '路由能力评估', execution_draft_audit: '执行草稿审查',
+    native_fc_text_fallback: '原生工具调用回退', blocked_execution_reply: '执行受阻回复', contextual_intent: '上下文意图判断',
+    reflection: '异步反思', attention_reflection: '注意力反思', self_profile: '自我画像更新',
+    work_callback: '工作回调', work_facts_review: '工作事实复核', spoken_assignment: '朗读内容分配',
+    learning_summary: '学习总结', learning_topics: '学习主题提取', peer_icebreaker: '同伴破冰',
+    meme_keywords: '热梗采集关键词', meme_summary: '热梗速览整理', app_semantics: '应用语义识别',
+    web_fetch_extract: '网页正文提取', quiet_transition: '安静过渡语', unattributed: '未归属用途',
+  } as Record<string, string>,
 };
 const en: typeof zh = {
   title: 'Local API usage', source: 'API-reported · local records', subtitle: 'See where your recorded model usage goes.',
@@ -46,7 +56,17 @@ const en: typeof zh = {
   modelHelp: 'Models with the same name are combined. Historical records do not distinguish providers or API keys.',
   choose: 'Select a row to review daily usage and all token categories',
   export: 'Export details CSV', exportFailed: 'Export failed. Please retry.',
-  purpose: { current_thought: 'Current thought', proactive_channel: 'Proactive channel decision', proactive_message: 'Proactive message', proactive_share: 'Proactive sharing', unattributed: 'Unattributed purpose' },
+  purpose: {
+    current_thought: 'Current thought', proactive_channel: 'Proactive channel decision', proactive_message: 'Proactive message', proactive_share: 'Proactive sharing',
+    tool_execution: 'Tool execution', tool_usage_evolution: 'Tool usage evolution', result_reply_review: 'Tool result reply review', result_reply_eval: 'Tool result reply evaluation',
+    dialogue_eval: 'Dialogue quality evaluation', route_capability_eval: 'Route capability evaluation', execution_draft_audit: 'Execution draft audit',
+    native_fc_text_fallback: 'Native tool-call text fallback', blocked_execution_reply: 'Blocked execution reply', contextual_intent: 'Contextual intent',
+    reflection: 'Async reflection', attention_reflection: 'Attention reflection', self_profile: 'Self profile update',
+    work_callback: 'Work callback', work_facts_review: 'Work facts review', spoken_assignment: 'Spoken line assignment',
+    learning_summary: 'Learning summary', learning_topics: 'Learning topic extraction', peer_icebreaker: 'Peer icebreaker',
+    meme_keywords: 'Trending meme keywords', meme_summary: 'Trending meme summary', app_semantics: 'App semantics',
+    web_fetch_extract: 'Web page text extraction', quiet_transition: 'Quiet transition line', unattributed: 'Unattributed purpose',
+  },
 };
 const ja: typeof zh = { ...en,
   title: 'ローカル API 使用量', source: 'API の報告値 · ローカル記録', subtitle: '記録されたモデル使用量の内訳を確認できます。',
@@ -75,7 +95,17 @@ const ja: typeof zh = { ...en,
   routeHelp: 'ルートは要求されたモデルタスク、用途は呼び出しの目的です。両者が異なる場合があります。',
   modelHelp: '同名モデルは合算されます。過去の記録はプロバイダーや API キーを区別していません。',
   choose: '記録を選ぶと日別推移と全トークン内訳を確認できます', exportFailed: '出力に失敗しました。再試行してください。',
-  purpose: { current_thought: '現在の思考', proactive_channel: '自発的メッセージの経路判断', proactive_message: '自発的メッセージ', proactive_share: '自発的な共有', unattributed: '未分類用途' },
+  purpose: {
+    current_thought: '現在の思考', proactive_channel: '自発的メッセージの経路判断', proactive_message: '自発的メッセージ', proactive_share: '自発的な共有',
+    tool_execution: 'ツール実行', tool_usage_evolution: 'ツール利用の進化', result_reply_review: 'ツール結果返信の確認', result_reply_eval: 'ツール結果返信の評価',
+    dialogue_eval: '対話品質の評価', route_capability_eval: 'ルート能力の評価', execution_draft_audit: '実行草案の監査',
+    native_fc_text_fallback: 'ネイティブ関数呼び出しの代替', blocked_execution_reply: '実行不可時の返信', contextual_intent: '文脈からの意図判断',
+    reflection: '非同期リフレクション', attention_reflection: '注意の振り返り', self_profile: '自己像の更新',
+    work_callback: '作業コールバック', work_facts_review: '作業事実の確認', spoken_assignment: '読み上げ文の割当',
+    learning_summary: '学習のまとめ', learning_topics: '学習トピックの抽出', peer_icebreaker: '仲間への声かけ',
+    meme_keywords: 'ネット流行語のキーワード', meme_summary: 'ネット流行語のまとめ', app_semantics: 'アプリの意味理解',
+    web_fetch_extract: 'ウェブ本文の抽出', quiet_transition: '静かな移行の一言', unattributed: '未分類用途',
+  },
 };
 export const usageCopy = { zh, en, ja };
 export type UsageCopy = typeof zh;

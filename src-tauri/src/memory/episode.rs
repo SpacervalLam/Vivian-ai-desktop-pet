@@ -124,12 +124,27 @@ impl EpisodeStore {
         let mut emotion_curve: Vec<(f64, String)> = mood_tags.to_vec();
         emotion_curve.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
+        let self_participant = self
+            .path
+            .components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find_map(|w| {
+                (w[0].as_os_str() == "characters")
+                    .then(|| w[1].as_os_str().to_string_lossy().to_string())
+            })
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| {
+                let default_id = crate::character_packages::default_character_id();
+                if default_id.is_empty() { "assistant".to_string() } else { default_id }
+            });
+
         let episode = EpisodeIndex {
             episode_id,
             started_at,
             ended_at,
             topic,
-            participants: vec!["user".to_string(), "vivian".to_string()],
+            participants: vec!["user".to_string(), self_participant],
             summary,
             character_take: None,
             importance,

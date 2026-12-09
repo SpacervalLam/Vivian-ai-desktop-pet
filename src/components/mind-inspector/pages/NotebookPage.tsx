@@ -180,7 +180,7 @@ const CHARACTER_IDS: CharacterId[] = [...AVAILABLE_CHARACTER_IDS];
 const NotebookPage: React.FC<{ embedded?: boolean; compact?: boolean }> = ({ embedded = false, compact = false }) => {
   const { t, i18n } = useTranslation();
   const nav = useNavigation();
-  const [character, setCharacter] = useState<CharacterId>('vivian');
+  const [character, setCharacter] = useState<CharacterId>(() => CHARACTER_IDS[0] ?? '');
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // 标签筛选：单选，再次点击同一标签取消。null = 不筛选。

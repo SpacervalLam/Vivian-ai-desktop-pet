@@ -16,7 +16,7 @@ use crate::tools::types::{
 
 fn resolve_char_id(ctx: &ToolUseContext) -> String {
     if ctx.char_id.is_empty() {
-        "vivian".to_string()
+        crate::character_packages::default_character_id()
     } else {
         ctx.char_id.clone()
     }

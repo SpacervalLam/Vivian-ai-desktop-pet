@@ -16,7 +16,10 @@ pub use animation::{
     AnimationManager, AnimationStatistics, MotionCallback, MotionEventArgs,
     MotionPriority, MotionState,
 };
-pub use auto_trigger::{AutoExpressionTrigger, IdleStage, AUTO_TRIGGER, record_user_interaction, trigger_event, auto_trigger_tick, update_mood_state};
+pub use auto_trigger::{
+    auto_trigger_tick, auto_trigger_tick_with_biology, record_user_interaction, trigger_event,
+    update_mood_state, AutoExpressionTrigger, IdleStage, AUTO_TRIGGER,
+};
 pub use expression::{
     ExpressionChangeCallback, ExpressionManager, ExpressionStatistics, RevertCallback,
     DEFAULT_EXPRESSION,

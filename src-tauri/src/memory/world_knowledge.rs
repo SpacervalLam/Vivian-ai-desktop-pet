@@ -205,12 +205,29 @@ impl WorldKnowledgeEngine {
         None
     }
 
+    fn fact_visible_to(fact: &WorldFact, char_id: &str) -> bool {
+        if char_id.is_empty() {
+            return true;
+        }
+        fact.contributors
+            .iter()
+            .any(|c| c == char_id || c == "all" || c == "broadcast")
+    }
+
     /// 按 `importance * (1.0 + reinforcement_count as f64 * 0.1)` 加权降序取 top `limit` 条
     pub fn list_top(&self, limit: usize) -> Vec<WorldFact> {
+        self.list_top_for_character("", limit)
+    }
+
+    /// 按角色可见性过滤的 top `limit` 条世界事实：
+    /// 仅返回该角色亲自观察/贡献（`contributors` 含 `char_id`）或显式广播（`all`/`broadcast`）的事实，
+    /// 防止私聊中只告诉角色 A 的用户偏好泄漏给角色 B。
+    pub fn list_top_for_character(&self, char_id: &str, limit: usize) -> Vec<WorldFact> {
         let inner = self.inner.read();
         let mut scored: Vec<(f64, WorldFact)> = inner
             .facts
             .iter()
+            .filter(|f| Self::fact_visible_to(f, char_id))
             .map(|f| {
                 let score = f.importance * (1.0 + f.reinforcement_count as f64 * 0.1);
                 (score, f.clone())
@@ -237,7 +254,17 @@ impl WorldKnowledgeEngine {
     /// - [HouseRule] 用户工作时不要打扰 (importance: 0.7, reinforced: 1)
     /// ```
     pub fn format_for_prompt(&self, limit: usize, lang: &str) -> Option<String> {
-        let facts = self.list_top(limit);
+        self.format_for_prompt_for_character("", limit, lang)
+    }
+
+    /// 按角色隔离的 prompt 格式化：只注入该角色自身知晓或全员广播的世界事实。
+    pub fn format_for_prompt_for_character(
+        &self,
+        char_id: &str,
+        limit: usize,
+        lang: &str,
+    ) -> Option<String> {
+        let facts = self.list_top_for_character(char_id, limit);
         if facts.is_empty() {
             return None;
         }
@@ -611,5 +638,40 @@ mod tests {
         let s = engine.format_for_prompt_with_context(5, &[], "zh").unwrap();
         // 空关键词应回退到标准 top-N
         assert!(s.contains("用户喜欢原神"));
+    }
+
+    #[test]
+    fn test_world_knowledge_is_isolated_by_character_contributors() {
+        let mut vivian_private = make_fact(
+            "f_v",
+            "用户私下说喜欢草莓蛋糕",
+            WorldFactCategory::UserPreference,
+            0.9,
+            1.0,
+        );
+        vivian_private.contributors = vec!["vivian".to_string()];
+
+        let mut broadcast_rule = make_fact(
+            "f_all",
+            "大家晚上11点后保持安静",
+            WorldFactCategory::HouseRule,
+            0.8,
+            2.0,
+        );
+        broadcast_rule.contributors = vec!["broadcast".to_string()];
+
+        let engine = WorldKnowledgeEngine {
+            inner: RwLock::new(WorldKnowledgeInner {
+                facts: vec![vivian_private, broadcast_rule],
+            }),
+            persistence_path: PathBuf::from("test.json"),
+        };
+
+        let v_prompt = engine.format_for_prompt_for_character("vivian", 10, "zh").unwrap();
+        let n_prompt = engine.format_for_prompt_for_character("nana", 10, "zh").unwrap();
+        assert!(v_prompt.contains("草莓蛋糕"));
+        assert!(v_prompt.contains("保持安静"));
+        assert!(!n_prompt.contains("草莓蛋糕"), "Vivian 私聊得到的偏好不得泄漏给 Nana");
+        assert!(n_prompt.contains("保持安静"), "广播规则应对所有角色可见");
     }
 }

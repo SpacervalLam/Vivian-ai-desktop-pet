@@ -11,13 +11,18 @@
 //! - **候选词辅助**：LLM 根据当前日期生成补充查询词，实时泛查询仍是主要发现入口
 //! - **平台定向搜索**：通过 query 拼接 `site:bilibili.com` / `抖音` / `小红书` 修饰
 //! - **滚动周期**：从上次采集完成时刻起算 24 小时后再次触发
+//! - **跨角色共享**：同一天同一平台的整理结果（搜索 + LLM 总结）只做一次，
+//!   其他角色直接复用并写入自己的知识记忆，避免多角色重复付费
 //! - **持久化冷却**：`characters/<char_id>/meme_acquisition_state.json` 记录上次采集时间，
 //!   重启后若距上次 ≥ 24 小时则触发（延迟 2 分钟避免启动期争抢）
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::config::WebSearchConfig;
@@ -52,47 +57,9 @@ struct PlatformConfig {
     focus_hint: String,
 }
 
-/// Vivian 侧重平台：B 站 + 抖音
-fn vivian_platforms() -> Vec<PlatformConfig> {
-    vec![
-        PlatformConfig {
-            name: "bilibili".into(),
-            query_modifier: "site:bilibili.com".into(),
-            focus_hint: "B站热门视频、二次元番剧梗、鬼畜、UP主热梗".into(),
-        },
-        PlatformConfig {
-            name: "douyin".into(),
-            query_modifier: "抖音".into(),
-            focus_hint: "抖音热门挑战、短视频梗、流行舞、热梗台词".into(),
-        },
-    ]
-}
-
-/// Nana 侧重平台：小红书 + 微博
-fn nana_platforms() -> Vec<PlatformConfig> {
-    vec![
-        PlatformConfig {
-            name: "xiaohongshu".into(),
-            query_modifier: "小红书".into(),
-            focus_hint: "小红书热门话题、生活穿搭、美食、情感热词".into(),
-        },
-        PlatformConfig {
-            name: "weibo".into(),
-            query_modifier: "site:weibo.com 微博热搜".into(),
-            focus_hint: "微博热搜话题、社会热点、明星娱乐、流行语".into(),
-        },
-    ]
-}
-
-
-
-/// 按角色 ID 获取平台配置
+/// 按角色 ID 获取平台配置（全部来自角色包 `platforms.json`）
 fn platforms_for(char_id: &str) -> Vec<PlatformConfig> {
-    match char_id.to_ascii_lowercase().as_str() {
-        "vivian" => vivian_platforms(),
-        "nana" => nana_platforms(),
-        _ => serde_json::from_str(crate::character_packages::text(char_id,"platforms.json")).unwrap_or_default(),
-    }
+    serde_json::from_str(crate::character_packages::text(char_id, "platforms.json")).unwrap_or_default()
 }
 
 /// 采集状态持久化结构
@@ -327,11 +294,47 @@ struct AcquisitionResult {
     acquired_count: usize,
 }
 
+/// 当天某个平台的热梗笔记。内容与角色无关，因此可以在角色之间复用。
+#[derive(Clone)]
+struct SharedDigest {
+    title: String,
+    content: String,
+}
+
+/// 当天已完成的平台笔记。键为 `日期|平台`，跨角色共享。
+static DIGESTS: Lazy<Mutex<HashMap<String, SharedDigest>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// 每个平台一把锁，保证同一平台当天只有第一个角色真正执行搜索与总结。
+static DIGEST_LOCKS: Lazy<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn digest_key(platform: &str) -> String {
+    format!("{}|{}", chrono::Local::now().format("%Y-%m-%d"), platform)
+}
+
+fn digest_lock(key: &str) -> Arc<Mutex<()>> {
+    let mut locks = DIGEST_LOCKS.lock().unwrap_or_else(|poison| poison.into_inner());
+    locks
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+async fn shared_digest(key: &str) -> Option<SharedDigest> {
+    DIGESTS.lock().await.get(key).cloned()
+}
+
+async fn store_digest(key: &str, digest: SharedDigest) {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut digests = DIGESTS.lock().await;
+    digests.retain(|k, _| k.starts_with(&today));
+    digests.insert(key.to_string(), digest);
+}
+
 /// 单次热梗采集主流程
 ///
 /// 1. LLM 生成补充候选词，同时保留日期化实时泛查询
 /// 2. 按角色平台配置拼接平台修饰搜索
-/// 3. LLM 总结搜索结果成知识文档
+/// 3. LLM 总结搜索结果成知识文档（同平台当天只总结一次，其他角色复用）
 /// 4. 写入 Knowledge 记忆（TTL=3 天，按日滚动刷新）
 async fn run_meme_acquisition(
     char_id: &str,
@@ -340,19 +343,33 @@ async fn run_meme_acquisition(
     web_search_config: &WebSearchConfig,
     proxy_url: &Option<String>,
 ) -> AcquisitionResult {
-    let platforms = platforms_for(char_id);
+    let platforms: Vec<PlatformConfig> = platforms_for(char_id)
+        .into_iter()
+        .take(MAX_PLATFORMS_PER_RUN)
+        .collect();
 
-    // LLM 候选词只做补充，不能作为采集入口。模型知识可能比搜索结果旧；即使
-    // 它想不出关键词，也要用日期化的泛查询发现当日真实内容。
-    let keywords = match generate_meme_keywords(router, char_id, &platforms).await {
-        Ok(kw) => kw,
-        Err(e) => {
-            tracing::warn!(
-                "[MemeAcquisition:{}] 生成候选关键词失败，继续使用实时泛查询: {}",
-                char_id,
-                e
-            );
-            Vec::new()
+    // 同一天同一平台的笔记只生成一次：先看其他角色是否已经采过。
+    let mut prefetched: Vec<Option<SharedDigest>> = Vec::with_capacity(platforms.len());
+    for platform in &platforms {
+        prefetched.push(shared_digest(&digest_key(&platform.name)).await);
+    }
+
+    // 所有目标平台都已被其他角色采集时，连候选词生成也一并省掉。
+    let keywords = if prefetched.iter().all(Option::is_some) {
+        Vec::new()
+    } else {
+        // LLM 候选词只做补充，不能作为采集入口。模型知识可能比搜索结果旧；即使
+        // 它想不出关键词，也要用日期化的泛查询发现当日真实内容。
+        match generate_meme_keywords(router, char_id, &platforms).await {
+            Ok(kw) => kw,
+            Err(e) => {
+                tracing::warn!(
+                    "[MemeAcquisition:{}] 生成候选关键词失败，继续使用实时泛查询: {}",
+                    char_id,
+                    e
+                );
+                Vec::new()
+            }
         }
     };
 
@@ -366,120 +383,160 @@ async fn run_meme_acquisition(
     let mut summaries: Vec<String> = Vec::new();
 
     // Step 2 + 3 + 4: 按平台搜索 + LLM 总结 + 入库
-    for platform in platforms.iter().take(MAX_PLATFORMS_PER_RUN) {
-        // 泛查询负责发现“模型原本不知道的新梗”，候选词只拓宽召回。年月进入
-        // query，降低旧盘点和营销搬运稿占据结果页的概率。
-        let month = chrono::Local::now().format("%Y年%m月").to_string();
-        let candidates = if keywords.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", keywords.join(" OR "))
-        };
-        let query = format!(
-            "{} {} 今日 最新 热梗 流行语 热门盘点{}",
-            platform.query_modifier, month, candidates
-        );
+    for (platform, cached) in platforms.iter().zip(prefetched) {
+        let key = digest_key(&platform.name);
+        let digest = match cached {
+            Some(digest) => {
+                tracing::info!(
+                    "[MemeAcquisition:{}] 平台 {} 复用今日已生成的热梗笔记：{}",
+                    char_id,
+                    platform.name,
+                    digest.title
+                );
+                digest
+            }
+            None => {
+                // 同一平台当天只允许一个角色执行搜索与总结，其余角色等待后复用。
+                let lock = digest_lock(&key);
+                let _guard = lock.lock().await;
+                if let Some(digest) = shared_digest(&key).await {
+                    tracing::info!(
+                        "[MemeAcquisition:{}] 平台 {} 复用今日已生成的热梗笔记：{}",
+                        char_id,
+                        platform.name,
+                        digest.title
+                    );
+                    digest
+                } else {
+                    // 泛查询负责发现“模型原本不知道的新梗”，候选词只拓宽召回。年月进入
+                    // query，降低旧盘点和营销搬运稿占据结果页的概率。
+                    let month = chrono::Local::now().format("%Y年%m月").to_string();
+                    let candidates = if keywords.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", keywords.join(" OR "))
+                    };
+                    let query = format!(
+                        "{} {} 今日 最新 热梗 流行语 热门盘点{}",
+                        platform.query_modifier, month, candidates
+                    );
 
-        tracing::info!(
-            "[MemeAcquisition:{}] 搜索平台 {}: {:?}",
-            char_id,
-            platform.name,
-            query
-        );
+                    tracing::info!(
+                        "[MemeAcquisition:{}] 搜索平台 {}: {:?}",
+                        char_id,
+                        platform.name,
+                        query
+                    );
 
-        // 先读真实平台内容，再用网页检索补充；语言语料与普通知识遵循同一来源偏好。
-        let platform_query = format!("{} 热梗 流行语 {}", month, keywords.join(" "));
-        let primary = super::platform_learning::platform_sources(char_id, &platform.name,
-            &platform_query, 3).await.unwrap_or_default();
-        let results = if primary.iter().any(crate::discovery::learning_policy::has_reading) {
-            primary
-        } else {
-            let request = WebSearchRequest::new(&query).with_max_results(SEARCH_RESULTS_PER_PLATFORM);
-            let mut fallback = WebSearchService::shared()
-                .search(&request, Some(web_search_config), proxy_url.as_deref()).await
-                .map(|result| result.sources).unwrap_or_default();
-            super::platform_learning::enrich_sources(&mut fallback).await;
-            crate::discovery::learning_policy::merge_sources(primary, fallback, SEARCH_RESULTS_PER_PLATFORM)
-        };
-        if results.is_empty() {
-            tracing::info!(
-                "[MemeAcquisition:{}] 平台 {} 无搜索结果，跳过",
-                char_id,
-                platform.name
-            );
-            continue;
-        }
-        super::platform_learning::reflect_on_sources(char_id, &results);
-
-        // LLM 总结搜索结果
-        match summarize_meme_results(router, char_id, &platform.name, &keywords, &results).await {
-            Ok((title, content)) if !content.is_empty() => {
-                let tags = vec![
-                    "meme".to_string(),
-                    "trending".to_string(),
-                    "sns".to_string(),
-                    platform.name.to_string(),
-                ];
-                match memory
-                    .add_knowledge_document(
-                        &title,
-                        &content,
-                        tags,
-                        "meme_acquisition",
-                        Some(3), // TTL=3 天，避免上周用法长期污染当前语境
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        if let Some(brain) = crate::character_registry::get_brain(char_id) {
-                            brain.mind.own_life.record_discovery(
-                                crate::mind::own_life::LifeEventKind::Trend,
-                                &title,
-                                &content,
-                                vec![platform.name.to_string()],
-                                chrono::Utc::now().timestamp(),
-                            );
-                        }
-                        acquired += 1;
-                        summaries.push(format!("「{}」", title));
+                    // 先读真实平台内容，再用网页检索补充；语言语料与普通知识遵循同一来源偏好。
+                    let platform_query = format!("{} 热梗 流行语 {}", month, keywords.join(" "));
+                    let primary = super::platform_learning::platform_sources(char_id, &platform.name,
+                        &platform_query, 3).await.unwrap_or_default();
+                    let results = if primary.iter().any(crate::discovery::learning_policy::has_reading) {
+                        primary
+                    } else {
+                        let request = WebSearchRequest::new(&query).with_max_results(SEARCH_RESULTS_PER_PLATFORM);
+                        let mut fallback = WebSearchService::shared()
+                            .search(&request, Some(web_search_config), proxy_url.as_deref()).await
+                            .map(|result| result.sources).unwrap_or_default();
+                        super::platform_learning::enrich_sources(&mut fallback).await;
+                        crate::discovery::learning_policy::merge_sources(primary, fallback, SEARCH_RESULTS_PER_PLATFORM)
+                    };
+                    if results.is_empty() {
                         tracing::info!(
-                            "[MemeAcquisition:{}] 平台 {} 热梗入库：{}（来源 {} 条搜索结果）",
+                            "[MemeAcquisition:{}] 平台 {} 无搜索结果，跳过",
                             char_id,
-                            platform.name,
-                            title,
-                            results.len()
+                            platform.name
                         );
+                        continue;
                     }
-                    Err(e) => {
-                        tracing::warn!(
-                            "[MemeAcquisition:{}] 平台 {} 热梗入库失败: {}",
-                            char_id,
-                            platform.name,
-                            e
-                        );
+                    super::platform_learning::reflect_on_sources(char_id, &results);
+
+                    // LLM 总结搜索结果
+                    match summarize_meme_results(router, char_id, &platform.name, &keywords, &results).await {
+                        Ok((title, content)) if !content.is_empty() => {
+                            let digest = SharedDigest { title, content };
+                            store_digest(&key, digest.clone()).await;
+                            tracing::info!(
+                                "[MemeAcquisition:{}] 平台 {} 热梗笔记已生成，可供其他角色复用（来源 {} 条搜索结果）",
+                                char_id,
+                                platform.name,
+                                results.len()
+                            );
+                            digest
+                        }
+                        Ok(_) => {
+                            tracing::info!(
+                                "[MemeAcquisition:{}] 平台 {} LLM 总结为空，跳过",
+                                char_id,
+                                platform.name
+                            );
+                            continue;
+                        }
+                        Err(e @ (VivianError::ProviderHttp { .. } | VivianError::Provider(_)))
+                            if classify_llm_error(&e) == LlmErrorKind::ContentPolicy =>
+                        {
+                            tracing::info!(
+                                "[MemeAcquisition:{}] 平台 {} 的总结请求触发上游内容审核，跳过: {}",
+                                char_id,
+                                platform.name,
+                                e
+                            );
+                            continue;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "[MemeAcquisition:{}] 平台 {} LLM 总结失败: {}",
+                                char_id,
+                                platform.name,
+                                e
+                            );
+                            continue;
+                        }
                     }
                 }
             }
+        };
+
+        // 每个角色都写入自己的一份知识记忆（同一份内容，TTL=3 天）。
+        let tags = vec![
+            "meme".to_string(),
+            "trending".to_string(),
+            "sns".to_string(),
+            platform.name.to_string(),
+        ];
+        match memory
+            .add_knowledge_document(
+                &digest.title,
+                &digest.content,
+                tags,
+                "meme_acquisition",
+                Some(3), // TTL=3 天，避免上周用法长期污染当前语境
+            )
+            .await
+        {
             Ok(_) => {
+                if let Some(brain) = crate::character_registry::get_brain(char_id) {
+                    brain.mind.own_life.record_discovery(
+                        crate::mind::own_life::LifeEventKind::Trend,
+                        &digest.title,
+                        &digest.content,
+                        vec![platform.name.to_string()],
+                        chrono::Utc::now().timestamp(),
+                    );
+                }
+                acquired += 1;
+                summaries.push(format!("「{}」", digest.title));
                 tracing::info!(
-                    "[MemeAcquisition:{}] 平台 {} LLM 总结为空，跳过",
-                    char_id,
-                    platform.name
-                );
-            }
-            Err(e @ (VivianError::ProviderHttp { .. } | VivianError::Provider(_)))
-                if classify_llm_error(&e) == LlmErrorKind::ContentPolicy =>
-            {
-                tracing::info!(
-                    "[MemeAcquisition:{}] 平台 {} 的总结请求触发上游内容审核，跳过: {}",
+                    "[MemeAcquisition:{}] 平台 {} 热梗入库：{}",
                     char_id,
                     platform.name,
-                    e
+                    digest.title
                 );
             }
             Err(e) => {
                 tracing::warn!(
-                    "[MemeAcquisition:{}] 平台 {} LLM 总结失败: {}",
+                    "[MemeAcquisition:{}] 平台 {} 热梗入库失败: {}",
                     char_id,
                     platform.name,
                     e
@@ -521,13 +578,7 @@ async fn generate_meme_keywords(
         .map(|p| format!("- {}：{}", p.name, p.focus_hint))
         .collect();
 
-    let char_persona = match char_id {
-        "vivian" => "网络少女、傲娇、二次元爱好者，经常玩梗、追番、刷B站抖音",
-        "nana" => "温柔大姐姐，关注生活、美食、穿搭、情感话题，会刷小红书微博",
-
-
-        _ => crate::character_packages::localized(char_id,"meme_voice","zh"),
-    };
+    let char_persona = crate::character_packages::localized(char_id, "meme_voice", "zh");
 
     let system = format!(
         "你是角色 {}（{}）。\n\

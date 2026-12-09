@@ -462,7 +462,7 @@ impl BrainChatChain {
             .with_advisor(Arc::new(LoggingAdvisor::new("brain_chat")))
             .with_advisor(Arc::new(RateLimitAdvisor::new(
                 rate_limiter_registry,
-                "vivian",
+                char_id,
             )))
             .with_advisor(Arc::new(Re2Advisor::new()))
             .with_advisor(Arc::new(LoopDetectionAdvisor::new(8, 1)))

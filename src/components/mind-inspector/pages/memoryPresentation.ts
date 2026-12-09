@@ -1,4 +1,4 @@
-import { characterName, isCharacterId, isOriginalCharacterId, type CharacterId } from '../../../characters.js';
+import { CHARACTER_IDS, characterName, isCharacterId, type CharacterId } from '../../../characters.js';
 import { recordText } from '../../../i18n/records.js';
 
 export type MemoryRecord = {
@@ -40,7 +40,7 @@ const speakerName = (value: string, character: Character) => {
   const key = value.trim().toLowerCase();
   if (key === 'i' || key === 'me') return characterName(character);
   if (key === 'user') return '用户';
-  if (isCharacterId(key) || isOriginalCharacterId(key)) return characterName(key);
+  if (isCharacterId(key)) return characterName(key);
   return value.trim();
 };
 
@@ -168,7 +168,7 @@ export const conversationThreads = (records: ConversationRecord[], character: Ch
 export type UnifiedThread = RecentThread & { owner: Character; sourceIds: string[] };
 type OwnedConversation = { record: ConversationRecord; owner: Character };
 const privatePetConversation = (record: ConversationRecord) => record.participants.length === 2
-  && record.participants.every(participant => isCharacterId(participant) || isOriginalCharacterId(participant));
+  && record.participants.every(participant => isCharacterId(participant));
 const sameSpeech = (a: ConversationRecord['turns'][number], b: ConversationRecord['turns'][number]) =>
   a.speaker === b.speaker && a.listener === b.listener && a.text === b.text
   && JSON.stringify(a.sticker) === JSON.stringify(b.sticker);
@@ -180,7 +180,8 @@ const mirroredTurn = (a: ConversationRecord['turns'][number], b: ConversationRec
 /** Merge owned histories by speech identity, keeping each original source addressable. */
 export function unifiedConversationThreads(primary: ConversationRecord[], others: ConversationRecord[], language = 'zh-CN'): UnifiedThread[] {
   const groups: OwnedConversation[][] = [];
-  for (const entry of [...primary, ...others].map(record => ({ record, owner: record.owner ?? 'vivian' as const }))) {
+  const fallbackOwner = CHARACTER_IDS[0] ?? '';
+  for (const entry of [...primary, ...others].map(record => ({ record, owner: record.owner ?? fallbackOwner }))) {
     const room = isRoomConversation(entry.record);
     if (!room && !privatePetConversation(entry.record)) {
       groups.push([entry]);

@@ -591,13 +591,12 @@ where
     }
 }
 
-fn reaction_voice(char_id: &str) -> &'static str {
-    match char_id.to_ascii_lowercase().as_str() {
-        "nana" => "用温柔的疑问或轻轻应声接住这份注意；即使想让对方停一停，也轻声说明自己的界限，不责问。",
-        "deepseek" => "用放松、直接的语气接住；好奇就顺势问一句，害羞时轻轻带过，不装可爱也不敷衍。",
-        "claude" => "用从容、准确的语气接住；被突然注意时可以克制地停顿一下，保持礼貌和边界，不夸张卖萌。",
-        _ => "可以有一点突然被注意到的惊讶；害羞时短促地别扭一下，暖意仍可感受到。没有羞涩的情境就正常回应，不靠训人或贬低用户表现傲娇。",
+fn reaction_voice(char_id: &str, lang: &str) -> String {
+    let packaged = crate::character_packages::localized(char_id, "reaction_voice", lang).trim();
+    if !packaged.is_empty() {
+        return packaged.to_string();
     }
+    "用自然、贴合自己性格的语气接住这份注意；需要对方停一停时平静说明自己的界限，不责问也不敷衍。".to_string()
 }
 
 /// 组装极简 prompt：精简人设 + 低权重历史 + 本次动作。
@@ -639,7 +638,7 @@ fn build_reaction_messages(
         };
 
     let persona = build_tool_minimal_identity(char_id, lang);
-    let voice = reaction_voice(char_id);
+    let voice = reaction_voice(char_id, lang_norm);
     let system = format!(
         "{persona}\n\n{task_heading}\n\
         用户刚刚操作了你的桌宠形象。这是可选的轻反馈，不是被冒犯或需要审问的证据。\n\
@@ -700,7 +699,7 @@ fn build_visual_relay_messages(
     };
 
     let persona = build_tool_minimal_identity(char_id, lang);
-    let voice = reaction_voice(char_id);
+    let voice = reaction_voice(char_id, lang_norm);
     let system = format!(
         "{persona}\n\n{task_heading}\n\
         用户刚刚让你看了他的屏幕截图，识图模型已经给出客观分析。\n\

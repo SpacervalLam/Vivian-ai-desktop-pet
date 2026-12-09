@@ -98,7 +98,7 @@ pub async fn topic_sources(
     proxy: Option<&str>,
 ) -> Vec<WebSearchSource> {
     let platform = learning_policy::primary_platform(char_id);
-    let primary = match platform_sources(char_id, platform, topic, limit.min(3)).await {
+    let primary = match platform_sources(char_id, &platform, topic, limit.min(3)).await {
         Ok(sources) => sources,
         Err(error) => {
             tracing::info!(

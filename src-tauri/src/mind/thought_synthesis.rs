@@ -33,6 +33,11 @@ fn thought_output_schema() -> serde_json::Value {
                 "type": "string",
                 "description": "First-person sentence describing what you're thinking/feeling right now"
             },
+            "primary_intention": {
+                "type": "string",
+                "enum": ["quiet_presence", "rest_and_recover", "private_explore", "reflect_and_journal", "engage_user", "engage_peer"],
+                "description": "Your genuine primary self-directed intention right now. quiet_presence is the healthy default; choose rest_and_recover when sleepy/stressed, private_explore when genuinely curious about a topic, reflect_and_journal for private introspection, or engage_user/engage_peer ONLY when conversation_intent is grounded."
+            },
             "social_urge": {
                 "type": "number",
                 "minimum": 0.0,
@@ -46,11 +51,21 @@ fn thought_output_schema() -> serde_json::Value {
             "conversation_key": { "type": "string", "description": "Stable semantic identity of the point, reused for paraphrases; do not encode the clock or a random id" },
             "conversation_event_id": { "type": "string", "description": "Id of the provided scene event motivating this turn, or empty string; never invent one" },
             "conversation_evidence": { "type": "string", "description": "Exact short quote from the provided source, including a personal_thought record for thought_thread; empty for greeting or silence" },
+            "agenda_updates": super::agenda::update_schema(),
+            "self_regulation": {
+                "type": "object",
+                "properties": {
+                    "calm": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "enter_rest": { "type": "boolean" }
+                },
+                "required": ["calm", "enter_rest"],
+                "additionalProperties": false
+            },
             "thread_updates": super::thought_threads::update_schema(),
             "learning_updates": super::peer_learning::update_schema(),
             "next_thought": super::continuation::request_schema()
         },
-        "required": ["thought", "social_urge", "conversation_intent", "conversation_source", "conversation_topic", "conversation_evidence", "conversation_reason", "conversation_key", "conversation_event_id", "thread_updates", "learning_updates", "next_thought"],
+        "required": ["thought", "primary_intention", "social_urge", "conversation_intent", "conversation_source", "conversation_topic", "conversation_evidence", "conversation_reason", "conversation_key", "conversation_event_id", "agenda_updates", "self_regulation", "thread_updates", "learning_updates", "next_thought"],
         "additionalProperties": false
     })
 }
@@ -238,6 +253,12 @@ pub struct ThoughtContext<'a> {
     pub activity_kind: ActivityKind,
     pub activity_context: &'a str,
     pub top_attention: Option<&'a str>,
+    /// 自然语言生物躯体/内感受描述（严禁含原始激素浮点数）
+    pub interoception: &'a str,
+    /// 当前大脑主意图与个人自排日程上下文
+    pub executive_context: &'a str,
+    /// 真实数字生活脉搏摘要（可选）
+    pub own_life_pulse: Option<&'a str>,
     /// 世界事实基线 —— 注入可观察真实状态，避免 LLM 靠人设补全生活细节
     pub world_brief: &'a WorldBrief,
     /// Recent actual dialogue, time since speech and ignored-message state.
@@ -376,8 +397,24 @@ pub async fn synthesize_with_llm(
         .map(|s| format!("{}\n", s))
         .unwrap_or_default();
 
+    let interoception_section = if ctx.interoception.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", ctx.interoception.trim())
+    };
+    let executive_section = if ctx.executive_context.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", ctx.executive_context.trim())
+    };
+    let own_life_section = ctx
+        .own_life_pulse
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("{}\n", s.trim()))
+        .unwrap_or_default();
+
     let user_prompt = format!(
-        "{world_section}{temporal_section}{label_activity}: {activity}\n{label_emotion}: {emotion}\n{label_need}: {need_lbl} ({need_pct:.0}%)\n{label_focus}: {focus}\n{label_dialogue}:\n{dialogue}\n{label_thoughts}:\n{thoughts}",
+        "{world_section}{temporal_section}{interoception_section}{executive_section}{own_life_section}{label_activity}: {activity}\n{label_emotion}: {emotion}\n{label_need}: {need_lbl} ({need_pct:.0}%)\n{label_focus}: {focus}\n{label_dialogue}:\n{dialogue}\n{label_thoughts}:\n{thoughts}",
         label_activity = label_activity,
         label_emotion = label_emotion,
         label_need = label_need,
@@ -393,6 +430,9 @@ pub async fn synthesize_with_llm(
         thoughts = thought_section,
         world_section = world_section,
         temporal_section = temporal_section,
+        interoception_section = interoception_section,
+        executive_section = executive_section,
+        own_life_section = own_life_section,
     );
 
     // 主提示词按界面语言选档（与其它语气规则同一分发器），语言规则只补书写要求。
@@ -454,6 +494,9 @@ fn parse_thought_output(raw: &str, max_len: usize) -> VivianResult<ThoughtSynthe
                     thread_updates: parsed.thread_updates.into_iter().take(2).collect(),
                     learning_updates: parsed.learning_updates.into_iter().take(2).collect(),
                     next_thought: parsed.next_thought,
+                    primary_intention: parsed.primary_intention,
+                    agenda_updates: parsed.agenda_updates.into_iter().take(2).collect(),
+                    self_regulation: parsed.self_regulation,
                 });
             }
         }
@@ -482,6 +525,9 @@ fn parse_thought_output(raw: &str, max_len: usize) -> VivianResult<ThoughtSynthe
         thread_updates: Vec::new(),
         learning_updates: Vec::new(),
         next_thought: None,
+        primary_intention: None,
+        agenda_updates: Vec::new(),
+        self_regulation: None,
     })
 }
 
@@ -604,6 +650,14 @@ pub async fn refresh_current_thought(
     world_brief.user_presence = if user_present { UserPresence::Present } else { UserPresence::Away };
     world_brief.active_goals = mind.user_goals.active_briefs(3);
 
+    let now_i64 = snapshot_at as i64;
+    let social_battery = mind.own_life.social_battery();
+    let interoception = mind
+        .psychology
+        .describe_interoception(social_battery, language);
+    let executive_context = mind.executive.render_for_thought(now_i64, language);
+    let own_life_pulse = mind.own_life.format_for_prompt(language, now_i64);
+
     let ctx = ThoughtContext {
         character_id: &mind.char_id,
         persona_context,
@@ -613,6 +667,9 @@ pub async fn refresh_current_thought(
         activity_kind: activity.kind,
         activity_context: &activity.context,
         top_attention,
+        interoception: &interoception,
+        executive_context: &executive_context,
+        own_life_pulse: own_life_pulse.as_deref(),
         world_brief: &world_brief,
         conversation_context,
     };

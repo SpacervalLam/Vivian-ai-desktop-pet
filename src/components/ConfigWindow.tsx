@@ -2053,7 +2053,7 @@ const ConfigWindow: React.FC = () => {
       await invoke('set_tts_config', { config: ttsConfig, characterId: ttsEditCharId ?? undefined });
       // 试听文案随界面语言切换，以便检验目标语种语音效果
       const lang = i18n.language;
-      const charName = characters.find((c) => c.id === ttsEditCharId)?.name ?? 'Vivian';
+      const charName = characters.find((c) => c.id === ttsEditCharId)?.name ?? ttsEditCharId;
       const sampleText =
         lang?.startsWith('en')
           ? `Hello, I'm ${charName}. Nice to meet you!`

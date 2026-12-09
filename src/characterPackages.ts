@@ -21,6 +21,9 @@ interface CharacterVisuals {
   notificationNotes?: [number, number];
   defaultSize?: CharacterPlacement;
   bottomDock?: CharacterPlacement;
+  idleRoutine?: 'sleep' | 'tend';
+  thinkingLoopStart?: number;
+  walkCycleTravelPx?: Partial<Record<'left' | 'right', number>>;
 }
 export interface CharacterPackageManifest {
   pending_update?: boolean;
@@ -47,7 +50,6 @@ export interface CharacterPackageStatus {
   errors?: string[];
   initialized?: string[];
   initializing?: boolean;
-  development_builtins?: string[];
 }
 
 function indexPackages(packages: LoadedPackage[]) {
@@ -71,10 +73,10 @@ let appliedRevision = 0;
 
 export async function initializeCharacterPackages(): Promise<void> {
   const revision = ++requestedRevision;
-  const { active, development_builtins } = await invoke<CharacterPackageStatus>('character_package_status');
+  const { active } = await invoke<CharacterPackageStatus>('character_package_status');
   if (revision < appliedRevision) return;
   registry = indexPackages(active);
-  registerCharacters(active.map(pkg => pkg.manifest), development_builtins);
+  registerCharacters(active.map(pkg => pkg.manifest));
   appliedRevision = revision;
 }
 

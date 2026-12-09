@@ -4,7 +4,9 @@ import { conversationThreads, unifiedConversationThreads, sharedEventTimeline, i
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { registerCharacters } from '../src/characters.js';
+registerCharacters([{ id: 'vivian', name: 'Vivian' }, { id: 'nana', name: 'Nana' }]);
 const mobile = runInNewContext(readFileSync(new URL('../src-tauri/src/remote/frontend/memory-presentation.js', import.meta.url), 'utf8') + '; MemoryPresentation;');
+mobile.registerCharacters([{ id: 'vivian', name: 'Vivian' }, { id: 'nana', name: 'Nana' }]);
 const base = { id: 'old', content: '原文', memory_type: 'long_term', importance: .7, created_at: 1, tags: ['topic_summary'] };
 assert.equal(isMemoryFact(base), false);
 assert.equal(isMemorySummary(base), false);

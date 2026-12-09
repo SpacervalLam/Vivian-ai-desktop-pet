@@ -1,4 +1,4 @@
-import { characterName, isCharacterId } from '../characters';
+import { CHARACTER_IDS, characterName, isCharacterId } from '../characters';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, emit, type UnlistenFn } from '@tauri-apps/api/event';
@@ -61,11 +61,12 @@ const InputDialog: React.FC<InputDialogProps> = ({
   // - whisper → 和 xx 说悄悄话（按当前角色 ID 选择）
   // - 私聊模式 → 按当前角色 ID 选择对应占位文本
   const charId = characterIdProp ?? getCharacterId();
+  const resolvedCharId = isCharacterId(charId) ? charId : (CHARACTER_IDS[0] ?? '');
   const placeholderKey = broadcast
     ? 'input_dialog.placeholder_broadcast'
     : whisper
-      ? `input_dialog.whisper_${isCharacterId(charId) ? charId : 'vivian'}`
-      : `input_dialog.placeholder_${isCharacterId(charId) ? charId : 'vivian'}`;
+      ? `input_dialog.whisper_${resolvedCharId}`
+      : `input_dialog.placeholder_${resolvedCharId}`;
 
   useEffect(() => {
     setShow(visible);
@@ -443,7 +444,7 @@ const InputDialog: React.FC<InputDialogProps> = ({
 
   const canSend = value.trim().length > 0 || draftImages.length > 0;
 
-  const mode = broadcast ? 'broadcast' : isCharacterId(charId) ? charId : 'vivian';
+  const mode = broadcast ? 'broadcast' : (resolvedCharId || 'default');
   const name = broadcast ? t('input_dialog.broadcast_label', { defaultValue: '发言' }) : characterName(mode);
   return (
     <div className={'quick-compose-shell' + (standalone ? ' is-standalone' : '')}

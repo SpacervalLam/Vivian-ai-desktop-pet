@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react';
 import { CHIBI_CHARACTER_IDS } from '../chibi/motionRegistry';
+import { characterVisuals } from '../characterPackages';
 import { setCharacterId } from '../characterContext';
 import { ChibiPetCanvas, type ChibiPetCanvasHandle } from './ChibiPetCanvas';
 
@@ -7,8 +8,8 @@ export default function SkeletalRigPreview() {
   const petRef = useRef<ChibiPetCanvasHandle | null>(null);
   const character = useMemo(() => {
     const value = new URLSearchParams(window.location.search).get('character');
-    const id = value?.toLowerCase() ?? 'vivian';
-    return CHIBI_CHARACTER_IDS.includes(id) ? id : 'vivian';
+    const id = value?.toLowerCase() ?? '';
+    return CHIBI_CHARACTER_IDS.includes(id) ? id : (CHIBI_CHARACTER_IDS[0] ?? id);
   }, []);
   const previewScale = 2;
   setCharacterId(character);
@@ -90,8 +91,8 @@ export default function SkeletalRigPreview() {
         <button style={controlButtonStyle} type="button" onClick={() => petRef.current?.playMotion('sulk')}>
           生闷气
         </button>
-        <button style={controlButtonStyle} type="button" onClick={() => petRef.current?.playMotion(character === 'nana' ? 'tend' : 'sleep')}>
-          {character === 'nana' ? '浇花' : '入睡'}
+        <button style={controlButtonStyle} type="button" onClick={() => petRef.current?.playMotion(characterVisuals(character).idleRoutine ?? 'sleep')}>
+          {(characterVisuals(character).idleRoutine ?? 'sleep') === 'tend' ? '浇花' : '入睡'}
         </button>
         {(['deepseek', 'claude'].includes(character)) && [
           ['happy', '开心'], ['angry', '生气'], ['think', '思考'], ['smug', '得意'],

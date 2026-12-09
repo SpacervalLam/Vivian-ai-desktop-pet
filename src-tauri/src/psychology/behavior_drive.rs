@@ -205,6 +205,68 @@ impl RuleBasedDriveResolver {
 
         drive
     }
+
+    /// 融合神经内分泌（Panksepp 原始情感系统 + Borbély 睡眠压）的生物驱动解析。
+    ///
+    /// 作为 Damasio 躯体标记层：
+    /// - 高睡眠压（腺苷 + 褪黑素）强力提升 `rest`，同时自然压低 `approach` / `express` / `play`
+    /// - 高多巴胺 SEEKING 驱动 `explore` 与 `observe`（自己找感兴趣的事做，不必烦用户）
+    /// - 高皮质醇应激提升 `avoid` 与 `rest`，抑制强行社交
+    /// - 高催产素 + 低皮质醇温和滋养 `approach` / `help`
+    pub fn resolve_with_endocrine(
+        needs: &super::needs::NeedsState,
+        emotion: &super::emotion::EmotionState,
+        persona: &super::persona::PersonaProfile,
+        endocrine: &super::endocrine::EndocrineState,
+    ) -> BehaviorDrive {
+        let mut drive = Self::resolve(needs, emotion, persona);
+        let bio = endocrine.primary_drives();
+
+        // Borbély 睡眠压与生理休息需求
+        drive.rest = (drive.rest * 0.50 + bio.rest_pressure * 0.72).clamp(0.0, 1.0);
+        if endocrine.is_resting || bio.rest_pressure >= super::endocrine::SLEEP_GATE_ENTER_THRESHOLD {
+            drive.rest = drive.rest.max(0.78);
+            drive.approach *= 0.45;
+            drive.express *= 0.45;
+            drive.play *= 0.35;
+        }
+
+        // Panksepp SEEKING → 自主探索与静静观察
+        if bio.seeking > 0.50 {
+            let boost = (bio.seeking - 0.50) * 0.65;
+            drive.explore = (drive.explore + boost).clamp(0.0, 1.0);
+            drive.observe = (drive.observe + boost * 0.35).clamp(0.0, 1.0);
+        }
+
+        // Panksepp PLAY
+        if bio.play > 0.55 {
+            drive.play = (drive.play + (bio.play - 0.55) * 0.55).clamp(0.0, 1.0);
+        }
+
+        // Panksepp CARE / AFFILIATION
+        if bio.care > 0.55 {
+            drive.help = (drive.help + (bio.care - 0.55) * 0.45).clamp(0.0, 1.0);
+        }
+        if bio.affiliation > 0.58 {
+            drive.approach = (drive.approach + (bio.affiliation - 0.58) * 0.35).clamp(0.0, 1.0);
+        }
+
+        // HPA 轴应激/退缩：皮质醇高时抑制硬凑社交，转向回避或休息平复
+        if bio.withdrawal > 0.48 {
+            let w = (bio.withdrawal - 0.48) * 0.75;
+            drive.avoid = (drive.avoid + w).clamp(0.0, 1.0);
+            drive.rest = (drive.rest + w * 0.45).clamp(0.0, 1.0);
+            drive.approach *= (1.0 - w * 0.65).clamp(0.25, 1.0);
+            drive.express *= (1.0 - w * 0.55).clamp(0.30, 1.0);
+        }
+
+        // 血清素稳态充沛且未受应激：安安静静地观察共处是一种舒适的高优先级平衡态
+        if endocrine.serotonin > 0.58 && endocrine.cortisol < 0.35 {
+            drive.observe = (drive.observe + (endocrine.serotonin - 0.58) * 0.45).clamp(0.0, 1.0);
+        }
+
+        drive
+    }
 }
 
 #[cfg(test)]

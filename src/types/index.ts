@@ -148,6 +148,102 @@ export type MemoryDataSource =
 
 // Mind Inspector - 心智观察器数据结构
 
+/** 神经内分泌与双过程睡眠遥测快照 - 对应后端 psychology::endocrine::EndocrineSnapshot */
+export interface EndocrineSnapshot {
+  dopamine: number;
+  serotonin: number;
+  norepinephrine: number;
+  cortisol: number;
+  oxytocin: number;
+  melatonin: number;
+  adenosine: number;
+  is_resting: boolean;
+  chronotype_shift_hours: number;
+  sleep_pressure: number;
+  alertness: number;
+  pad: { pleasure: number; arousal: number; dominance: number };
+  drives: {
+    seeking: number;
+    care: number;
+    play: number;
+    rest_pressure: number;
+    withdrawal: number;
+    affiliation: number;
+  };
+  modulation: {
+    arousal_gain: number;
+    selection_threshold: number;
+    deliberation_depth: number;
+    social_openness: number;
+  };
+}
+
+/** 角色自我日程条目 - 对应后端 mind::agenda::AgendaBlock */
+export interface AgendaBlockView {
+  id: string;
+  kind: 'quiet_coexist' | 'rest' | 'explore' | 'reflect' | 'follow_up_later';
+  title: string;
+  rationale: string;
+  topic?: string | null;
+  created_at: number;
+  earliest_at: number;
+  expires_at: number;
+  duration_mins: number;
+  status: 'planned' | 'active' | 'completed' | 'deferred' | 'abandoned';
+}
+
+/** 角色统一大脑执行中枢快照 - 对应后端 mind::executive::ExecutiveSnapshot */
+export interface BrainExecutiveSnapshot {
+  active_intention: {
+    kind:
+      | 'quiet_presence'
+      | 'rest_and_recover'
+      | 'private_explore'
+      | 'reflect_and_journal'
+      | 'engage_user'
+      | 'engage_peer';
+    rationale: string;
+    topic?: string | null;
+    committed_at: number;
+    expires_at: number;
+    agenda_block_id?: string | null;
+    origin: string;
+  };
+  last_trigger?: unknown;
+  open_agenda: AgendaBlockView[];
+  recent_intentions: Array<{
+    kind: string;
+    rationale: string;
+    committed_at: number;
+  }>;
+  pending_explore_topic?: string | null;
+  pending_reflect_focus?: string | null;
+}
+
+/** 单条模型路由候选信息 */
+export interface ResolvedRouteCandidate {
+  route: string;
+  source: string;
+  model: string;
+}
+
+/** 单角色单任务的实时解析模型路由 */
+export interface ResolvedRouteInfo {
+  task_type: string;
+  character_id: string;
+  primary: ResolvedRouteCandidate | null;
+  fallback_chain: ResolvedRouteCandidate[];
+}
+
+/** 单角色大脑各核心链路的独立模型路由快照 */
+export interface CharacterModelRoutingSnapshot {
+  dialogue: ResolvedRouteInfo;
+  inner_monologue: ResolvedRouteInfo;
+  diary: ResolvedRouteInfo;
+  reflection: ResolvedRouteInfo;
+  memory: ResolvedRouteInfo;
+}
+
 /** 实时心智快照 - 对应后端 get_mind_state */
 export interface MindState {
   character_id: string;
@@ -156,6 +252,9 @@ export interface MindState {
   goals: Array<{ id: string; description: string; priority: number; active: boolean }>;
   current_thought: string;
   inner_monologue_enabled?: boolean;
+  endocrine?: EndocrineSnapshot;
+  executive?: BrainExecutiveSnapshot;
+  model_routing?: CharacterModelRoutingSnapshot;
 }
 
 /** 信念类别 - 对应后端 BeliefCategory */
@@ -200,6 +299,10 @@ export interface MoodState {
   valence: number;
   /** 唤醒度 0.0 ~ 1.0 */
   arousal: number;
+  /** 掌控感/自主度 0.0 ~ 1.0（PAD 第三轴） */
+  dominance?: number;
+  /** Borbély 双过程综合睡眠压 0.0 ~ 1.0 */
+  sleep_pressure?: number;
   /** 主导情绪标签（7 项 EmotionLabel 之一） */
   primary_emotion: string;
   /** 次要情绪标签 */

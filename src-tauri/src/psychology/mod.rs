@@ -31,6 +31,7 @@
 pub mod appraisal;
 pub mod behavior_drive;
 pub mod emotion;
+pub mod endocrine;
 pub mod homeostasis;
 pub mod interaction;
 pub mod manager;
@@ -49,12 +50,16 @@ pub mod snapshot;
 pub use appraisal::Appraisal;
 pub use behavior_drive::{BehaviorDrive, DriveSource, DriveLabel, RuleBasedDriveResolver};
 pub use emotion::{EmotionDeltas, EmotionLabel, EmotionState, EmotionVector8D};
+pub use endocrine::{
+    BiologicalSignal, Chronotype, CognitiveModulation, EndocrineSnapshot, EndocrineState,
+    EndocrineStimulus, PadProjection, PrimaryDrives,
+};
 pub use homeostasis::{EmotionSetPoints, HomeostasisEngine, NeedSetPoints, RecoveryRateProfile};
 pub use manager::{default_psychology_path, InteractionFeedback, PsychologyManager, PsychologyOutput};
-pub use mood::{compute_mood, MoodSnapshot};
+pub use mood::{compute_mood, compute_mood_with_endocrine, MoodSnapshot};
 pub use needs::{NeedDeltas, NeedsState};
 pub use persona::{AttachmentStyle, ExpressionHint, PersonaProfile, PersonaTraits};
-pub use pet_state::{compute_pet_state, PetState, StateMeta};
+pub use pet_state::{compute_pet_state, compute_pet_state_with_endocrine, PetState, StateMeta};
 pub use relationship::{
     permanent_strategy, temporary_strategy, MilestoneEntry, RelationshipDeltas, RelationshipEvent,
     RelationshipStage, RelationshipState, StageStrategy, TemporaryStage, EVENT_INTERACTION,

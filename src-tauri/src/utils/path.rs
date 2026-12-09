@@ -5,9 +5,14 @@ use std::path::PathBuf;
 /// 平台默认路径（Windows: %APPDATA%\Vivian，macOS: ~/Library/Application Support/Vivian，Linux: ~/.local/share/Vivian），
 /// 失败时回退到当前目录下的 `vivian_data`。
 pub fn get_user_data_dir() -> PathBuf {
-    #[cfg(test)]
+    // 测试脚本通过该变量隔离数据目录。集成测试以非 cfg(test) 方式链接本库，
+    // 所以这里不能放在 cfg(test) 内，否则隔离变量会被忽略。
     if let Some(directory) = std::env::var_os("VIVIAN_TEST_DATA_DIR") {
         return PathBuf::from(directory);
+    }
+    // 直接 cargo test 时没有隔离变量：退回按进程隔离的临时目录，绝不写入真实用户数据。
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("vivian-test-data-{}", std::process::id()));
     }
     #[cfg(target_os = "windows")]
     {

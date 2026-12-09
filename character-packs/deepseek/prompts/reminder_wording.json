@@ -1,0 +1,17 @@
+{
+  "zh": [
+    "到点了：{message}",
+    "提醒一下，{message}",
+    "别错过：{message}"
+  ],
+  "en": [
+    "Time's up: {message}",
+    "Quick reminder: {message}",
+    "Don't miss this: {message}"
+  ],
+  "ja": [
+    "時間だよ：{message}",
+    "リマインダー：{message}",
+    "今の予定：{message}"
+  ]
+}

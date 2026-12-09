@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::appraisal::Appraisal;
 use super::behavior_drive::BehaviorDrive;
 use super::emotion::EmotionState;
+use super::endocrine::EndocrineState;
 use super::needs::NeedsState;
 use super::persona::PersonaProfile;
 use super::relationship::RelationshipState;
@@ -32,6 +33,9 @@ pub struct PsychologySnapshot {
     pub needs: NeedsState,
     /// 情绪状态（动态，受 Homeostasis 调节）
     pub emotion: EmotionState,
+    /// 模拟生物神经内分泌与双过程睡眠状态（动态，ODE 持续演化）
+    #[serde(default)]
+    pub endocrine: EndocrineState,
     /// 关系状态（动态，每次互动更新）
     pub relationship: RelationshipState,
     /// 上一次 Appraisal（供 prompt 参考上下文）
@@ -53,6 +57,7 @@ impl Default for PsychologySnapshot {
             persona: PersonaProfile::default(),
             needs: NeedsState::default(),
             emotion: EmotionState::default(),
+            endocrine: EndocrineState::default(),
             relationship: RelationshipState::default(),
             last_appraisal: None,
             last_drive: None,

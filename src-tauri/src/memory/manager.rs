@@ -3111,13 +3111,21 @@ impl MemoryManagerInner {
             self.vector_store.delete_by_memory_id(&id);
         }
         self.rebuild_index();
-        crate::startup::emit_progress(60, 100, "正在嵌入种子记忆…");
-        if let Some(removed) = super::seed::retire_outdated_environment(&mut self.data.entries) {
-            for id in removed {
-                self.vector_store.delete_by_memory_id(&id);
+        // 环境预设只在“存在旧预设条目”或“角色确有预设文件”时才需要处理；
+        // 没有预设的角色（如 chatgpt）不必每次启动都空转一次文件解析与索引重建。
+        let has_environment_entries = self
+            .data
+            .entries
+            .iter()
+            .any(|m| m.metadata["source"] == "environment_preset");
+        if has_environment_entries || !Self::parse_environment_presets(char_id).is_empty() {
+            if let Some(removed) = super::seed::retire_outdated_environment(&mut self.data.entries) {
+                for id in removed {
+                    self.vector_store.delete_by_memory_id(&id);
+                }
+                self.seed_from_file(char_id);
+                self.rebuild_index();
             }
-            self.seed_from_file(char_id);
-            self.rebuild_index();
         }
 
         let after = super::entry_store::fingerprint_all(&self.data.entries);
@@ -3395,11 +3403,7 @@ impl MemoryManagerInner {
     /// 不预设用户任何信息。播种时统一标记 `source=environment_preset`，
     /// 与历史种子（`system_seed`）区分，供检索/调试识别。
     fn parse_environment_presets(char_id: &str) -> Vec<SeedSpec> {
-        let raw = match char_id {
-            "vivian" => include_str!("../../prompts/characters/vivian/environment_presets.md"),
-            "nana" => include_str!("../../prompts/characters/nana/environment_presets.md"),
-            _ => crate::character_packages::text(char_id, "environment_presets.md"),
-        };
+        let raw = crate::character_packages::text(char_id, "environment_presets.md");
         let mut specs = Self::parse_specs(raw);
         for spec in &mut specs {
             spec.source = "environment_preset".to_string();

@@ -1,19 +1,19 @@
 //! 角色自己的学习来源；与用户兴趣画像分开，优先级不排斥其他资料源。
 use crate::network::web::WebSearchSource;
 
-pub fn primary_platform(char_id: &str) -> &'static str {
-    if char_id.eq_ignore_ascii_case("nana") {
-        "xiaohongshu"
-    } else {
-        "bilibili"
-    }
+pub fn primary_platform(char_id: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "platforms.json"))
+        .ok()
+        .and_then(|v| v.as_array()?.first()?.get("name")?.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "bilibili".to_string())
 }
 
-pub fn source_guidance(char_id: &str) -> &'static str {
-    if primary_platform(char_id) == "xiaohongshu" {
-        "你的日常学习优先浏览小红书，围绕自己的人设兴趣与真实好奇心读笔记正文和评论；需要补充时再查其他来源。"
-    } else {
-        "你的日常学习优先浏览B站，围绕自己的人设兴趣与真实好奇心读视频字幕、弹幕和评论；需要补充时再查其他来源。"
+pub fn source_guidance(char_id: &str) -> String {
+    match primary_platform(char_id).as_str() {
+        "xiaohongshu" => "你的日常学习优先浏览小红书，围绕自己的人设兴趣与真实好奇心读笔记正文和评论；需要补充时再查其他来源。".to_string(),
+        "bilibili" => "你的日常学习优先浏览B站，围绕自己的人设兴趣与真实好奇心读视频字幕、弹幕和评论；需要补充时再查其他来源。".to_string(),
+        other => format!("你的日常学习优先浏览 {other}，围绕自己的人设兴趣与真实好奇心阅读正文和评论；需要补充时再查其他来源。"),
     }
 }
 

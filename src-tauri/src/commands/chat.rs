@@ -253,7 +253,7 @@ pub async fn send_message(
     };
     state.reset_generation_cancel(&char_id);
 
-    state.forward_route_fallback_events(true);
+    let _route_fallback_guard = state.enter_route_fallback_scope(&char_id);
 
     // ── 会话生命周期：获取或创建 User↔Agent 会话 ──
     let conv = crate::conversation::CONVERSATION_MANAGER
@@ -278,7 +278,7 @@ pub async fn send_message(
     let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&char_id);
     let result: VivianResult<AiResponse> = brain.think(&message, false).await;
     drop(_focus_lease);
-    state.forward_route_fallback_events(false);
+    drop(_route_fallback_guard);
 
     // ── 会话生命周期：think 完成后更新会话状态 + 意图判断 close 检测 ──
     {
@@ -1628,8 +1628,8 @@ async fn send_message_stream_impl(
 
     let emitter_guard = brain.stream_emitter_scope(emitter);
 
-    // 仅本次用户消息期间转发路由回退事件。
-    state.forward_route_fallback_events(true);
+    // 仅本次该角色前台用户消息期间转发路由回退事件，不波及其他角色后台大脑。
+    let _route_fallback_guard = state.enter_route_fallback_scope(&char_id);
     // ── World Model：从用户消息抽取预期回归时间 ──
     // 用户说"我去洗澡，20分钟" → ExpectationEngine 抽取 20min 预期，存入 UserEntityState。
     // 后续 proactive tick 检测到用户离开时，用此预期判断是否超时。
@@ -1676,7 +1676,7 @@ async fn send_message_stream_impl(
     // 文件/链接内容入库：fire-and-forget，不阻塞主对话流程。
     ingest_user_content(&brain, &message, file_metadata.as_ref());
 
-    state.forward_route_fallback_events(false);
+    drop(_route_fallback_guard);
 
     // 残余标签/括号旁白结算，必须在 emitter_guard drop 之前。
     flush_stream_tail(&app, &stream_id, &char_id, &channel_str, inline_scanner.as_ref(), paren_buffer.as_ref());
@@ -1904,12 +1904,12 @@ pub async fn wake_from_presence(
     brain.dialogue.set_channel("direct");
     brain.set_stream_emitter(Some(emitter));
 
-    state.forward_route_fallback_events(true);
+    let _route_fallback_guard = state.enter_route_fallback_scope(&char_id);
     // 获取焦点租约：唤醒 think 期间屏蔽其他角色的主动打断
     let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&char_id);
     let result: VivianResult<AiResponse> = brain.think(&message, true).await;
     drop(_focus_lease);
-    state.forward_route_fallback_events(false);
+    drop(_route_fallback_guard);
 
     brain.set_stream_emitter(None);
     brain.dialogue.set_channel("wechat");

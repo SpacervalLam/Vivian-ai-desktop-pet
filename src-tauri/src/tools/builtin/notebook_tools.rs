@@ -315,7 +315,7 @@ impl Tool for CreateNotebookTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let char_id = if ctx.char_id.is_empty() {
-            "vivian".to_string()
+            crate::character_packages::default_character_id()
         } else {
             ctx.char_id.clone()
         };
@@ -511,7 +511,7 @@ impl Tool for GetNotebookDetailTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let char_id = if ctx.char_id.is_empty() {
-            "vivian".to_string()
+            crate::character_packages::default_character_id()
         } else {
             ctx.char_id.clone()
         };
@@ -651,7 +651,7 @@ impl Tool for UpdateNotebookTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let char_id = if ctx.char_id.is_empty() {
-            "vivian".to_string()
+            crate::character_packages::default_character_id()
         } else {
             ctx.char_id.clone()
         };
@@ -825,7 +825,7 @@ impl Tool for ListNotebooksTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let char_id = if ctx.char_id.is_empty() {
-            "vivian".to_string()
+            crate::character_packages::default_character_id()
         } else {
             ctx.char_id.clone()
         };
@@ -987,7 +987,7 @@ impl Tool for ShareNotebookTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let char_id = if ctx.char_id.is_empty() {
-            "vivian".to_string()
+            crate::character_packages::default_character_id()
         } else {
             ctx.char_id.clone()
         };
@@ -1538,7 +1538,7 @@ impl Tool for CreateHtmlNoteTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let char_id = if ctx.char_id.is_empty() {
-            "vivian".to_string()
+            crate::character_packages::default_character_id()
         } else {
             ctx.char_id.clone()
         };

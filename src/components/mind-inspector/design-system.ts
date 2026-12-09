@@ -179,10 +179,11 @@ export const DURATION = {
   slower: 0.6,
 } as const;
 
-// === 角色配色（用于 Twin View 区分） ===
-export const CHARACTER_ACCENT: Record<string, string> = new Proxy<Record<string, string>>({
-  vivian: '#FFD60A', nana: '#C084FC',
-}, { get: (base, key: string) => base[key] ?? characterVisuals(key).accent ?? '#A192D7' });
+// === 角色配色（从角色包 presentation.accent 读取） ===
+export const CHARACTER_ACCENT: Record<string, string> = new Proxy<Record<string, string>>(
+  {},
+  { get: (_base, key: string) => characterVisuals(key).accent ?? '#A192D7' },
+);
 
 /** 心智观察器内容页（Claude 主题）的统一强调色：陶土橙。
     角色色 CHARACTER_ACCENT（黄 / 紫）留给聊天窗口；内容页统一用这一支，

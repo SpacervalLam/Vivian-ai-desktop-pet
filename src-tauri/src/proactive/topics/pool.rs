@@ -25,6 +25,16 @@ pub struct TopicPool {
 impl TopicPool {
     pub fn new() -> VivianResult<Self> {
         let dir = crate::utils::path::get_companion_shared_dir().join("proactive");
+        Self::with_dir(dir)
+    }
+
+    /// 按角色隔离的话题冷却池：读取 `<char_dir>/proactive/topics.json`。
+    pub fn for_character(char_id: &str) -> VivianResult<Self> {
+        let dir = crate::utils::path::get_companion_data_dir(char_id).join("proactive");
+        Self::with_dir(dir)
+    }
+
+    fn with_dir(dir: std::path::PathBuf) -> VivianResult<Self> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| VivianError::Memory(format!("创建主动对话目录失败: {e}")))?;
         let path = dir.join("topics.json");

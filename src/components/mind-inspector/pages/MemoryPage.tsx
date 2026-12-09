@@ -47,7 +47,7 @@ const layerOf = (item: MemoryRecord): Layer | null => {
 /* 事实层是「所有角色合并后的一张列表」（见 load() 的 flatMap），且群发消息会被
    每个角色各自抽取成一条内容相同的记录。卡片上不标归属，这些记录就长得一模
    一样，看起来像重复渲染。owner 使用 load() 写进 id 的角色前缀。 */
-const ownerOf = (item: MemoryRecord): Character => { const prefix = item.id.split(':')[0]; return isCharacterId(prefix) ? prefix : 'vivian'; };
+const ownerOf = (item: MemoryRecord): Character => { const prefix = item.id.split(':')[0]; return isCharacterId(prefix) ? prefix : (CHARACTER_IDS[0] ?? ''); };
 const ownerName = characterName;
 
 const memoryDateText = (value: number, language: string) => {
@@ -74,7 +74,7 @@ const MemoryPage: React.FC<{ initialLayer?: Layer; embedded?: boolean; refreshTo
   const localize = (value: string) => { const key = recordKeyForText(value); return key ? t(`records.${key}`) : value; };
   const displaySpeaker = (value: string) => value === '用户' ? t('records.user') : value === '大家' ? t('records.everyone') : value;
   const dateText = (value: number) => localize(memoryDateText(value, i18n.resolvedLanguage ?? i18n.language));
-  const character: Character = 'vivian';
+  const character: Character = CHARACTER_IDS[0] ?? '';
   const [layer, setLayer] = useState<Layer>(initialLayer);
   useEffect(() => { setLayer(initialLayer); }, [initialLayer]);
   const [query, setQuery] = useState('');

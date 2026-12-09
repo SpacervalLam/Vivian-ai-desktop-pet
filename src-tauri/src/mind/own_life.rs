@@ -179,53 +179,10 @@ pub struct OwnLifeSnapshot {
     pub peer_chats_today: u32,
 }
 
-/// 角色性格对电量/好奇心节律的微调参数
-struct TemperamentRhythm {
-    recharge_per_min: f32,
-    rest_recharge_per_min: f32,
-    curiosity_per_min: f32,
-    chat_drain_mult: f32,
-}
+use crate::character_behavior::TemperamentRhythm;
 
 fn temperament_for(char_id: &str) -> TemperamentRhythm {
-    match char_id.to_ascii_lowercase().as_str() {
-        "vivian" => TemperamentRhythm {
-            recharge_per_min: 0.032,
-            rest_recharge_per_min: 0.060,
-            curiosity_per_min: 0.015,
-            chat_drain_mult: 0.85,
-        },
-        "nana" => TemperamentRhythm {
-            recharge_per_min: 0.024,
-            rest_recharge_per_min: 0.055,
-            curiosity_per_min: 0.011,
-            chat_drain_mult: 1.0,
-        },
-        "deepseek" => TemperamentRhythm {
-            recharge_per_min: 0.022,
-            rest_recharge_per_min: 0.055,
-            curiosity_per_min: 0.016,
-            chat_drain_mult: 1.05,
-        },
-        "claude" => TemperamentRhythm {
-            recharge_per_min: 0.024,
-            rest_recharge_per_min: 0.055,
-            curiosity_per_min: 0.013,
-            chat_drain_mult: 1.0,
-        },
-        "chatgpt" => TemperamentRhythm {
-            recharge_per_min: 0.030,
-            rest_recharge_per_min: 0.055,
-            curiosity_per_min: 0.014,
-            chat_drain_mult: 0.9,
-        },
-        _ => TemperamentRhythm {
-            recharge_per_min: 0.025,
-            rest_recharge_per_min: 0.055,
-            curiosity_per_min: 0.012,
-            chat_drain_mult: 1.0,
-        },
-    }
+    crate::character_behavior::get_behavior(char_id).temperament
 }
 
 fn clip(text: &str, max_chars: usize) -> String {

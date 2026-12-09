@@ -214,14 +214,12 @@ fn sweep_factory_reset_dir(root: &std::path::Path) -> Result<(), String> {
     let selection = std::fs::read_to_string(&marker).map_err(|e| e.to_string())?;
     if selection == "remove-imported-characters" {
         // Run before any package snapshot or character state is initialized.
-        // Built-in Vivian and Nana are supplied by the app, never by this directory.
+        // Every character, starters included, is installed as a package, so no
+        // character keeps its local data across a reset that removes characters.
         remove_reset_character_path(&root.join("character-packages")).map_err(|e| e.to_string())?;
         if characters.is_dir() {
             for entry in std::fs::read_dir(&characters).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                if !matches!(entry.file_name().to_str(), Some("vivian" | "nana")) {
-                    remove_reset_character_path(&entry.path()).map_err(|e| e.to_string())?;
-                }
+                remove_reset_character_path(&entry.map_err(|e| e.to_string())?.path()).map_err(|e| e.to_string())?;
             }
         }
     }
@@ -389,7 +387,7 @@ pub fn exit_app(app: tauri::AppHandle) {
 /// 3. 等待 grace period（500ms），让已 spawn 的 LLM/记忆任务跑完或检测到标志。
 /// 4. 执行数据清空：每个角色 clear_all_memories + 全局 clear_common_memories。
 /// 5. 写入清扫标记并重启，在数据模块打开前清理明确的记忆路径。
-///    保留角色配置、声音配置、插件/MCP、待办与笔记；用量统计一并重置。
+///    保留声音配置、插件/MCP、待办与笔记；角色数据是否保留由标记决定，用量统计一并重置。
 #[tauri::command]
 pub async fn factory_reset(
     keep_imported_characters: Option<bool>,

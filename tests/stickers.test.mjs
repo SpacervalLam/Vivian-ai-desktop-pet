@@ -8,8 +8,8 @@ const bundle=async(entry)=>{const r=await build({stdin:{contents:`
 const {parseSticker,stickerSource,stickerCategory,stickerLabel,registerCharacters}=await bundle('src/components/stickers/stickers.ts');
 const {isVisibleChatMessage}=await bundle('src/utils/chatMessageContent.ts');
 const sticker={id:'vivian_happy_01',character_id:'vivian',version:'1',label:'开心',meaning:'轻松的喜悦'};
-// 内置角色由后端 `development_builtins` 声明，注册后才算可用角色。
-registerCharacters([], ['vivian', 'nana']);
+// 角色一律来自已安装的角色包，注册后才算可用角色。
+registerCharacters([{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
 assert.deepEqual(parseSticker(sticker),sticker);
 assert.equal(parseSticker({...sticker,id:'../outside'}),undefined);
 assert.equal(parseSticker({...sticker,character_id:'nana'}),undefined);

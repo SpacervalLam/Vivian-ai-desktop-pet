@@ -127,10 +127,10 @@ pub struct CharactersConfig {
     #[serde(default)]
     pub legacy_models_migrated: bool,
     /// 所有角色列表
-    #[serde(default = "default_characters")]
+    #[serde(default)]
     pub list: Vec<CharacterEntry>,
     /// 当前活跃角色 ID（点击选中的对话目标）
-    #[serde(default = "default_active_character")]
+    #[serde(default)]
     pub active_id: String,
 }
 
@@ -160,38 +160,9 @@ fn default_model_kind() -> String {
 
 fn default_characters_config() -> CharactersConfig {
     CharactersConfig {
-        list: default_characters(),
-        active_id: default_active_character(),
+        list: Vec::new(),
+        active_id: String::new(),
         legacy_models_migrated: false,
-    }
-}
-
-fn default_characters() -> Vec<CharacterEntry> {
-    let mut characters = vec![
-        CharacterEntry {
-            id: "nana".to_string(),
-            name: "Nana".to_string(),
-            model_dir: "Nana".to_string(),
-            model_kind: "sprite".to_string(),
-            default_online: true,
-        },
-        CharacterEntry {
-            id: "vivian".to_string(),
-            name: "Vivian".to_string(),
-            model_dir: "Vivian".to_string(),
-            model_kind: "sprite".to_string(),
-            default_online: true,
-        },
-    ];
-    characters.retain(|entry| crate::character_packages::development_builtin_ids().contains(&entry.id.as_str()));
-    characters
-}
-
-fn default_active_character() -> String {
-    if crate::character_packages::development_builtin_ids().contains(&"nana") {
-        "nana".to_string()
-    } else {
-        String::new()
     }
 }
 
@@ -1924,7 +1895,7 @@ pub struct ConfigManager {
 /// 已删除任务残留在用量报告与连通性测试里。
 fn ensure_task_routes(cfg: &mut AppConfig) {
     let packages = crate::character_packages::active();
-    cfg.characters.list.retain(|c| crate::character_packages::development_builtin_ids().contains(&c.id.as_str()) || packages.iter().any(|p| p.id == c.id));
+    cfg.characters.list.retain(|c| packages.iter().any(|p| p.id == c.id));
     for package in packages {
         if let Some(entry)=cfg.characters.list.iter_mut().find(|c|c.id==package.id) {
             entry.model_dir=package.id; entry.model_kind="sprite".into();
@@ -1933,12 +1904,12 @@ fn ensure_task_routes(cfg: &mut AppConfig) {
         }
     }
 
-    if cfg.characters.list.is_empty() { cfg.characters.list=default_characters(); }
     if !cfg.characters.list.iter().any(|c|c.id==cfg.characters.active_id) { cfg.characters.active_id=cfg.characters.list.first().map(|c|c.id.clone()).unwrap_or_default(); }
-    // Migrate the retired shared reply slot without overwriting either pet.
+    // Migrate the retired shared reply slot without overwriting any pet.
     if let Some(old)=cfg.routing_matrix.get("companion").filter(|route|!route.model.trim().is_empty()).cloned(){
-        for key in ["companion_vivian","companion_nana"] {
-            if cfg.routing_matrix.get(key).is_none_or(|route|route.model.trim().is_empty()) {cfg.routing_matrix.insert(key.into(),old.clone());}
+        for entry in &cfg.characters.list {
+            let key = format!("companion_{}", entry.id);
+            if cfg.routing_matrix.get(&key).is_none_or(|route|route.model.trim().is_empty()) {cfg.routing_matrix.insert(key,old.clone());}
         }
     }
     cfg.routing_matrix.insert("companion".into(),TaskRouteConfig::empty());
@@ -2456,25 +2427,19 @@ mod custom_instruction_tests {
 }
 
 #[cfg(test)]
-mod builtin_companion_migration_tests {
+mod companion_migration_tests {
     use super::*;
     #[test]
-    fn adds_new_companions_once_without_replacing_existing_config() {
+    fn factory_config_starts_without_characters_and_only_installed_packages_register() {
         let mut cfg = AppConfig::default();
-        cfg.characters.list.retain(|c| matches!(c.id.as_str(), "vivian" | "nana"));
-        cfg.characters.list[0].default_online = false;
-        let active = cfg.characters.active_id.clone();
+        assert!(cfg.characters.list.is_empty());
+        assert!(cfg.characters.active_id.is_empty());
         ensure_task_routes(&mut cfg);
         ensure_task_routes(&mut cfg);
         let packages = crate::character_packages::active();
-        let expected: std::collections::BTreeSet<&str> = ["vivian", "nana"].into_iter()
-            .chain(packages.iter().map(|p| p.id.as_str()))
-            .collect();
-        assert_eq!(cfg.characters.list.len(), expected.len());
-        assert!(!cfg.characters.list[0].default_online);
-        assert_eq!(cfg.characters.active_id, active);
+        assert_eq!(cfg.characters.list.len(), packages.len());
+        assert_eq!(cfg.characters.active_id, packages.first().map(|p| p.id.clone()).unwrap_or_default());
         for package in &packages {
-            if matches!(package.id.as_str(), "vivian" | "nana") { continue; }
             assert_eq!(cfg.characters.list.iter().filter(|c| c.id == package.id).count(), 1);
             assert!(cfg.routing_matrix.contains_key(&format!("companion_{}", package.id)));
         }

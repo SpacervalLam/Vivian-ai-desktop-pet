@@ -1497,7 +1497,9 @@ ConsolidationPipeline::run() 当前路径：
 
 | 文件 | 职责 |
 |------|------|
-| [`mind.rs`](src-tauri/src/mind/mind.rs) | `Mind` 结构体，聚合 BeliefStore / GoalStore / AttentionStore / UserGoalLedger / `social_urge: Arc<RwLock<f32>>`（角色"想主动搭话"的冲动强度，由 thought_synthesis 写入，proactive 读取做双向门控） |
+| [`mind.rs`](src-tauri/src/mind/mind.rs) | `Mind` 结构体，聚合 `BrainExecutive`（统一意图核心与个人自排日程）、`OwnLifeEngine`、BeliefStore / GoalStore / AttentionStore / UserGoalLedger / `social_urge` |
+| [`agenda.rs`](src-tauri/src/mind/agenda.rs) | 个人自排日程账本 `PersonalAgenda`（持久化至 `mind/agenda.json`，有界 ≤6 项）：支持角色自主规划与更新 `QuietCoexist` / `Rest` / `Explore` / `Reflect` / `FollowUpLater`，严禁编造线下物理出行 |
+| [`executive.rs`](src-tauri/src/mind/executive.rs) | 统一类人脑决策核心 `BrainExecutive`（Dual-Process + BDI）：System 1 连续监测神经内分泌与日程到期、自动执行 Borbély 睡眠门控；System 2 在完整意图谱系（`QuietPresence` / `RestAndRecover` / `PrivateExplore` / `ReflectAndJournal` / `EngageUser` / `EngagePeer`）中自主决策 |
 | [`attention.rs`](src-tauri/src/mind/attention.rs) | 注意力焦点管理 |
 | [`belief.rs`](src-tauri/src/mind/belief.rs) | 信念存储 |
 | [`belief_generator.rs`](src-tauri/src/mind/belief_generator.rs) | LLM 生成信念 |
@@ -1505,29 +1507,30 @@ ConsolidationPipeline::run() 当前路径：
 | [`current_activity.rs`](src-tauri/src/mind/current_activity.rs) | 当前活动状态（Talking/Focusing/Observing/Thinking 等） |
 | [`reasoning_trace.rs`](src-tauri/src/mind/reasoning_trace.rs) | 推理轨迹记录 |
 | [`temporal_context.rs`](src-tauri/src/mind/temporal_context.rs) | 时间关系合成器（零 LLM 调用合成关系型时间事实） |
-| [`thought_synthesis.rs`](src-tauri/src/mind/thought_synthesis.rs) | 当前想法合成：重要事件请求刷新至少间隔 90 秒；稳定时用户在场约 15 分钟、离开约 60 分钟兜底。一次调用输出 `thought`、`social_urge`、`conversation_intent`（含 source / topic / evidence / reason / key / event_id）以及 `thread_updates`、`learning_updates`、`next_thought`；intent 契约只写在 `current_thought.*` 与 JSON schema 各一次，用量标签为 `current_thought`，与独立的内心独白区分 |
+| [`thought_synthesis.rs`](src-tauri/src/mind/thought_synthesis.rs) | System 2 大脑深思合成：注入自然语言躯体内感受（零原始激素数值）与个人日程上下文；一次调用输出 `thought`、`primary_intention`、`agenda_updates`、`self_regulation`、`social_urge`、`conversation_intent`（含 source / topic / evidence / reason / key / event_id）以及 `thread_updates`、`learning_updates`、`next_thought`；intent 契约三语对称写在 `current_thought.*` 与 JSON schema |
 | [`user_cognition.rs`](src-tauri/src/mind/user_cognition.rs) | 用户认知 |
 | [`user_goals.rs`](src-tauri/src/mind/user_goals.rs) | 用户长期目标账本 |
 | [`working_memory.rs`](src-tauri/src/mind/working_memory.rs) | 工作记忆 |
 
-### psychology/ —— 心理学因果链
+### psychology/ —— 模拟生物神经内分泌与心理学因果链
 
-[`psychology/`](src-tauri/src/psychology) 实现五层因果链。
+[`psychology/`](src-tauri/src/psychology) 实现模拟生物内分泌与五层心理学融合因果链（详见 [`docs/NEURO_COGNITIVE_BRAIN_ARCHITECTURE.md`](docs/NEURO_COGNITIVE_BRAIN_ARCHITECTURE.md)）。
 
 ```
-Persona → Needs → Appraisal → Emotion → BehaviorDrive → 行为决策 + Mood + PetState
+Endocrine(DA/5-HT/NE/CORT/OXT + Borbély MEL/ADE) ↔ Persona/Needs/Appraisal/Emotion → BehaviorDrive / BrainExecutive → 行为与 Mood/PetState
 ```
 
 | 文件 | 职责 |
 |------|------|
-| [`manager.rs`](src-tauri/src/psychology/manager.rs) | `PsychologyManager` 主入口 |
-| [`persona.rs`](src-tauri/src/psychology/persona.rs) | 长期人格 |
+| [`endocrine.rs`](src-tauri/src/psychology/endocrine.rs) | 7 维神经内分泌 ODE 与 Borbély 双过程睡眠模型（Process S 腺苷清醒累积/休息清除 × Process C 褪黑素与皮质醇 24h 节律），含个体时型 `Chronotype`、Lövheim/PAD 投影、Panksepp 原始驱力、MicroPsi 认知调制（含生物 `social_openness`）与零数值自然语言内感受渲染 |
+| [`manager.rs`](src-tauri/src/psychology/manager.rs) | `PsychologyManager` 主入口（推进内分泌与稳态、处理刺激、发射跨阈值生物信号） |
+| [`persona.rs`](src-tauri/src/psychology/persona.rs) | 长期人格（调制心理稳态目标与生物基线/时型） |
 | [`needs.rs`](src-tauri/src/psychology/needs.rs) | 5 项需求 + set point + Homeostasis |
-| [`homeostasis.rs`](src-tauri/src/psychology/homeostasis.rs) | 平衡引擎 + 昼夜节律调制 |
+| [`homeostasis.rs`](src-tauri/src/psychology/homeostasis.rs) | 平衡引擎 + 昼夜节律与神经内分泌耦合调制 |
 | [`appraisal.rs`](src-tauri/src/psychology/appraisal.rs) | 6 项评价 |
 | [`emotion.rs`](src-tauri/src/psychology/emotion.rs) | 7 类唯一情绪枚举 |
-| [`behavior_drive.rs`](src-tauri/src/psychology/behavior_drive.rs) | 8 项行为驱动 |
-| [`mood.rs`](src-tauri/src/psychology/mood.rs) | 心情快照计算，供 UI、桌宠表现、主回复表达与事后情绪反馈使用 |
+| [`behavior_drive.rs`](src-tauri/src/psychology/behavior_drive.rs) | 8 项行为驱动（融合 Panksepp 驱力与 Borbély 睡眠压） |
+| [`mood.rs`](src-tauri/src/psychology/mood.rs) | 心情快照计算（`compute_mood_with_endocrine` 修复旧反向疲劳，含 `dominance` 与 `sleep_pressure`） |
 | [`relationship.rs`](src-tauri/src/psychology/relationship.rs) | 关系系统（阶段状态机 + 5 种事件 + 里程碑） |
 | [`social_state.rs`](src-tauri/src/psychology/social_state.rs) | A↔B 双向关系数值 |
 | [`relationship_facts.rs`](src-tauri/src/psychology/relationship_facts.rs) | 关系认知事实（"A 眼中的 B"陈述性认知） |

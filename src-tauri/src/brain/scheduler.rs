@@ -759,7 +759,7 @@ impl Scheduler {
             if let Some(ctrl) =
                 crate::brain::interruption_controller::try_get_interruption_controller()
             {
-                let decision = ctrl.should_interrupt(interrupt_priority);
+                let decision = ctrl.should_interrupt_for(&task.char_id, interrupt_priority);
                 if !decision.allowed {
                     tracing::debug!(
                         "[Scheduler] 任务 {} 因打扰控制被跳过: {}",

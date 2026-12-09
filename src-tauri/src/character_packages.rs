@@ -139,13 +139,16 @@ fn relationship_context_for(
         .collect();
     format!("[Authored relationship availability] {}\nAn authored relationship is background, never proof of residence or current presence. If initialized=false, the other person has not moved into this running household; do not address them as present, invent messages, request matchmaking, or load their files. If true, check actual public presence before interacting. Shared backstory grants no access to private conversations, memories or state.",serde_json::to_string(&rows).unwrap_or_default())
 }
-fn layouts(id: &str, independent_directions: bool, animations: &BTreeMap<String, serde_json::Value>) -> BTreeMap<String, (u32, u32, usize)> {
+fn layouts(
+    id: &str,
+    independent_directions: bool,
+    animations: &BTreeMap<String, serde_json::Value>,
+    files: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, (u32, u32, usize)> {
     let mut rows = BTreeMap::from([(format!("assets/chibi/{id}-atlas.webp"), (1536, 1024, 6))]);
-    if id != "nana" {
-        rows.insert(
-            format!("assets/chibi/motion/{id}/{id}-idle-sheet.webp"),
-            (512, 512, 1),
-        );
+    let idle_sheet = format!("assets/chibi/motion/{id}/{id}-idle-sheet.webp");
+    if files.map_or(true, |f| f.contains_key(&idle_sheet)) {
+        rows.insert(idle_sheet, (512, 512, 1));
     }
     // A configured package owns its geometry, filenames and physical directions.
     // Older packages are interpreted against the frozen contract they were installed with,
@@ -245,20 +248,13 @@ pub fn asset_path(source: &str) -> Option<PathBuf> {
         .map(|p| p.root.join(path))
 }
 pub fn contains(id: &str) -> bool {
-    development_builtin_ids().contains(&id) || ACTIVE.read().unwrap().contains_key(id)
+    ACTIVE.read().unwrap().contains_key(id)
 }
 
 fn starter_directory() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("starter-characters"))
 }
 
-pub fn development_builtin_ids() -> &'static [&'static str] {
-    if cfg!(debug_assertions) && !starter_directory().is_some_and(|path| path.is_dir()) {
-        &["vivian", "nana"]
-    } else {
-        &[]
-    }
-}
 fn safe_path(value: &str) -> bool {
     !value.is_empty()
         && !value.contains(['\\', ':'])
@@ -288,17 +284,7 @@ fn validate(m: &CharacterPackage) -> Result<(), String> {
         return Err("角色包格式或角色标识无效".into());
     }
     let display_name = m.name.trim().to_ascii_lowercase();
-    let original_name = match m.id.as_str() {
-        "vivian" => Some("Vivian"),
-        "nana" => Some("Nana"),
-        _ => None,
-    };
-    let invalid_original_name = match original_name {
-        Some(canonical) => m.name != canonical,
-        None => matches!(display_name.as_str(), "vivian" | "nana"),
-    };
-    if invalid_original_name
-        || m.name.trim().is_empty()
+    if m.name.trim().is_empty()
         || m.name.len() > 100
         || matches!(
             display_name.as_str(),
@@ -308,7 +294,7 @@ fn validate(m: &CharacterPackage) -> Result<(), String> {
         || m.files.is_empty()
         || m.files.len() > 4096
     {
-        return Err("角色包清单不完整或名称保留".into());
+        return Err("角色包清单不完整或名称无效".into());
     }
     for (table, is_scale) in [(&m.anchors, false), (&m.scales, true)] {
         for (path, frames) in table {
@@ -406,7 +392,7 @@ fn validate(m: &CharacterPackage) -> Result<(), String> {
             return Err(format!("角色包动作配置无效: {name}"));
         }
     }
-    for (path, (_, _, frames)) in layouts(&m.id, m.independent_directions, &m.animations) {
+    for (path, (_, _, frames)) in layouts(&m.id, m.independent_directions, &m.animations, Some(&m.files)) {
         if !m.files.contains_key(&path) {
             return Err(format!("角色包缺少动作资源: {path}"));
         }
@@ -465,7 +451,7 @@ fn load(directory: PathBuf) -> Result<Loaded, String> {
     hydrate_legacy_animations(&mut manifest);
     validate(&manifest)?;
     let mut texts = BTreeMap::<String, String>::new();
-    let expected_layouts = layouts(&manifest.id, manifest.independent_directions, &manifest.animations);
+    let expected_layouts = layouts(&manifest.id, manifest.independent_directions, &manifest.animations, Some(&manifest.files));
     for (path, hash) in &manifest.files {
         let bytes = std::fs::read(directory.join(path)).map_err(|e| e.to_string())?;
         if format!("{:x}", Sha256::digest(&bytes)) != hash.to_lowercase() {
@@ -668,6 +654,15 @@ pub fn active() -> Vec<CharacterPackage> {
         .values()
         .map(|p| p.manifest.clone())
         .collect()
+}
+pub fn default_character_id() -> String {
+    ACTIVE
+        .read()
+        .unwrap()
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_default()
 }
 pub fn text(id: &str, file: &str) -> &'static str {
     let loaded = ACTIVE.read().unwrap().get(id).copied();
@@ -1036,7 +1031,7 @@ pub fn install_starter_characters() -> Result<(), String> {
             }
         }
     }
-    if active().is_empty() && development_builtin_ids().is_empty() {
+    if active().is_empty() {
         let errors = ERRORS.lock().unwrap_or_else(|e| e.into_inner());
         return Err(format!(
             "没有可用的桌宠。请重新运行安装程序，并至少选择一个角色。\n{}",
@@ -1073,7 +1068,7 @@ mod tests {
         corrupt: bool,
     ) {
         let mut files = BTreeMap::<String, Vec<u8>>::new();
-        let shape = layouts(id, false, &BTreeMap::new());
+        let shape = layouts(id, false, &BTreeMap::new(), None);
         let mut anchors = BTreeMap::new();
         let mut scales = BTreeMap::new();
         for (path, (w, h, n)) in &shape {
@@ -1167,7 +1162,7 @@ mod tests {
         assert_eq!(loaded.manifest.animations["blink"]["frames"], 16);
         assert_eq!(loaded.manifest.animations["blink"]["rows"], 4);
         assert_eq!(loaded.manifest.animations["turn"]["frames"], 16);
-        let layout = layouts("test", false, &BTreeMap::new());
+        let layout = layouts("test", false, &BTreeMap::new(), None);
         assert_eq!(
             layout["assets/chibi/motion/test/test-blink-sheet.webp"],
             (2048, 2048, 16)
@@ -1333,7 +1328,7 @@ mod tests {
         }
     }
     #[test]
-    fn original_character_identity_and_foreign_assets_cannot_be_claimed() {
+    fn foreign_assets_and_reserved_system_names_cannot_be_claimed() {
         let temp = temp();
         let zip = temp.path().join("test.zip");
         let output = temp.path().join("installed");
@@ -1342,8 +1337,10 @@ mod tests {
         manifest.id = "vivian".into();
         assert!(validate(&manifest).is_err());
         manifest.id = "test".into();
-        manifest.name = "Vivian".into();
+        manifest.name = "User".into();
         assert!(validate(&manifest).is_err());
+        manifest.name = "Vivian".into();
+        assert!(validate(&manifest).is_ok());
         manifest.name = "Test".into();
         manifest
             .files
@@ -1499,7 +1496,7 @@ mod tests {
         manifest.anchors.insert(sheet.into(), vec![[0.0,0.0];2]);
         manifest.scales.insert(sheet.into(), vec![[1.0,90.0];2]);
         validate(&manifest).unwrap();
-        assert_eq!(layouts(&manifest.id, false, &manifest.animations)[&format!("assets{sheet}")], (1024,512,2));
+        assert_eq!(layouts(&manifest.id, false, &manifest.animations, None)[&format!("assets{sheet}")], (1024,512,2));
         let restored: CharacterPackage = serde_json::from_value(serde_json::to_value(&manifest).unwrap()).unwrap();
         assert_eq!(restored.animations["blink"]["durations"], serde_json::json!([70,90]));
         manifest.animations.get_mut("blink").unwrap()["durations"] = serde_json::json!([70]);

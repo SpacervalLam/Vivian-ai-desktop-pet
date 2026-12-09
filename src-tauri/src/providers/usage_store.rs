@@ -54,13 +54,28 @@ pub struct DayUsage {
     /// Actual route → actual model. Historical files have no route attribution.
     #[serde(default)]
     pub route_models: HashMap<String, HashMap<String, ModelUsage>>,
+    /// Per-character token attribution so each independent brain's usage is observable.
+    #[serde(default)]
+    pub characters: HashMap<String, ModelUsage>,
 }
 
 tokio::task_local! { static CURRENT_TASK: String; }
 tokio::task_local! { static CURRENT_ROUTE: String; }
+tokio::task_local! { static CURRENT_CHARACTER: String; }
 
 pub async fn with_context<T>(task: &str, route: &str, future: impl Future<Output = T>) -> T {
     CURRENT_ROUTE.scope(route.to_string(), with_task(task, future)).await
+}
+
+pub async fn with_context_for_character<T>(
+    task: &str,
+    route: &str,
+    character_id: &str,
+    future: impl Future<Output = T>,
+) -> T {
+    CURRENT_CHARACTER
+        .scope(character_id.to_string(), with_context(task, route, future))
+        .await
 }
 
 /// A stream can report cumulative usage more than once. Count one call and retain
@@ -78,6 +93,19 @@ impl StreamUsageAccumulator {
     pub fn record(self, task: Option<&str>, route: Option<&str>, model: &str) {
         let [input, output, read, write] = self.tokens;
         record_usage_for_context(task, route, model, input, output, read, write);
+    }
+
+    pub fn record_with_character(
+        self,
+        task: Option<&str>,
+        route: Option<&str>,
+        character: Option<&str>,
+        model: &str,
+    ) {
+        let [input, output, read, write] = self.tokens;
+        record_usage_for_context_with_character(
+            task, route, character, model, input, output, read, write,
+        );
     }
 
     pub fn record_current(self, model: &str) {
@@ -183,6 +211,7 @@ fn apply_usage(
     model: &str,
     task: Option<&str>,
     route: Option<&str>,
+    character: Option<&str>,
     input: u64,
     output: u64,
     cache_read: u64,
@@ -221,6 +250,15 @@ fn apply_usage(
     entry.miss += miss;
     entry.cache_creation += cache_write;
     entry.requests += 1;
+    if let Some(char_id) = character.map(str::trim).filter(|c| !c.is_empty()) {
+        let entry = day.characters.entry(char_id.to_string()).or_default();
+        entry.input += input;
+        entry.output += output;
+        entry.hit += cache_read;
+        entry.miss += miss;
+        entry.cache_creation += cache_write;
+        entry.requests += 1;
+    }
 }
 
 /// 记录一次模型调用的 token 用量（异步防抖落盘）。
@@ -256,6 +294,29 @@ pub fn record_usage_for_context(
     task: Option<&str>, route: Option<&str>, model: &str,
     input_tokens: u64, output_tokens: u64, cache_read_tokens: u64, cache_write_tokens: u64,
 ) {
+    let character = CURRENT_CHARACTER.try_with(Clone::clone).ok();
+    record_usage_for_context_with_character(
+        task,
+        route,
+        character.as_deref(),
+        model,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+    );
+}
+
+pub fn record_usage_for_context_with_character(
+    task: Option<&str>,
+    route: Option<&str>,
+    character: Option<&str>,
+    model: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+) {
     if input_tokens == 0 && output_tokens == 0 && cache_read_tokens == 0 && cache_write_tokens == 0 {
         return;
     }
@@ -270,6 +331,7 @@ pub fn record_usage_for_context(
             model,
             task,
             route,
+            character,
             input_tokens,
             output_tokens,
             cache_read_tokens,
@@ -430,7 +492,7 @@ mod attribution_tests {
     #[test]
     fn cache_and_task_usage_are_counted_once() {
         let mut day = DayUsage::default();
-        apply_usage(&mut day, "model", Some("proactive_channel"), Some("simple_judge"), 80, 12, 40, 0);
+        apply_usage(&mut day, "model", Some("proactive_channel"), Some("simple_judge"), Some("vivian"), 80, 12, 40, 0);
         assert_eq!(day.input, 80);
         assert_eq!(day.hit, 40);
         assert_eq!(day.miss, 80);
@@ -438,6 +500,7 @@ mod attribution_tests {
         assert_eq!(day.tasks["proactive_channel"].input, 80);
         assert_eq!(day.models["model"].requests, 1);
         assert_eq!(day.route_models["simple_judge"]["model"].input, 80);
+        assert_eq!(day.characters["vivian"].input, 80);
         assert!(!day.route_models.contains_key("proactive_channel"));
     }
 
@@ -447,6 +510,7 @@ mod attribution_tests {
         let usage: UsageStore = serde_json::from_str(old).unwrap();
         assert!(usage.days["2026-09-29"].tasks.is_empty());
         assert!(usage.days["2026-09-29"].route_models.is_empty());
+        assert!(usage.days["2026-09-29"].characters.is_empty());
         let report = build_report(&usage, vec!["2026-09-29".into(), "2026-09-30".into()], None);
         assert_eq!(report.days[0].input, 5);
         assert_eq!(report.days[1].requests, 0);
@@ -457,12 +521,14 @@ mod attribution_tests {
     fn route_reports_preserve_models_cache_and_daily_totals() {
         let mut store = UsageStore::default();
         let day = store.days.entry("2026-09-30".into()).or_default();
-        apply_usage(day, "primary", Some("proactive_message"), Some("chat"), 10, 2, 30, 5);
-        apply_usage(day, "fallback", Some("proactive_message"), Some("chat"), 20, 3, 40, 6);
-        apply_usage(day, "primary", Some("reflection"), Some("reflection"), 50, 4, 0, 0);
+        apply_usage(day, "primary", Some("proactive_message"), Some("chat"), Some("vivian"), 10, 2, 30, 5);
+        apply_usage(day, "fallback", Some("proactive_message"), Some("chat"), Some("nana"), 20, 3, 40, 6);
+        apply_usage(day, "primary", Some("reflection"), Some("reflection"), Some("vivian"), 50, 4, 0, 0);
         let report = build_report(&store, vec!["2026-09-30".into()], None);
         assert_eq!(report.days[0].requests, 3);
         assert_eq!(report.days[0].cache_creation, 11);
+        assert_eq!(store.days["2026-09-30"].characters["vivian"].input, 60);
+        assert_eq!(store.days["2026-09-30"].characters["nana"].input, 20);
         let chat = report.routes.iter().find(|row| row.route == "chat").unwrap();
         assert_eq!(chat.usage.requests, 2);
         assert_eq!(chat.usage.input, 30);
@@ -484,7 +550,7 @@ mod attribution_tests {
         assert_eq!(usage.tokens, [100, 10, 30, 0]);
         let mut day = DayUsage::default();
         let [input, output, read, write] = usage.tokens;
-        apply_usage(&mut day, "model", Some("chat"), Some("chat"), input, output, read, write);
+        apply_usage(&mut day, "model", Some("chat"), Some("chat"), Some("vivian"), input, output, read, write);
         assert_eq!(day.requests, 1);
         assert_eq!(day.input, 100);
         assert_eq!(day.output, 10);

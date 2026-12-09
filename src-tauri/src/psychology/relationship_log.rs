@@ -46,6 +46,9 @@ pub struct RelationshipLogEntry {
     /// 发起联系的角色；历史记录可能未保存
     #[serde(default)]
     pub source_agent_id: Option<String>,
+    /// 该条关系日志归属的角色 ID（按角色隔离读取，避免跨角色串味）
+    #[serde(default)]
+    pub character_id: Option<String>,
 }
 
 /// 关系信号方向
@@ -75,6 +78,9 @@ pub struct RelationshipDailySummary {
     pub highlight: Option<String>,
     /// 生成时间戳
     pub generated_at: f64,
+    /// 该日摘要归属的角色 ID（按角色隔离读取）
+    #[serde(default)]
+    pub character_id: Option<String>,
 }
 
 /// 关系日志引擎
@@ -160,22 +166,63 @@ impl RelationshipLogEngine {
     }
 
 
+    fn entry_visible_to(entry: &RelationshipLogEntry, char_id: &str) -> bool {
+        if char_id.is_empty() {
+            return true;
+        }
+        if entry.character_id.as_deref() == Some(char_id) {
+            return true;
+        }
+        if entry.direction == RelationshipDirection::AgentAgent {
+            return entry.source_agent_id.as_deref() == Some(char_id)
+                || entry.target_agent_id.as_deref() == Some(char_id);
+        }
+        false
+    }
+
+    fn summary_visible_to(summary: &RelationshipDailySummary, char_id: &str) -> bool {
+        if char_id.is_empty() {
+            return true;
+        }
+        summary.character_id.as_deref() == Some(char_id)
+    }
+
     /// 查询近期 N 天的每日摘要（按日期倒序）
     pub fn recent_daily_summaries(&self, n: usize) -> Vec<RelationshipDailySummary> {
+        self.recent_daily_summaries_for("", n)
+    }
+
+    /// 按角色严格过滤的近期 N 天每日摘要（按日期倒序），避免角色 A 的日记或提示词读取角色 B 的关系摘要。
+    pub fn recent_daily_summaries_for(
+        &self,
+        char_id: &str,
+        n: usize,
+    ) -> Vec<RelationshipDailySummary> {
         let inner = self.inner.read();
-        let len = inner.daily_summaries.len();
-        let start = len.saturating_sub(n);
-        inner.daily_summaries[start..]
+        inner
+            .daily_summaries
             .iter()
             .rev()
+            .filter(|s| Self::summary_visible_to(s, char_id))
+            .take(n)
             .cloned()
             .collect()
     }
 
-    /// 生成可注入 prompt 的近期关系上下文段
-    ///
-    /// 输出近期几轮的关系线索和最近几天的摘要，让 Vivian 的回应贴合关系演化轨迹。
+    /// 生成可注入 prompt 的近期关系上下文段（兼容未指定角色调用）
     pub fn build_context(&self, recent_turns: usize, recent_days: usize, lang: &str) -> String {
+        self.build_context_for("", recent_turns, recent_days, lang)
+    }
+
+    /// 按角色严格过滤的近期关系上下文段：仅包含归属该角色的 `UserAgent` 日志与该角色参与的 `AgentAgent` 联系，
+    /// 杜绝不同角色之间的关系历史互相串味。
+    pub fn build_context_for(
+        &self,
+        char_id: &str,
+        recent_turns: usize,
+        recent_days: usize,
+        lang: &str,
+    ) -> String {
         let inner = self.inner.read();
         if inner.entries.is_empty() && inner.daily_summaries.is_empty() {
             return String::new();
@@ -201,7 +248,13 @@ impl RelationshipLogEngine {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        for e in inner.entries.iter().rev().take(recent_turns) {
+        for e in inner
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| Self::entry_visible_to(e, char_id))
+            .take(recent_turns)
+        {
             let mut fields = Vec::new();
             let agent_contact = e.direction == RelationshipDirection::AgentAgent;
             if meaningful(&e.relationship_signal) {
@@ -251,7 +304,13 @@ impl RelationshipLogEngine {
                 fields.join("\n")
             ));
         }
-        for d in inner.daily_summaries.iter().rev().take(recent_days) {
+        for d in inner
+            .daily_summaries
+            .iter()
+            .rev()
+            .filter(|d| Self::summary_visible_to(d, char_id))
+            .take(recent_days)
+        {
             let mut fields = Vec::new();
             if meaningful(&d.signal_summary) {
                 fields.push(format!("{}：\n{}", labels[11], quote(&d.signal_summary)));
@@ -320,4 +379,99 @@ pub fn yesterday_date_str() -> String {
         .pred_opt()
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| today.format("%Y-%m-%d").to_string())
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+
+    #[test]
+    fn relationship_log_filters_strictly_by_character() {
+        let engine = RelationshipLogEngine {
+            inner: RwLock::new(RelationshipLogInner {
+                entries: vec![
+                    RelationshipLogEntry {
+                        id: "e1".into(),
+                        date: "2026-12-09".into(),
+                        created_at: 100.0,
+                        user_mood: "开心".into(),
+                        relationship_signal: "对 Vivian 非常亲近".into(),
+                        important_moment: Some("Vivian 专属瞬间".into()),
+                        next_care_cue: "多回应".into(),
+                        direction: RelationshipDirection::UserAgent,
+                        target_agent_id: None,
+                        source_agent_id: None,
+                        character_id: Some("vivian".into()),
+                    },
+                    RelationshipLogEntry {
+                        id: "e2".into(),
+                        date: "2026-12-09".into(),
+                        created_at: 200.0,
+                        user_mood: "疲惫".into(),
+                        relationship_signal: "对 Nana 撒娇".into(),
+                        important_moment: Some("Nana 专属瞬间".into()),
+                        next_care_cue: "安慰".into(),
+                        direction: RelationshipDirection::UserAgent,
+                        target_agent_id: None,
+                        source_agent_id: None,
+                        character_id: Some("nana".into()),
+                    },
+                    RelationshipLogEntry {
+                        id: "e3".into(),
+                        date: "2026-12-09".into(),
+                        created_at: 300.0,
+                        user_mood: String::new(),
+                        relationship_signal: "Vivian 与 Nana 互相打招呼".into(),
+                        important_moment: None,
+                        next_care_cue: String::new(),
+                        direction: RelationshipDirection::AgentAgent,
+                        target_agent_id: Some("nana".into()),
+                        source_agent_id: Some("vivian".into()),
+                        character_id: None,
+                    },
+                ],
+                daily_summaries: vec![
+                    RelationshipDailySummary {
+                        date: "2026-12-09".into(),
+                        turn_count: 5,
+                        dominant_mood: "开心".into(),
+                        signal_summary: "Vivian 日摘要".into(),
+                        highlight: None,
+                        generated_at: 100.0,
+                        character_id: Some("vivian".into()),
+                    },
+                    RelationshipDailySummary {
+                        date: "2026-12-09".into(),
+                        turn_count: 3,
+                        dominant_mood: "疲惫".into(),
+                        signal_summary: "Nana 日摘要".into(),
+                        highlight: None,
+                        generated_at: 200.0,
+                        character_id: Some("nana".into()),
+                    },
+                ],
+            }),
+            persistence_path: std::path::PathBuf::from("test_rel_log.json"),
+        };
+
+        let vivian_ctx = engine.build_context_for("vivian", 5, 3, "zh");
+        let nana_ctx = engine.build_context_for("nana", 5, 3, "zh");
+        let claude_ctx = engine.build_context_for("claude", 5, 3, "zh");
+
+        assert!(vivian_ctx.contains("Vivian 专属瞬间"));
+        assert!(vivian_ctx.contains("Vivian 日摘要"));
+        assert!(vivian_ctx.contains("互相打招呼"));
+        assert!(!vivian_ctx.contains("Nana 专属瞬间"));
+        assert!(!vivian_ctx.contains("Nana 日摘要"));
+
+        assert!(nana_ctx.contains("Nana 专属瞬间"));
+        assert!(nana_ctx.contains("Nana 日摘要"));
+        assert!(nana_ctx.contains("互相打招呼"));
+        assert!(!nana_ctx.contains("Vivian 专属瞬间"));
+        assert!(!nana_ctx.contains("Vivian 日摘要"));
+
+        assert!(claude_ctx.is_empty(), "无关角色 Claude 不得看到 Vivian/Nana 的关系记录");
+        assert_eq!(engine.recent_daily_summaries_for("nana", 2).len(), 1);
+        assert_eq!(engine.recent_daily_summaries_for("nana", 2)[0].signal_summary, "Nana 日摘要");
+    }
 }

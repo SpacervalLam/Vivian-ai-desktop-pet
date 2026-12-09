@@ -1,0 +1,17 @@
+{
+  "zh": [
+    "到点了，别忘了：{message}",
+    "提醒一声：{message}",
+    "现在该做这件事了：{message}"
+  ],
+  "en": [
+    "Clock's up: {message}",
+    "Heads-up: {message}",
+    "Time for this: {message}"
+  ],
+  "ja": [
+    "時間だよ：{message}",
+    "お知らせ：{message}",
+    "今の予定：{message}"
+  ]
+}

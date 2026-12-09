@@ -896,8 +896,8 @@
       "frames": 23,
       "durationMs": 1010,
       "loop": false,
-      "bytes": 1082058,
-      "sha256": "42a7c19767f14317cc1e9221bd4372c1cce49b1a6978a404f32b282c1fc86c0f"
+      "bytes": 1527582,
+      "sha256": "d13761dd07313309c0e8a15e3299ad00a89bfb0fbdc0ad549989a0762d60edbe"
     },
     {
       "character": "deepseek",
@@ -938,8 +938,8 @@
       "frames": 50,
       "durationMs": 2080,
       "loop": true,
-      "bytes": 2273880,
-      "sha256": "bcdf2e4f50bb68827cacc52afb9d5a2d144378d71c0e5a1d81f5004f3c84cfcc"
+      "bytes": 2984518,
+      "sha256": "7f173973def5e49b78073832197d38fdc51769fb86722c34b1bba9ee422318c2"
     },
     {
       "character": "deepseek",
@@ -952,8 +952,8 @@
       "frames": 23,
       "durationMs": 1010,
       "loop": false,
-      "bytes": 1086288,
-      "sha256": "76a566c017339a9e17005b4e30160e0263c371baa36724953e439d29b93fc001"
+      "bytes": 1479398,
+      "sha256": "7d3958bd3120078b1f2ccc82d99730d06cc3dad380029ecedbce2ded57e195a0"
     },
     {
       "character": "deepseek",
@@ -966,8 +966,8 @@
       "frames": 1,
       "durationMs": 120,
       "loop": false,
-      "bytes": 46274,
-      "sha256": "c3dc85e3d1ae7528d7182c25a55f0512b2ff40f81df29c40e4f4b69efe7ecf3a"
+      "bytes": 72900,
+      "sha256": "26118e3fb660b86bc802c8bb22cab7a1e38d702ee0a04ca516a23c97aee75851"
     },
     {
       "character": "deepseek",
@@ -980,8 +980,8 @@
       "frames": 30,
       "durationMs": 1250,
       "loop": true,
-      "bytes": 1968876,
-      "sha256": "657a3326813f25bb738dc03f6970ab0a036e55cc9394997e9710ebef2256052f"
+      "bytes": 2138028,
+      "sha256": "ca11e149404202327d02acbae3ef8077310c50b5b3a5c1047e928ed591a1609d"
     },
     {
       "character": "deepseek",
@@ -1050,8 +1050,8 @@
       "frames": 27,
       "durationMs": 1120,
       "loop": true,
-      "bytes": 1352330,
-      "sha256": "75c2df861cf8536d87f1f524f14c8eeb87b31ac1a45c15b5ad6c89b828b66b60"
+      "bytes": 1731770,
+      "sha256": "ecd550bc90dbff22941ed08848fc5c75b6dbb7078066bbc80d29134a75cb4a61"
     },
     {
       "character": "deepseek",
@@ -1064,8 +1064,8 @@
       "frames": 36,
       "durationMs": 1500,
       "loop": false,
-      "bytes": 2104974,
-      "sha256": "9479535861e1f4f4cfc1013e51e342ad8413e8ddca5597fdb198578bb3868c22"
+      "bytes": 2616720,
+      "sha256": "1321ce88cafce77ffbf6ae9ab332546bba548b0de57bb4267f9be7e443b8cca7"
     },
     {
       "character": "deepseek",
@@ -1078,8 +1078,8 @@
       "frames": 38,
       "durationMs": 1583,
       "loop": true,
-      "bytes": 2084232,
-      "sha256": "e801073ce095e0686d235c20582f9951cfa218db48f67e14ccfe8cada9736c89"
+      "bytes": 2303610,
+      "sha256": "9c1624fb5e7169900a14fe51de38f12010ff878340fa7646338d40ae7e8f12c3"
     },
     {
       "character": "deepseek",
@@ -1092,8 +1092,8 @@
       "frames": 59,
       "durationMs": 2460,
       "loop": true,
-      "bytes": 2668020,
-      "sha256": "cbb2c410047ddff1a7c958b56aa3414c97ffbd5dc8896ead74f1e0e0872029c8"
+      "bytes": 3486244,
+      "sha256": "a16ccc0a7c01f5e5d1661bdd77291c62b7c20634c489adf36db43bb0f0c0ac78"
     },
     {
       "character": "deepseek",
@@ -1106,8 +1106,8 @@
       "frames": 31,
       "durationMs": 1280,
       "loop": true,
-      "bytes": 1423300,
-      "sha256": "982fdfdbb5ba385653af783a6556f537e7f22aadfc2c7ab7189bb6891dde3fa6"
+      "bytes": 2123142,
+      "sha256": "59be1aafead6a88074846bd738a291f22653caa356a276a05ad84f4933e2f446"
     },
     {
       "character": "deepseek",
@@ -1120,8 +1120,8 @@
       "frames": 37,
       "durationMs": 1620,
       "loop": false,
-      "bytes": 1733118,
-      "sha256": "d504dc9b90467642c70f60d04e86ddebaee26df0c896e4fa028b6fe5daa9a18b"
+      "bytes": 2269472,
+      "sha256": "3fc2d77b95273e532d261bff767baf4a769472fa5cd3dec31c2cbbd8b3289142"
     },
     {
       "character": "deepseek",
@@ -1134,8 +1134,8 @@
       "frames": 83,
       "durationMs": 3550,
       "loop": false,
-      "bytes": 3609184,
-      "sha256": "178557f9e577134befce3b2ebd041e45479009505afb8c432f5fd9320ce3849a"
+      "bytes": 4704780,
+      "sha256": "0775b71811c07b7fe8a73074ca0cd90e02b1bdc292483e1afd88ebea34336de0"
     },
     {
       "character": "deepseek",
@@ -1148,8 +1148,8 @@
       "frames": 23,
       "durationMs": 1010,
       "loop": false,
-      "bytes": 1105858,
-      "sha256": "10525053ceaa9033f19271eb3d524742ba3a72e19f4313ae56ab6bb38f9691fb"
+      "bytes": 1513424,
+      "sha256": "97e2ce66d0efb8628668723bca911a7992385400dafbe59a2b8e31fee7503975"
     },
     {
       "character": "deepseek",
@@ -1162,8 +1162,8 @@
       "frames": 60,
       "durationMs": 2500,
       "loop": false,
-      "bytes": 3217546,
-      "sha256": "72f3d233483a63f94b0e5d92a278250ad3b7109ea50057b3c87b3d3eed9e50ae"
+      "bytes": 3522116,
+      "sha256": "25d2c91ef1ff4a71578671c013e1a7f525aee7b5bc2b7304c6d1bbdd25e4c361"
     },
     {
       "character": "deepseek",
@@ -1176,8 +1176,8 @@
       "frames": 27,
       "durationMs": 1125,
       "loop": true,
-      "bytes": 344032,
-      "sha256": "d9172ebd32407719b98eb1a10caeb02768a00876bbfc3c2080e16213d76e9669"
+      "bytes": 1703380,
+      "sha256": "02b5f36152e3bff27f3cfe58c1d2a66b5347e75fd1c3509bd9fca8f30833ff2c"
     },
     {
       "character": "deepseek",
@@ -1190,8 +1190,8 @@
       "frames": 23,
       "durationMs": 1010,
       "loop": false,
-      "bytes": 1184010,
-      "sha256": "99a3f2cc636d1bd9e999e9af39fb67b6460c2608e5d6a8293e88c56482f2044f"
+      "bytes": 1464684,
+      "sha256": "d72036bb5d89a866bb42cd050e906c8fb436f7772e86e6d84fe505ccd4c2678b"
     },
     {
       "character": "deepseek",
@@ -1204,8 +1204,8 @@
       "frames": 56,
       "durationMs": 2320,
       "loop": true,
-      "bytes": 2947796,
-      "sha256": "34d5d7a1e4ee2d0d65a9bb43638ff93602881fd573053e605dff9e465202ebcc"
+      "bytes": 3616158,
+      "sha256": "d1f681bbb9fac74b59a6eb026772d3faa591452c8545ba51c9da32d0458e0cb5"
     },
     {
       "character": "deepseek",
@@ -1218,8 +1218,8 @@
       "frames": 31,
       "durationMs": 1280,
       "loop": true,
-      "bytes": 1383538,
-      "sha256": "a36d9843d57ea6481322464943067b848a67ba0b07868c6cb73c5d7155b38dd8"
+      "bytes": 1904160,
+      "sha256": "fa9874a1ab15fee70928ffbf4cc02ea22326f19ccac80b8e3c8f8035004b5320"
     },
     {
       "character": "deepseek",
@@ -1232,8 +1232,8 @@
       "frames": 22,
       "durationMs": 900,
       "loop": false,
-      "bytes": 965826,
-      "sha256": "adb8b8177153492b9e0e6276a35dd9dffa9103ec766149d6705c2d06d146b7d5"
+      "bytes": 1252978,
+      "sha256": "e513a5af9d0ebbdd8635c3de3dcca5dd0df59c4aaf2699523d97b95febca8f44"
     },
     {
       "character": "nana",

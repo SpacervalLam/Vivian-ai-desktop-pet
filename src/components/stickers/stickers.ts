@@ -3,7 +3,7 @@ import {invoke} from '@tauri-apps/api/core';
 import type {StickerRef} from '../../types';
 import i18n from '../../i18n';
 export function stickerCategory(sticker:StickerRef):string {
- return sticker.category || /^(?:vivian|nana|deepseek|claude)(?:_ds)?_([a-z]+)_01$/.exec(sticker.id)?.[1] || 'custom';
+ return sticker.category || /^[a-z0-9-]+(?:_ds)?_([a-z]+)_01$/.exec(sticker.id)?.[1] || 'custom';
 }
 export function stickerTypeLabel(category:string,fallback=category):string {
  return String(i18n.t(`stickers.${category}`,{defaultValue:fallback}));

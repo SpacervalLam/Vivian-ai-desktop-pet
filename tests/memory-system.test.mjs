@@ -47,7 +47,10 @@ pub mod error {
     impl std::fmt::Display for VivianError { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"{self:?}")} }
     pub type VivianResult<T> = Result<T,VivianError>;
 }
-pub mod utils { __PROMPT_TIME__ pub mod path {
+pub mod utils { __PROMPT_TIME__ pub fn normalize_lang(lang:&str)->&'static str {
+    let normalized=lang.trim().to_ascii_lowercase();
+    if normalized.starts_with("en"){"en"}else if normalized.starts_with("ja"){"ja"}else{"zh"}
+} pub mod path {
     static ROOT:std::sync::LazyLock<tempfile::TempDir>=std::sync::LazyLock::new(||tempfile::tempdir().unwrap());
     pub fn get_companion_shared_dir()->std::path::PathBuf{ROOT.path().to_path_buf()}
     pub fn get_companion_data_dir(id:&str)->std::path::PathBuf{ROOT.path().join("characters").join(id)}
@@ -60,7 +63,10 @@ pub mod utils { __PROMPT_TIME__ pub mod path {
 pub mod config { pub mod manager {
     #[derive(Clone)] pub struct ConsolidationConfig { pub stage1_idle_timeout_sec:f64, pub stage1_short_term_threshold:usize }
 } }
-pub mod types { pub mod response {
+pub mod types { pub mod channel {
+    pub fn is_private(channel:&str)->bool{matches!(channel,"direct"|"wechat")}
+    pub fn is_pair_vocabulary(channel:&str)->bool{channel.is_empty()||channel=="private"||is_private(channel)}
+} pub mod response {
     pub struct ChatMessage { pub role:&'static str, pub content:String }
     impl ChatMessage {
         pub fn user(text:impl Into<String>)->Self{Self{role:"user",content:text.into()}}
@@ -111,7 +117,12 @@ pub mod dialogue {
         pub fn notify_conversation_grouping_changed(&self){}
     }
 }
-pub mod cross_character { __STRIP__ __PREFIX__ }
+pub mod cross_character { __STRIP__ __PREFIX__
+    pub fn display_name(id:&str)->String {
+        let mut chars=id.chars();
+        match chars.next(){None=>String::new(),Some(c)=>c.to_uppercase().collect::<String>()+chars.as_str()}
+    }
+}
 pub mod memory {
     __MODULES__
     pub mod git_history {
@@ -161,10 +172,12 @@ pub mod mind {
         ConsolidationPipeline::new(router,config::manager::ConsolidationConfig{stage1_idle_timeout_sec:1.0,stage1_short_term_threshold:3},history)
     }
     #[test] fn relationship_recall_stops_after_source_deletion() {
-        use memory::relationship_narrative::{append, context_text, record_mention, NarrativeEntry, NarrativeKind};
+        use memory::relationship_narrative::{append, context, record_mention, NarrativeEntry, NarrativeKind};
         let character = "relationship-source-test";
         let original = "昨晚一起烤了柠檬蛋糕";
+        let empty: &[crate::types::response::ChatMessage] = &[];
         let history = dialogue::DialogueManager::new(vec![record("cake", "chat", 1.0, original)]);
+        let recall = |query:&str, explicit:bool| context(character, query, empty, &history, explicit).map(|(_,text)| text);
         append(character, vec![NarrativeEntry {
             id: "shared-cake".into(),
             kind: NarrativeKind::SharedExperience,
@@ -176,12 +189,12 @@ pub mod mind {
             recall_aliases: vec!["那次酸甜烘焙".into()],
             last_mentioned_at: None,
         }]).unwrap();
-        assert!(context_text(character, "柠檬蛋糕", &[], &history).contains(original));
+        assert!(recall("柠檬蛋糕", false).unwrap().contains(original));
         record_mention(character, "shared-cake", "上次那次酸甜烘焙很有意思", chrono::Utc::now().timestamp()).unwrap();
-        assert!(context_text(character, "那次酸甜烘焙", &[], &history).is_empty());
-        assert!(context_text(character, "还记得那次酸甜烘焙吗", &[], &history).contains(original));
+        assert!(recall("那次酸甜烘焙", false).is_none(), "刚提过的事在冷却期内不再自动注入");
+        assert!(recall("还记得那次酸甜烘焙吗", true).unwrap().contains(original));
         history.entries.write().clear();
-        assert!(context_text(character, "还记得柠檬蛋糕吗", &[], &history).is_empty());
+        assert!(recall("还记得柠檬蛋糕吗", true).is_none(), "证据消息删除后不再召回");
     }
     #[tokio::test] async fn event_catalogue_links_two_sessions_without_duplicate_progress_on_retry() {
         let now=current_timestamp()-100.0;
@@ -391,7 +404,7 @@ if (!resetConstants.includes('fn remove_memory_path(') || sweepStart < 0 || swee
 source += `mod seed_reset {
 ${resetConstants}
 ${systemSource.slice(sweepStart, sweepEnd)}
-#[test] fn factory_reset_option_preserves_builtin_characters_and_removes_imports_only_when_requested() {
+#[test] fn factory_reset_option_preserves_character_data_only_when_requested() {
     for keep in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -405,8 +418,8 @@ ${systemSource.slice(sweepStart, sweepEnd)}
         }
         std::fs::write(root.join(FACTORY_RESET_MARKER), if keep { "1" } else { "remove-imported-characters" }).unwrap();
         sweep_factory_reset_dir(root).unwrap();
-        assert!(root.join("characters/vivian/persona/persona.json").exists());
-        assert!(root.join("characters/nana/persona/persona.json").exists());
+        assert_eq!(root.join("characters/vivian/persona/persona.json").exists(), keep);
+        assert_eq!(root.join("characters/nana/persona/persona.json").exists(), keep);
         assert_eq!(root.join("characters/imported/persona/persona.json").exists(), keep);
         assert_eq!(root.join("character-packages").exists(), keep);
         assert!(!root.join("characters/imported/memory/history.json").exists());

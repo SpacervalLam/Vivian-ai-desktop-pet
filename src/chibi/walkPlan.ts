@@ -4,14 +4,15 @@
  */
 
 import { animation, type ChibiDirection } from './motionRegistry';
+import { characterVisuals } from '../characterPackages';
 
 /** 走满一个图集周期时，角色在屏幕上应有的水平前进距离（px）。 */
 // Two short chibi steps, rather than a full character-width glide per cycle.
 const CYCLE_TRAVEL_PX = 140;
 
-/** Nana's right-facing sheet uses measured, low-lift steps. */
+/** Per-character step travel distance (from character package `presentation.walkCycleTravelPx`). */
 export function walkCycleTravelPx(character: string | null | undefined, direction: ChibiDirection): number {
-  return character === 'nana' && direction === 'right' ? 100 : CYCLE_TRAVEL_PX;
+  return (character ? characterVisuals(character).walkCycleTravelPx?.[direction] : undefined) ?? CYCLE_TRAVEL_PX;
 }
 
 const WALK = animation('walk');

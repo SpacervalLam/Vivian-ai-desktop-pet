@@ -287,6 +287,18 @@ impl AppState {
         }
     }
 
+    /// RAII 作用域守卫：进入时开启指定角色的路由回退转发，离开作用域（含提前返回）自动关闭。
+    pub(crate) fn enter_route_fallback_scope(&self, char_id: &str) -> RouteFallbackScopeGuard {
+        let router = self.model_router.read().clone();
+        if let Some(r) = &router {
+            r.set_emit_enabled_for(char_id, true);
+        }
+        RouteFallbackScopeGuard {
+            router,
+            char_id: char_id.to_string(),
+        }
+    }
+
     /// 获取指定角色的实例 clone（None = 活跃角色）
     pub fn get_character(&self, character_id: Option<&str>) -> Result<CharacterInstance, String> {
         let id = character_id
@@ -358,9 +370,8 @@ impl AppState {
         // 必须在这里初始化：DialogueManager 的后台刷盘任务需要在 tokio 运行时内启动。
         crate::chat_partner::init().map_err(crate::error::VivianError::Config)?;
 
-        // Shared ModelRouter
+        // Shared root ModelRouter (each character brain derives its own isolated handle via for_character)
         let router = ModelRouter::new(&config)?;
-        let verifier_llm: Arc<dyn VerifierLlmClient> = Arc::new(router.clone());
 
         // Register builtin tools to the shared tool_system
         crate::tools::builtin::register_builtin_tools(&self.tool_system);
@@ -504,16 +515,22 @@ impl AppState {
         let active_character_ids: std::collections::HashSet<String> =
             new_characters.keys().cloned().collect();
         for (char_id, instance) in &new_characters {
+            let char_verifier_llm: Arc<dyn VerifierLlmClient> = instance.brain.router.clone();
             crate::character_registry::register_character(
                 char_id,
                 (*instance.brain.memory).clone(),
                 instance.brain.psychology.clone(),
                 instance.manifest.clone(),
-                verifier_llm.clone(),
+                char_verifier_llm,
             );
             crate::character_registry::register_brain(char_id, instance.brain.clone());
         }
         crate::character_registry::retain_characters(&active_character_ids);
+        if let Some(augment_service) =
+            crate::brain::augment_reply_service::try_get_augment_reply_service()
+        {
+            augment_service.retain_characters(&active_character_ids);
+        }
         self.world_provider
             .retain_foreground_listeners(&active_character_ids);
 
@@ -630,16 +647,38 @@ impl AppState {
         self.initialized.load(Ordering::SeqCst)
     }
 
-    /// 只重建模型路由，不碰角色、记忆与服务。
+    /// 热重载模型路由，不碰角色记忆与会话状态。
     ///
-    /// 路由是「按配置查表」的纯构造：改了 `routing_matrix` 后换一份即可让下一次
-    /// 请求走新配置；长驻任务持有的旧路由会在自身结束后自然淘汰。
+    /// 若已有运行中的根路由器，则通过 `hot_reload_from` 原地原子替换共享内核，
+    /// 让全部运行中的角色大脑（Brain / ChatChain / Proactive / AugmentReply）即时生效，
+    /// 不再停留在启动时的旧路由快照。
     pub fn reload_model_router(&self) -> Result<(), String> {
         let config = self.config.read().get_all();
-        let router = crate::providers::ModelRouter::new(&config).map_err(|error| error.to_string())?;
+        if let Some(existing) = self.model_router.read().as_ref().cloned() {
+            existing
+                .hot_reload_from(&config)
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        let router =
+            crate::providers::ModelRouter::new(&config).map_err(|error| error.to_string())?;
         self.world_provider.set_attention_router(router.clone());
         *self.model_router.write() = Some(router);
         Ok(())
+    }
+}
+
+/// 角色级路由回退事件转发 RAII 守卫。
+pub(crate) struct RouteFallbackScopeGuard {
+    router: Option<ModelRouter>,
+    char_id: String,
+}
+
+impl Drop for RouteFallbackScopeGuard {
+    fn drop(&mut self) {
+        if let Some(router) = &self.router {
+            router.set_emit_enabled_for(&self.char_id, false);
+        }
     }
 }
 

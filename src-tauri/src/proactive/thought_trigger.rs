@@ -511,14 +511,6 @@ impl ThoughtTriggerEvaluator {
             && self.check_cooldown("own_desire", now, 1800.0)
         {
             let (desire_desc, desire_hint) = match char_id {
-                "vivian" | "Vivian" => (
-                    "想看番/想玩游戏",
-                    "你有点想做点自己喜欢的事——比如看会儿番，或者打一把游戏。可以问问用户要不要一起",
-                ),
-                "nana" | "Nana" => (
-                    "想找个安静的事做做",
-                    "你有点想做点自己喜欢的事——比如听听音乐，或者看会儿书。可以问问用户要不要陪你一起",
-                ),
                 "deepseek" | "DeepSeek" => (
                     "想弄明白一个有意思的问题",
                     "你有点想研究一个技术问题，或者打一把游戏放松。可以问问用户要不要一起",

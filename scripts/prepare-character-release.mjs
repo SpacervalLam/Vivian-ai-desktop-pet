@@ -78,6 +78,33 @@ async function stageOriginalCharacter(id, stage) {
     await cp(resolve(root, `public${path}`), target);
   }
   await writeFile(join(stage, 'prompts/stickers.json'), JSON.stringify(ownStickers, null, 2) + '\n');
+  const authoredPresentation = {
+    vivian: {
+      accent: '#FFD60A',
+      notificationNotes: [880, 1175],
+      bubbleTheme: {
+        background: 'rgba(255, 251, 230, 0.97)',
+        textColor: '#5A4515',
+        tailColor: '#FFF6D4',
+        shadow: '0 6px 20px rgba(255, 214, 10, 0.38), inset 0 0 0 2px #FFD60A',
+        crossBorderColor: 'rgba(255, 214, 10, 0.7)',
+      },
+    },
+    nana: {
+      accent: '#C084FC',
+      notificationNotes: [740, 988],
+      idleRoutine: 'tend',
+      thinkingLoopStart: 2,
+      walkCycleTravelPx: { right: 100 },
+      bubbleTheme: {
+        background: 'linear-gradient(135deg, rgba(108, 92, 231, 0.95) 0%, rgba(191, 90, 242, 0.92) 100%)',
+        textColor: '#EDEDF7',
+        tailColor: '#6c5ce7',
+        shadow: '0 6px 20px rgba(108, 92, 231, 0.38)',
+        crossBorderColor: 'rgba(192, 132, 252, 0.7)',
+      },
+    },
+  };
   return {
     format: 2,
     id,
@@ -91,7 +118,7 @@ async function stageOriginalCharacter(id, stage) {
       defaultSize: defaultSize.characters[id],
       bottomDock: bottomDock.characters[id],
       diaryArt: authoredDiary[id],
-      notificationNotes: id === 'vivian' ? [880, 1175] : [740, 988],
+      ...authoredPresentation[id],
     },
   };
 }

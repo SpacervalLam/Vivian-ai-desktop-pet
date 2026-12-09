@@ -57,5 +57,12 @@
     "teasing_response": 1.3,
     "cross_character_reply": 1.1,
     "bystander_interjection": 0.65
-  }
+  },
+  "temperament": {
+    "recharge_per_min": 0.022,
+    "rest_recharge_per_min": 0.055,
+    "curiosity_per_min": 0.016,
+    "chat_drain_mult": 1.05
+  },
+  "idle_asleep_motion": "sleep"
 }

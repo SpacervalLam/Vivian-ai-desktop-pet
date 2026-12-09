@@ -112,6 +112,17 @@ pub struct HabitTracker {
 impl HabitTracker {
     pub fn new() -> VivianResult<Self> {
         let dir = crate::utils::path::get_companion_shared_dir().join("proactive");
+        Self::with_dir(dir)
+    }
+
+    /// 按角色隔离的习惯追踪器：持久化到该角色私有目录 `<char_dir>/proactive/habits.json`，
+    /// 避免多角色并发覆盖同一份全局 `habits.json`。
+    pub fn for_character(char_id: &str) -> VivianResult<Self> {
+        let dir = crate::utils::path::get_companion_data_dir(char_id).join("proactive");
+        Self::with_dir(dir)
+    }
+
+    fn with_dir(dir: PathBuf) -> VivianResult<Self> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| VivianError::Memory(format!("创建习惯目录失败: {e}")))?;
         let path = dir.join("habits.json");

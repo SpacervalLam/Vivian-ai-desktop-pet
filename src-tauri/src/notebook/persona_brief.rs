@@ -209,14 +209,12 @@ pub fn recall_voice_anchor(char_id: &str, lang: &str) -> String {
     }
 }
 
-/// 列出已知的角色 ID。
-///
-/// 工具描述是**全局单例**（`CreateNotebookTool::new()` 不带角色上下文），
-/// 而人设按 `char_id` 变化。静态描述无法内嵌单个角色的人设，
-/// 所以工具描述里把各角色的文风**并列**给出，由模型按当前角色认领。
-/// 这份清单要保持权威，不能在别处硬编码角色名字符串。
-pub fn known_char_ids() -> Vec<&'static str> {
-    vec!["vivian", "nana", "deepseek", "claude", "chatgpt"]
+/// 列出当前已激活的角色 ID。
+pub fn known_char_ids() -> Vec<String> {
+    crate::character_packages::active()
+        .into_iter()
+        .map(|pkg| pkg.id)
+        .collect()
 }
 
 /// 全部已知角色的笔记人设精简版（中文），用 ` / ` 分隔。

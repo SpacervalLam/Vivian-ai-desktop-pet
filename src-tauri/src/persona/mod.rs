@@ -36,7 +36,7 @@ pub use prompt_render::StylePreset;
 pub use schemas::{
     CharacterExpression, IdentityLayer,
     LanguageStyle, PersonaConfig, PerformanceRule, SceneMode, SceneModeConfig,
-    DEFAULT_NANA_PERSONA, DEFAULT_PERSONA, default_persona_for,
+    DEFAULT_PERSONA, default_persona_for,
 };
 pub use scene_selector::{SceneContext, SceneModeSelector};
 
@@ -813,7 +813,7 @@ impl Default for PersonaEngine {
                 base_expression: RwLock::new(default_config.expression),
                 language: RwLock::new("zh".to_string()),
                 evolution: PersonaEvolutionStore::fallback(),
-                voice_base: RwLock::new(example_library::factory_examples("vivian")),
+                voice_base: RwLock::new(example_library::factory_examples("default")),
                 self_profile: self_profile_store::SelfProfileStore::fallback(),
                 shared_language: shared_language::SharedLanguageStore::fallback(),
                 config_revision: std::sync::atomic::AtomicU64::new(0),

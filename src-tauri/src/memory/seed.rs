@@ -18,14 +18,24 @@ pub const LEGACY_CLOCK_RELATIVE_PATH: &str = "companion-v2/memory/seed_clock.jso
 pub const CLOCK_RELATIVE_PATH: &str = LEGACY_CLOCK_RELATIVE_PATH;
 
 pub const LOCALE_ZH: &str = "zh";
+#[cfg(test)]
 pub const BUILTIN_SEED_CHARACTERS: [&str; 2] = ["vivian", "nana"];
+#[cfg(test)]
 pub const ORIGINAL_CAST: [&str; 2] = ["vivian", "nana"];
 #[cfg(test)]
 pub const ARRIVAL_CAST: [&str; 2] = ["claude", "deepseek"];
 
-/// 自定义角色与测试用的临时角色 id 没有内置种子；`load()` 会显式返回 `None`。
+/// 自定义角色与测试用的临时角色 id 没有种子；`load()` 会显式返回 `None`。
 pub fn has_seed(character: &str) -> bool {
-    BUILTIN_SEED_CHARACTERS.contains(&character) || !crate::character_packages::text(character,"seed_memories.md").is_empty()
+    #[cfg(not(test))]
+    {
+        !crate::character_packages::text(character, "seed_memories.md").is_empty()
+    }
+    #[cfg(test)]
+    {
+        BUILTIN_SEED_CHARACTERS.contains(&character)
+            || !crate::character_packages::text(character, "seed_memories.md").is_empty()
+    }
 }
 
 pub fn normalize_locale(locale: &str) -> &'static str {
@@ -34,17 +44,33 @@ pub fn normalize_locale(locale: &str) -> &'static str {
 
 /// 同一批角色共用一个时钟文件，保证共享前史对话的时间戳完全一致。
 pub fn clock_group(character: &str) -> String {
-    if ORIGINAL_CAST.contains(&character) {
-        "original".into()
-    } else {
-        if let Ok(value)=serde_json::from_str::<serde_json::Value>(crate::character_packages::text(character,"seed_group.json")) {
-            if let Some(group)=value["group"].as_str().filter(|g| !g.is_empty() && g.len()<=48 && *g!="original" && g.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')) {return group.into();}
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(
+        crate::character_packages::text(character, "seed_group.json"),
+    ) {
+        if let Some(group) = value["group"].as_str().filter(|g| {
+            !g.is_empty()
+                && g.len() <= 48
+                && g.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) {
+            return group.into();
         }
-        let safe: String = character.chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        format!("custom-{safe}")
     }
+    #[cfg(test)]
+    if ORIGINAL_CAST.contains(&character) {
+        return "original".into();
+    }
+    let safe: String = character
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("custom-{safe}")
 }
 
 pub fn clock_relative_path(character: &str) -> String {
@@ -152,7 +178,7 @@ impl SeedBundle {
     }
 }
 
-/// Installed packages provide localized seeds. Development originals have compiled fallback.
+/// Installed packages provide localized seeds. Unit tests keep hermetic fallbacks.
 fn seed_source(character: &str, locale: &str) -> Option<(&'static str, &'static str)> {
     let loc = normalize_locale(locale);
     let localized = crate::character_packages::text(character, &format!("seed_memories.{loc}.md"));
@@ -163,15 +189,20 @@ fn seed_source(character: &str, locale: &str) -> Option<(&'static str, &'static 
     if !base.is_empty() {
         return Some((base, loc));
     }
-    Some(match (character, loc) {
-        ("vivian", "en") => (include_str!("../../prompts/characters/vivian/seed_memories.en.md"), "en"),
-        ("vivian", "ja") => (include_str!("../../prompts/characters/vivian/seed_memories.ja.md"), "ja"),
-        ("vivian", _) => (include_str!("../../prompts/characters/vivian/seed_memories.md"), LOCALE_ZH),
-        ("nana", "en") => (include_str!("../../prompts/characters/nana/seed_memories.en.md"), "en"),
-        ("nana", "ja") => (include_str!("../../prompts/characters/nana/seed_memories.ja.md"), "ja"),
-        ("nana", _) => (include_str!("../../prompts/characters/nana/seed_memories.md"), LOCALE_ZH),
-        _ => return None,
-    })
+    #[cfg(test)]
+    {
+        return match (character, loc) {
+            ("vivian", "en") => Some((include_str!("../../prompts/characters/vivian/seed_memories.en.md"), "en")),
+            ("vivian", "ja") => Some((include_str!("../../prompts/characters/vivian/seed_memories.ja.md"), "ja")),
+            ("vivian", _) => Some((include_str!("../../prompts/characters/vivian/seed_memories.md"), LOCALE_ZH)),
+            ("nana", "en") => Some((include_str!("../../prompts/characters/nana/seed_memories.en.md"), "en")),
+            ("nana", "ja") => Some((include_str!("../../prompts/characters/nana/seed_memories.ja.md"), "ja")),
+            ("nana", _) => Some((include_str!("../../prompts/characters/nana/seed_memories.md"), LOCALE_ZH)),
+            _ => None,
+        };
+    }
+    #[cfg(not(test))]
+    None
 }
 
 /// 返回 `None` 表示该角色没有内置种子（自定义角色 / 测试临时 id）。

@@ -820,18 +820,21 @@ pub fn build_notebook_persona_brief_all(lang: &str) -> String {
 ///
 /// 顶部注入 PERSONA_LOAD 硬约束标志，让精简路径同样遵守角色的服务话术红线；
 /// 语言标志与语言指令按界面语言（lang）动态生成，不固定为中文。
+fn character_voice_guide(char_id: &str, section: &str, lang: &str) -> Option<String> {
+    let lang_norm = normalize_lang(lang);
+    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "voice_guides.json"))
+        .ok()
+        .and_then(|v| v.get(section)?.get(lang_norm)?.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+}
+
 pub fn build_tool_minimal_identity(char_id: &str, lang: &str) -> String {
     let name = crate::cross_character::display_name(char_id);
-    let key = match char_id {
-        "nana" => "minimal_voice_nana",
-        "vivian" => "minimal_voice_vivian",
-        "claude" => "minimal_voice_claude",
-        "deepseek" => "minimal_voice_deepseek",
-        "chatgpt" => "minimal_voice_chatgpt",
-        _ => "voice_other",
-    };
+    let style_owned = character_voice_guide(char_id, "minimal", lang);
+    let style = style_owned
+        .as_deref()
+        .unwrap_or_else(|| super::prompt_templates::text(lang, "voice_other"));
     let flag = match normalize_lang(lang) { "en" => "LANG_EN_US_ONLY", "ja" => "LANG_JA_JP_ONLY", _ => "LANG_ZH_CN_ONLY" };
-    let identity = super::prompt_templates::render(lang, "minimal_identity", &[("name", name.as_str()), ("style", super::prompt_templates::text(lang, key))]);
+    let identity = super::prompt_templates::render(lang, "minimal_identity", &[("name", name.as_str()), ("style", style)]);
     format!("[PERSONA_LOAD]\n{flag}\nREFUSE_SERVICE_SPEECH\n[/PERSONA_LOAD]\n{identity}")
 }
 
@@ -1424,15 +1427,11 @@ pub(crate) fn build_channel_style_guide_localized(channel: &str, lang: &str) -> 
 /// 规则类内容统一英文。
 pub(crate) fn build_cross_character_voice_guide(char_id: &str) -> String { build_cross_character_voice_guide_localized(char_id,"en") }
 pub(crate) fn build_cross_character_voice_guide_localized(char_id: &str, lang: &str) -> String {
-    let key = match char_id {
-        "vivian" => "voice_vivian",
-        "nana" => "voice_nana",
-        "claude" => "voice_claude",
-        "deepseek" => "voice_deepseek",
-        "chatgpt" => "voice_chatgpt",
-        _ => "voice_other",
-    };
-    format!("[CROSS_CHARACTER_VOICE]\n{}\n[/CROSS_CHARACTER_VOICE]",super::prompt_templates::text(lang,key))
+    let voice_owned = character_voice_guide(char_id, "cross_character", lang);
+    let voice = voice_owned
+        .as_deref()
+        .unwrap_or_else(|| super::prompt_templates::text(lang, "voice_other"));
+    format!("[CROSS_CHARACTER_VOICE]\n{voice}\n[/CROSS_CHARACTER_VOICE]")
 }
 
 /// 根据在场状态构建 LLM 指南
@@ -1450,270 +1449,29 @@ pub(crate) fn build_presence_guide_localized(state: &str, lang: &str) -> String 
 
 // ========== 内心反应合成 ==========
 
-/// 根据当前心理状态合成自然的第一人称内心独白（中文，角色化）。
+/// 根据当前心理状态合成自然的第一人称内心独白。
 ///
-/// 不调用 LLM，纯规则合成。根据 char_id 选择角色专属的内心语气：
-/// - Vivian：跳脱、口语化、带点网感的吐槽
-/// - Nana：安静、细腻、温柔的内心
+/// 措辞与语气全部来自角色包的 `mood.json`；没有角色包时不注入任何独白。
 pub fn build_inner_reaction(
     psychology: &crate::psychology::PsychologyManager,
     mind: &crate::mind::Mind,
     last_event_summary: &str,
     char_id: &str,
-    _lang: &str,
+    lang: &str,
 ) -> Option<String> {
-    use crate::psychology::EmotionLabel;
-
-    let emotion_state = psychology.emotion();
-    let (dominant_label, dominant_value) = emotion_state.dominant();
-
+    let (dominant_label, dominant_value) = psychology.emotion().dominant();
     let attention = mind.attention_top_n(1);
-    let attention_topic = attention.first().and_then(|(topic, weight)| {
-        if *weight > 0.3 { Some(topic.as_str()) } else { None }
-    });
-
-    // Imported companions supply their own mood voice; never inherit an original's monologue.
-    if !matches!(char_id, "vivian" | "nana") {
-        return crate::persona::mood_expression::inner_reaction(
-            char_id,
-            dominant_label,
-            dominant_value,
-            attention_topic,
-            last_event_summary,
-            _lang,
-        );
-    }
-
-    let needs_state = psychology.needs();
-    let (need_name, need_value) = needs_state.most_deficient();
-
-    let has_event = !last_event_summary.trim().is_empty();
-    let has_emotion = dominant_value > 0.3;
-    let has_need = need_value > 0.5;
-    let has_attention = attention_topic.is_some();
-
-    if !has_emotion && !has_need && !has_attention && !has_event {
-        return None;
-    }
-
-    let is_nana = char_id == "nana";
-    let lang_norm = normalize_lang(_lang);
-
-    let mut fragments: Vec<String> = Vec::new();
-
-    // 情绪片段——按角色与回复语言生成，避免英文/日文轮次渗入中文内心独白
-    if has_emotion {
-        let frag = match (lang_norm, dominant_label, is_nana) {
-            ("en", EmotionLabel::Joy, false) if dominant_value > 0.6 => "Huh, I'm in a surprisingly good mood today.",
-            ("en", EmotionLabel::Joy, false) => "Not bad today.",
-            ("en", EmotionLabel::Joy, true) if dominant_value > 0.6 => "Feeling pretty good today.",
-            ("en", EmotionLabel::Joy, true) => "Mm, feels nice.",
-            ("en", EmotionLabel::Sadness, false) if dominant_value > 0.6 => "Ugh... kind of out of energy.",
-            ("en", EmotionLabel::Sadness, false) => "Feeling a bit down.",
-            ("en", EmotionLabel::Sadness, true) if dominant_value > 0.6 => "...A little sad.",
-            ("en", EmotionLabel::Sadness, true) => "Feeling a bit heavy inside.",
-            ("en", EmotionLabel::Anger, false) if dominant_value > 0.6 => "Seriously annoying.",
-            ("en", EmotionLabel::Anger, false) => "Tch, whatever.",
-            ("en", EmotionLabel::Anger, true) if dominant_value > 0.6 => "...A bit upset.",
-            ("en", EmotionLabel::Anger, true) => "Never mind.",
-            ("en", EmotionLabel::Fear, false) if dominant_value > 0.6 => "Wait, that's a little scary...",
-            ("en", EmotionLabel::Fear, false) => "Hmm, not sure about this.",
-            ("en", EmotionLabel::Fear, true) if dominant_value > 0.6 => "...A little uneasy.",
-            ("en", EmotionLabel::Fear, true) => "Slightly on my mind.",
-            ("en", EmotionLabel::Closeness, false) if dominant_value > 0.6 => "Honestly, chatting with them is pretty fun.",
-            ("en", EmotionLabel::Closeness, false) => "They're pretty nice.",
-            ("en", EmotionLabel::Closeness, true) if dominant_value > 0.6 => "It feels reassuring being around them.",
-            ("en", EmotionLabel::Closeness, true) => "Glad they're here.",
-            ("en", EmotionLabel::Loneliness, false) if dominant_value > 0.6 => "So quiet... nobody's talking.",
-            ("en", EmotionLabel::Loneliness, false) => "Too quiet, kinda bored.",
-            ("en", EmotionLabel::Loneliness, true) if dominant_value > 0.6 => "...Wouldn't mind some company.",
-            ("en", EmotionLabel::Loneliness, true) => "Quiet right now.",
-            ("en", EmotionLabel::Curiosity, false) if dominant_value > 0.6 => "Oh, that's interesting—I want to know more.",
-            ("en", EmotionLabel::Curiosity, false) => "Hmm? What was that?",
-            ("en", EmotionLabel::Curiosity, true) if dominant_value > 0.6 => "That's rather intriguing.",
-            ("en", EmotionLabel::Curiosity, true) => "Hm...?",
-
-            ("ja", EmotionLabel::Joy, false) if dominant_value > 0.6 => "あ、今日は意外と気分いいかも",
-            ("ja", EmotionLabel::Joy, false) => "まあ悪くないな、今日",
-            ("ja", EmotionLabel::Joy, true) if dominant_value > 0.6 => "今日はいい気分ですね",
-            ("ja", EmotionLabel::Joy, true) => "うん、悪くない感じ",
-            ("ja", EmotionLabel::Sadness, false) if dominant_value > 0.6 => "うぅ……ちょっと元気出ない",
-            ("ja", EmotionLabel::Sadness, false) => "なんだかもやもやする",
-            ("ja", EmotionLabel::Sadness, true) if dominant_value > 0.6 => "……少し寂しいな",
-            ("ja", EmotionLabel::Sadness, true) => "少し気持ちが沈んでる",
-            ("ja", EmotionLabel::Anger, false) if dominant_value > 0.6 => "もう、ほんとイラつく",
-            ("ja", EmotionLabel::Anger, false) => "ちっ、別にいいけど",
-            ("ja", EmotionLabel::Anger, true) if dominant_value > 0.6 => "……少し面白くないな",
-            ("ja", EmotionLabel::Anger, true) => "もういいかな",
-            ("ja", EmotionLabel::Fear, false) if dominant_value > 0.6 => "ちょっと待って、それ少し怖いんだけど……",
-            ("ja", EmotionLabel::Fear, false) => "うーん、どうだろう",
-            ("ja", EmotionLabel::Fear, true) if dominant_value > 0.6 => "……少し不安だな",
-            ("ja", EmotionLabel::Fear, true) => "少し気になる",
-            ("ja", EmotionLabel::Closeness, false) if dominant_value > 0.6 => "正直、話してると結構楽しいんだよな",
-            ("ja", EmotionLabel::Closeness, false) => "わりといい人だよな",
-            ("ja", EmotionLabel::Closeness, true) if dominant_value > 0.6 => "そばにいると安心するな",
-            ("ja", EmotionLabel::Closeness, true) => "いてくれるだけでいいな",
-            ("ja", EmotionLabel::Loneliness, false) if dominant_value > 0.6 => "静かすぎ……誰も話さないな",
-            ("ja", EmotionLabel::Loneliness, false) => "静かすぎてちょっと暇",
-            ("ja", EmotionLabel::Loneliness, true) if dominant_value > 0.6 => "……誰かそばにいてほしいな",
-            ("ja", EmotionLabel::Loneliness, true) => "静かだな",
-            ("ja", EmotionLabel::Curiosity, false) if dominant_value > 0.6 => "え、それ面白い。もっと知りたい",
-            ("ja", EmotionLabel::Curiosity, false) => "ん？なんだっけ",
-            ("ja", EmotionLabel::Curiosity, true) if dominant_value > 0.6 => "ちょっと気になる話だな",
-            ("ja", EmotionLabel::Curiosity, true) => "ん……？",
-
-            (_, EmotionLabel::Joy, false) if dominant_value > 0.6 => "啊 今天心情意外地不错嘛",
-            (_, EmotionLabel::Joy, false) => "还行吧 今天",
-            (_, EmotionLabel::Joy, true) if dominant_value > 0.6 => "今天心情很好呢",
-            (_, EmotionLabel::Joy, true) => "嗯 感觉不错",
-            (_, EmotionLabel::Sadness, false) if dominant_value > 0.6 => "唔……有点提不起劲",
-            (_, EmotionLabel::Sadness, false) => "总觉得有点闷",
-            (_, EmotionLabel::Sadness, true) if dominant_value > 0.6 => "……有点难过",
-            (_, EmotionLabel::Sadness, true) => "心里有点沉",
-            (_, EmotionLabel::Anger, false) if dominant_value > 0.6 => "气死我了 真的烦",
-            (_, EmotionLabel::Anger, false) => "啧 随便吧",
-            (_, EmotionLabel::Anger, true) if dominant_value > 0.6 => "……有点不高兴",
-            (_, EmotionLabel::Anger, true) => "算了",
-            (_, EmotionLabel::Fear, false) if dominant_value > 0.6 => "等等 这有点吓人啊……",
-            (_, EmotionLabel::Fear, false) => "唔 怎么说呢",
-            (_, EmotionLabel::Fear, true) if dominant_value > 0.6 => "……有点不安呢",
-            (_, EmotionLabel::Fear, true) => "稍微有点在意",
-            (_, EmotionLabel::Closeness, false) if dominant_value > 0.6 => "聊起来还挺开心的 说实话",
-            (_, EmotionLabel::Closeness, false) => "人还挺好的",
-            (_, EmotionLabel::Closeness, true) if dominant_value > 0.6 => "待在一起很安心",
-            (_, EmotionLabel::Closeness, true) => "在就好",
-            (_, EmotionLabel::Loneliness, false) if dominant_value > 0.6 => "好安静啊……怎么没人说话",
-            (_, EmotionLabel::Loneliness, false) => "太安静了 有点无聊",
-            (_, EmotionLabel::Loneliness, true) if dominant_value > 0.6 => "……有点想有人陪着",
-            (_, EmotionLabel::Loneliness, true) => "安静呢",
-            (_, EmotionLabel::Curiosity, false) if dominant_value > 0.6 => "诶 这个有意思 我想知道更多",
-            (_, EmotionLabel::Curiosity, false) => "嗯？什么来着",
-            (_, EmotionLabel::Curiosity, true) if dominant_value > 0.6 => "这件事有点让人在意呢",
-            (_, EmotionLabel::Curiosity, true) => "嗯……？",
-        };
-        if !frag.is_empty() {
-            fragments.push(frag.to_string());
-        }
-    }
-
-    // 需求片段——按角色与回复语言生成
-    if has_need {
-        let frag = match (lang_norm, need_name, is_nana) {
-            ("en", "belonging", false) if need_value > 0.7 => "Kind of want to chat with someone.",
-            ("en", "belonging", false) => "Wouldn't mind talking a bit.",
-            ("en", "belonging", true) if need_value > 0.7 => "I'd like to talk a little.",
-            ("en", "belonging", true) => "Company sounds nice.",
-            ("en", "autonomy", false) if need_value > 0.7 => "Really want a moment to myself.",
-            ("en", "autonomy", false) => "I'll do my own thing for a bit.",
-            ("en", "autonomy", true) if need_value > 0.7 => "Could use some quiet time alone.",
-            ("en", "autonomy", true) => "Let me take care of my own things first.",
-            ("en", "novelty", false) if need_value > 0.7 => "So bored—anything fun going on?",
-            ("en", "novelty", false) => "Same kind of day again...",
-            ("en", "novelty", true) if need_value > 0.7 => "Doesn't seem like much new today.",
-            ("en", "novelty", true) => "Just an ordinary day.",
-            ("en", "expression", false) if need_value > 0.7 => "Kind of want to say something.",
-            ("en", "expression", false) => "Mm, feel like chiming in.",
-            ("en", "expression", true) if need_value > 0.7 => "There's something I'd like to share.",
-            ("en", "expression", true) => "Feel like saying a word.",
-            ("en", "security", false) if need_value > 0.7 => "Something feels a bit off.",
-            ("en", "security", true) if need_value > 0.7 => "A little uneasy.",
-
-            ("ja", "belonging", false) if need_value > 0.7 => "誰かとちょっと話したいな",
-            ("ja", "belonging", false) => "少し話すのも悪くないな",
-            ("ja", "belonging", true) if need_value > 0.7 => "少しお話ししたいな",
-            ("ja", "belonging", true) => "そばにいてくれるのもいいな",
-            ("ja", "autonomy", false) if need_value > 0.7 => "ちょっと一人でのんびりしたいな",
-            ("ja", "autonomy", false) => "今は自分のことしようかな",
-            ("ja", "autonomy", true) if need_value > 0.7 => "少し静かに一人でいたいな",
-            ("ja", "autonomy", true) => "まずは自分のことをしよう",
-            ("ja", "novelty", false) if need_value > 0.7 => "暇だな——何か面白いことないかな",
-            ("ja", "novelty", false) => "また同じような一日……",
-            ("ja", "novelty", true) if need_value > 0.7 => "今日はあまり変わったこともないな",
-            ("ja", "novelty", true) => "いつもの日常だな",
-            ("ja", "expression", false) if need_value > 0.7 => "なんか一言言いたい気分",
-            ("ja", "expression", false) => "うん、ちょっと話しかけたいかも",
-            ("ja", "expression", true) if need_value > 0.7 => "少し伝えたいことがあるな",
-            ("ja", "expression", true) => "一言言いたいな",
-            ("ja", "security", false) if need_value > 0.7 => "なんだか少し引っかかるな",
-            ("ja", "security", true) if need_value > 0.7 => "少し気がかりだな",
-
-            (_, "belonging", false) if need_value > 0.7 => "想找人聊聊天",
-            (_, "belonging", false) => "有人说说话也不错",
-            (_, "belonging", true) if need_value > 0.7 => "有点想聊聊天",
-            (_, "belonging", true) => "有人陪着也好",
-            (_, "autonomy", false) if need_value > 0.7 => "好想自己待一会儿啊",
-            (_, "autonomy", false) => "我想先忙自己的事",
-            (_, "autonomy", true) if need_value > 0.7 => "想一个人安静一会儿",
-            (_, "autonomy", true) => "先做自己的事吧",
-            (_, "novelty", false) if need_value > 0.7 => "好无聊啊——有没有什么好玩的事",
-            (_, "novelty", false) => "又是一样的日子……",
-            (_, "novelty", true) if need_value > 0.7 => "今天好像没什么新鲜事呢",
-            (_, "novelty", true) => "日常呢",
-            (_, "expression", false) if need_value > 0.7 => "我有点想说点什么",
-            (_, "expression", false) => "嗯 有点想开口",
-            (_, "expression", true) if need_value > 0.7 => "有点想说点什么",
-            (_, "expression", true) => "想说句话",
-            (_, "security", false) if need_value > 0.7 => "总感觉哪里不对",
-            (_, "security", true) if need_value > 0.7 => "有点不放心",
-            _ => "",
-        };
-        if !frag.is_empty() {
-            fragments.push(frag.to_string());
-        }
-    }
-
-    // 注意力焦点
-    if let Some(topic) = attention_topic {
-        let att = match (lang_norm, is_nana) {
-            ("en", true) => format!("Still thinking about {topic}..."),
-            ("en", false) => format!("Can't stop thinking about {topic}."),
-            ("ja", true) => format!("まだ{topic}のことを考えてる……"),
-            ("ja", false) => format!("頭の中がずっと{topic}のこと"),
-            (_, true) => format!("还在想{topic}的事……"),
-            (_, false) => format!("脑子里一直在想{topic}"),
-        };
-        fragments.push(att);
-    }
-
-    // 最近事件残留
-    if has_event {
-        let evt_summary = last_event_summary.trim_end_matches('.').trim_end_matches('。');
-        let evt = match (lang_norm, is_nana) {
-            ("en", true) => format!("What just happened is still on my mind... {evt_summary}"),
-            ("en", false) => format!("Still thinking about what just happened — {evt_summary}"),
-            ("ja", true) => format!("さっきのことがまだ心に残ってる……{evt_summary}"),
-            ("ja", false) => format!("さっきのことがまだ引っかかってる——{evt_summary}"),
-            (_, true) => format!("刚刚发生的事还在心里……{evt_summary}"),
-            (_, false) => format!("还在想刚才那事——{evt_summary}"),
-        };
-        fragments.push(evt);
-    }
-
-    if fragments.is_empty() {
-        return None;
-    }
-
-    // 最多取2个片段，避免内心独白太长
-    let selected = if fragments.len() > 2 {
-        if has_emotion && fragments.len() > 1 {
-            vec![fragments[0].clone(), fragments.last().unwrap().clone()]
-        } else {
-            vec![fragments[0].clone(), fragments[1].clone()]
-        }
-    } else {
-        fragments
-    };
-
-    let thought = selected.join(" ");
-    let quoted = match lang_norm {
-        "en" => format!("\"{thought}\""),
-        _ => format!("「{thought}」"),
-    };
-    Some(format!(
-        "{}\n{}",
-        section_heading("inner_thought", _lang),
-        quoted
-    ))
+    let attention_topic = attention
+        .first()
+        .and_then(|(topic, weight)| (*weight > 0.3).then_some(topic.as_str()));
+    crate::persona::mood_expression::inner_reaction(
+        char_id,
+        dominant_label,
+        dominant_value,
+        attention_topic,
+        last_event_summary,
+        lang,
+    )
 }
 
 // ========== 单元测试 ==========

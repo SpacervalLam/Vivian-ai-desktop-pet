@@ -6,7 +6,7 @@ import {chromium} from 'playwright-core';
 
 const built=await build({stdin:{contents:`import React,{useState} from 'react';import{createRoot}from'react-dom/client';
  import {registerCharacters} from './src/characters';
- registerCharacters([{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'}]);
+ registerCharacters([{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'},{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
  const Input=(await import('./src/components/InputDialog')).default;
  function App(){const[id,setId]=useState('deepseek'),[show,setShow]=useState(true),[broadcast,setBroadcast]=useState(false);window.chooseCompanion=setId;window.showInput=setShow;window.publicSpeech=()=>{setBroadcast(true);setShow(true)};
  return <>{show&&<Input characterId={id} broadcast={broadcast} />}</>}

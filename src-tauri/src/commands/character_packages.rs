@@ -37,8 +37,6 @@ pub fn character_package_status(
     state: tauri::State<'_, std::sync::Arc<crate::state::AppState>>,
 ) -> serde_json::Value {
     let mut status = character_packages::character_package_status();
-    status["development_builtins"] =
-        serde_json::json!(character_packages::development_builtin_ids());
     status["initialized"] =
         serde_json::json!(state.characters.read().keys().cloned().collect::<Vec<_>>());
     status["initializing"] = (!state.is_initialized()).into();

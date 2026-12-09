@@ -379,7 +379,7 @@ fn collect_lingering_thoughts(brain: &Brain) -> Vec<LingeringThought> {
 fn collect_relationship_delta(brain: &Brain, date: NaiveDate) -> Option<RelationshipDelta> {
     let date_str = date.format("%Y-%m-%d").to_string();
     let engine = crate::psychology::relationship_log::relationship_log();
-    let summaries = engine.recent_daily_summaries(2);
+    let summaries = engine.recent_daily_summaries_for(&brain.char_id, 2);
 
     let rel = brain.psychology.relationship();
     let intimacy_after = rel.intimacy * 100.0;
@@ -1031,11 +1031,7 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
     "summary": ""
   }
 }"#,
-            match ctx.char_id.as_str() {
-                "nana" => "Nana's voice is gentle and observant. Let care show through what she notices, without adding sweetness the day has not earned.",
-                "vivian" => "Vivian's voice is candid, casual, and occasionally dry. Let affection appear in a specific detail when it fits; do not perform indifference or a stock 'tsundere' turn.",
-                _ => crate::character_packages::localized(&ctx.char_id,"diary_voice",lang_norm),
-            },
+            crate::character_packages::localized(&ctx.char_id, "diary_voice", lang_norm),
         ),
         "ja" => (
             format!("# 今日の日記：{}\n{}として、今日実際にあったことを一人称で記す。以下の資料は根拠であり、すべて書き写すためのリストではない。", chrono::Local::now().format("%Y-%m-%d"), ctx.char_name),
@@ -1085,11 +1081,7 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
     "summary": ""
   }
 }"#,
-            match ctx.char_id.as_str() {
-                "nana" => "Nanaらしい穏やかさは、具体的な観察に表す。根拠のない甘さを足さない。",
-                "vivian" => "Vivianらしく率直で気取らず、時に少し乾いた調子で書く。気遣いは必要なら具体的な細部に表し、無関心を演じない。",
-                _ => crate::character_packages::localized(&ctx.char_id,"diary_voice",lang_norm),
-            },
+            crate::character_packages::localized(&ctx.char_id, "diary_voice", lang_norm),
         ),
         _ => (
             format!("# 今天的日记：{}\n以{}的第一人称记录今天实际发生的事。以下材料是写作依据，不是逐项复述的清单。", chrono::Local::now().format("%Y-%m-%d"), ctx.char_name),
@@ -1139,11 +1131,7 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
     "summary": ""
   }
 }"#,
-            match ctx.char_id.as_str() {
-                "nana" => "Nana的温柔放在具体观察里，语气从容，不额外添甜。",
-                "vivian" => "Vivian写得坦率、随意，偶尔带点轻微的吐槽；在意就落到具体细节上，不必刻意装作冷淡。",
-                _ => crate::character_packages::localized(&ctx.char_id,"diary_voice",lang_norm),
-            },
+            crate::character_packages::localized(&ctx.char_id, "diary_voice", lang_norm),
         ),
     };
 

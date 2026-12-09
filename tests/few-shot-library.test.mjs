@@ -16,6 +16,8 @@ for (const entries of fragments) {
       assert.ok(e.user.trim(), 'a paired record has a retrieval-only user cue');
     }
     assert.ok(e.cues.length && e.situation && e.attention);
+    assert.ok(typeof e.recall_desc === 'string' && [...e.recall_desc.trim()].length >= 15 && [...e.recall_desc.trim()].length <= 320,
+      `missing or invalid recall_desc for ${e.id}`);
     assert.deepEqual(Object.keys(e.response).sort(), ['intent', 'text']);
     assert.deepEqual(Object.keys(e.response.text).sort(), ['en', 'ja', 'zh']);
     for (const lang of ['zh', 'ja', 'en']) {
@@ -29,6 +31,14 @@ for (const character of ['vivian','nana']) {
   for (const suffix of ['', '.en', '.ja']) {
     const text = await readFile(`src-tauri/prompts/characters/${character}/examples${suffix}.md`, 'utf8');
     assert.ok(!text.includes('Response:') && !text.includes('**Example '), 'static files contain rules, not self-written dialogues');
+  }
+}
+for (const pack of ['chatgpt', 'claude', 'deepseek', 'grok']) {
+  const entries = JSON.parse(await readFile(`character-packs/${pack}/prompts/voice_fragments.json`, 'utf8'));
+  assert.ok(entries.length > 0, `${pack} voice_fragments.json should not be empty`);
+  for (const e of entries) {
+    assert.ok(typeof e.recall_desc === 'string' && [...e.recall_desc.trim()].length >= 15 && [...e.recall_desc.trim()].length <= 320,
+      `missing or invalid recall_desc for ${pack}/${e.id}`);
   }
 }
 
@@ -54,9 +64,10 @@ const retriever = (source.slice(0, integrationStart) + source.slice(integrationE
   /include_str!\("\.\.\/\.\.\/(prompts\/[^\"]+)"\)/g,
   (_, file) => `include_str!(${JSON.stringify(abs(`src-tauri/${file}`))})`);
 assert.ok(!retriever.includes('include_str!("../../'), 'all source-relative includes must resolve');
-const followup = rustItem((await readFile('src-tauri/src/pipeline/message_context.rs', 'utf8')).replaceAll('\r\n', '\n'), 'pub fn is_short_followup');
+const msgCtxSource = (await readFile('src-tauri/src/pipeline/message_context.rs', 'utf8')).replaceAll('\r\n', '\n');
+const followup = rustItem(msgCtxSource, 'pub fn normalized_utterance') + '\n' + rustItem(msgCtxSource, 'pub fn is_short_followup');
 // 语种门用生产 normalize_lang，不在测试里重写一份分发逻辑。
-const normalize = rustItem((await readFile('src-tauri/src/pipeline/prompt_modules.rs', 'utf8')).replaceAll('\r\n', '\n'), 'pub fn normalize_lang');
+const normalize = rustItem((await readFile('src-tauri/src/utils/mod.rs', 'utf8')).replaceAll('\r\n', '\n'), 'pub fn normalize_lang');
 const cosine = rustItem((await readFile('src-tauri/src/memory/vector_search.rs', 'utf8')).replaceAll('\r\n', '\n'), 'pub fn cosine_similarity');
 const embeddingTrait = rustItem((await readFile('src-tauri/src/memory/embedding.rs', 'utf8')).replaceAll('\r\n', '\n'), 'pub trait MemoryEmbeddingProvider');
 const fixtureRoot = path.join(root, 'tmp');

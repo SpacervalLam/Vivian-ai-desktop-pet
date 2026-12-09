@@ -33,7 +33,7 @@ const find=(tree,predicate)=>{if(!tree||typeof tree!=='object')return null;if(pr
 try{
  const bundle=await build({stdin:{contents:`
    import {registerCharacters} from './src/characters';
-   registerCharacters([{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'}],['vivian','nana']);
+   registerCharacters([{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'},{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
    export {default} from './src/components/ScreenSelectionWindow';
  `,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm',loader:{'.css':'empty'},plugins:[{name:'selector-fixtures',setup(b){b.onResolve({filter:/^react$|^react\/jsx-runtime$|^react-i18next$|^lucide-react$|^@tauri-apps\/api\//},({path})=>({path,namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:fixtures[path]}));}}]});
  const {default:Selector}=await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);

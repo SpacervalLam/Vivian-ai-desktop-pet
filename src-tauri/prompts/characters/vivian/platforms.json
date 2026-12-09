@@ -1,0 +1,12 @@
+[
+  {
+    "name": "bilibili",
+    "query_modifier": "site:bilibili.com",
+    "focus_hint": "B站热门视频、二次元番剧梗、鬼畜、UP主热梗"
+  },
+  {
+    "name": "douyin",
+    "query_modifier": "抖音",
+    "focus_hint": "抖音热门挑战、短视频梗、流行舞、热梗台词"
+  }
+]

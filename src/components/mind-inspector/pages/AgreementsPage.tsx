@@ -22,7 +22,7 @@ export default function AgreementsPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState({ owner: 'vivian', title: '', goal: '', trigger: '' });
+  const [draft, setDraft] = useState(() => ({ owner: CHARACTER_IDS[0] ?? '', title: '', goal: '', trigger: '' }));
   const [todoFor, setTodoFor] = useState('');
   const [todoTitle, setTodoTitle] = useState('');
   const [todoDescription, setTodoDescription] = useState('');

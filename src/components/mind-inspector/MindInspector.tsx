@@ -1,4 +1,4 @@
-import type { CharacterId } from '../../characters';
+import { CHARACTER_IDS, type CharacterId } from '../../characters';
 /**
  * Mind Inspector 壳组件
  *
@@ -136,7 +136,7 @@ const MindInspector: React.FC = () => {
     if (nbId) {
       navigateTo('notebook', {
         notebookId: nbId,
-        notebookCharacter: (nbChar as CharacterId) || 'vivian',
+        notebookCharacter: (nbChar as CharacterId) || (CHARACTER_IDS[0] ?? ''),
       });
     } else if (navParam && (['overview', 'journal', 'code', 'mind', 'graph', 'profile', 'diary', 'notebook', 'planner', 'todo', 'scheduler']).includes(navParam)) {
       navigateTo(navParam as NavKey, { workSessionId: params.get('work_session') || undefined, browserRequest: params.get('browser') === '1' ? Date.now() : undefined });
@@ -151,9 +151,9 @@ const MindInspector: React.FC = () => {
               workSessionId: p.workSessionId,
               browserRequest: p.browserRequest,
               notebookId: p.notebookId,
-              notebookCharacter: (p.notebookCharacter as CharacterId) || 'vivian',
+              notebookCharacter: (p.notebookCharacter as CharacterId) || (CHARACTER_IDS[0] ?? ''),
               diaryId: p.diaryId,
-              diaryCharacter: (p.diaryCharacter as CharacterId) || 'vivian',
+              diaryCharacter: (p.diaryCharacter as CharacterId) || (CHARACTER_IDS[0] ?? ''),
             });
             if (p.requestId) void emit('memory:navigation-accepted', { requestId: p.requestId });
           }

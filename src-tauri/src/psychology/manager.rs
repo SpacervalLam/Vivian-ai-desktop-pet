@@ -18,8 +18,11 @@ use serde::{Deserialize, Serialize};
 use super::appraisal::Appraisal;
 use super::behavior_drive::{BehaviorDrive, RuleBasedDriveResolver};
 use super::emotion::{EmotionDeltas, EmotionState};
+use super::endocrine::{
+    BiologicalSignal, EndocrineSnapshot, EndocrineState, EndocrineStimulus,
+};
 use super::homeostasis::{CircadianFactors, HomeostasisEngine};
-use super::mood::{compute_mood, MoodSnapshot};
+use super::mood::{compute_mood_with_endocrine, MoodSnapshot};
 use super::needs::{NeedDeltas, NeedsState};
 use super::relationship::{
     MilestoneEntry, RelationshipEvent, RelationshipStage, RelationshipState, StageStrategy,
@@ -83,6 +86,8 @@ pub struct PsychologyManager {
     manifest: Option<Arc<crate::engine::manifest::ResourceManifest>>,
     /// Per-character interaction evidence; reset with the character, never an identity profile.
     pet_interactions: parking_lot::Mutex<super::interaction::InteractionTracker>,
+    /// 最近一次跨越生物阈值的内感受信号（由 System 1 写入，由 Brain Executive 消费）
+    pending_bio_signal: parking_lot::Mutex<Option<BiologicalSignal>>,
 }
 
 /// micro_tick 每累积 N 次才持久化一次（默认 1 分钟：3s × 20）
@@ -91,7 +96,8 @@ const MICRO_TICK_PERSIST_INTERVAL: u32 = 20;
 impl PsychologyManager {
     /// 从持久化文件加载，若不存在则用默认值初始化
     pub fn load_or_init(persistence_path: std::path::PathBuf) -> Self {
-        let mut snapshot = if persistence_path.exists() {
+        let existed = persistence_path.exists();
+        let mut snapshot = if existed {
             match std::fs::read_to_string(&persistence_path) {
                 Ok(content) => serde_json::from_str::<PsychologySnapshot>(&content)
                     .unwrap_or_else(|e| {
@@ -111,12 +117,18 @@ impl PsychologyManager {
             PsychologySnapshot::default()
         };
 
-        // 启动时重置 last_interaction_time 为当前时间：
-        // 持久化的值是上次运行时用户最后一次交互的时间戳，若距上次运行已超过阈值，
-        // 启动后 secs_since_last_interaction() 会立即返回很大的值，
-        // 进入疲劳公式后导致疲劳度过高，5 分钟状态保护期一过就触发 Online→Rest。
-        // 重置后交互空闲计时从启动时刻重新开始，避免启动即 Rest。
         let now_ts = chrono::Utc::now().timestamp() as f64;
+        let local = chrono::Local::now();
+        let local_hour = local.hour() as f64 + local.minute() as f64 / 60.0;
+        if !existed {
+            snapshot.endocrine = EndocrineState::for_persona(
+                &snapshot.persona,
+                snapshot.relationship.trust,
+                local_hour,
+            );
+        } else {
+            snapshot.endocrine.sync_chronotype(&snapshot.persona);
+        }
         snapshot.last_interaction_time = now_ts;
 
         Self {
@@ -126,6 +138,7 @@ impl PsychologyManager {
             micro_tick_count: parking_lot::Mutex::new(0),
             manifest: None,
             pet_interactions: parking_lot::Mutex::new(Default::default()),
+            pending_bio_signal: parking_lot::Mutex::new(None),
         }
     }
 
@@ -134,8 +147,10 @@ impl PsychologyManager {
         {
             let mut state = self.state.write();
             state.persona = persona;
-            // 重新调制 set_points
+            // 重新调制 set_points 与个体生物时型
             state.persona.apply_trait_modulation();
+            let persona_clone = state.persona.clone();
+            state.endocrine.sync_chronotype(&persona_clone);
         }
         let _ = self.persist();
         self
@@ -196,71 +211,114 @@ impl PsychologyManager {
         }
     }
 
-    /// 内部：执行 Homeostasis（不再自动持久化，由调用方决定）
+    /// 内部：执行 Homeostasis + 神经内分泌 ODE 推进（不再自动持久化，由调用方决定）
     fn run_homeostasis(&self, dt: f64, now: f64) {
-        let mut state = self.state.write();
-        let snapshot: &mut PsychologySnapshot = &mut *state;
-        let emotion_set_points = snapshot.persona.emotion_set_points.clone();
-        let recovery_rates = snapshot.persona.recovery_rates.clone();
-        let local = chrono::Local::now();
-        let hour = local.hour() as f64 + local.minute() as f64 / 60.0;
-        let circadian = CircadianFactors::at_hour(hour);
-        HomeostasisEngine::tick(
-            &mut snapshot.needs,
-            &mut snapshot.emotion,
-            &mut snapshot.persona.need_set_points,
-            &emotion_set_points,
-            &recovery_rates,
-            dt,
-            circadian,
-        );
-        snapshot.last_tick_time = now;
-    }
+        let bio_signal = {
+            let mut state = self.state.write();
+            let snapshot: &mut PsychologySnapshot = &mut *state;
+            let emotion_set_points = snapshot.persona.emotion_set_points.clone();
+            let recovery_rates = snapshot.persona.recovery_rates.clone();
+            let persona_clone = snapshot.persona.clone();
+            let trust = snapshot.relationship.trust;
+            let local = chrono::Local::now();
+            let hour = local.hour() as f64 + local.minute() as f64 / 60.0;
 
-    /// 内部：带离线压缩的 Homeostasis
-    ///
-    /// dt > 3600s 时，Needs 用封顶 1 小时稳态，Emotion 按各通道独立压缩系数结算。
-    fn run_homeostasis_with_offline(&self, dt_raw: f64, now: f64) {
-        let mut state = self.state.write();
-        let snapshot: &mut PsychologySnapshot = &mut *state;
-        let emotion_set_points = snapshot.persona.emotion_set_points.clone();
-        let recovery_rates = snapshot.persona.recovery_rates.clone();
-        let local = chrono::Local::now();
-        let hour = local.hour() as f64 + local.minute() as f64 / 60.0;
-        let circadian = CircadianFactors::at_hour(hour);
+            // 先推进底层生物神经内分泌与双过程睡眠压力
+            let prev_endo = snapshot.endocrine.clone();
+            let exertion = if (now - snapshot.last_interaction_time) < 120.0 {
+                1.20
+            } else {
+                0.85
+            };
+            snapshot
+                .endocrine
+                .tick(&persona_clone, trust, hour, dt, exertion, false);
+            let signal = snapshot.endocrine.detect_biological_signal(&prev_endo);
 
-        if dt_raw > 3600.0 {
-            // 离线结算：用 1 小时封顶做一次**确定性**回归，再按各通道压缩系数结算。
-            // 这里刻意不用 `tick`：它会给情绪注入随机噪声，而"离线了多久"不该被
-            // 翻译成"情绪被随机大跳一次"——那正是启动即闪坏表情的来源之一。
-            HomeostasisEngine::tick_offline(
-                &mut snapshot.needs,
-                &mut snapshot.emotion,
-                &mut snapshot.persona.need_set_points,
-                &emotion_set_points,
-                &recovery_rates,
-                3600.0,
-                circadian,
-            );
-            HomeostasisEngine::apply_offline_compression(
-                &mut snapshot.emotion,
-                &emotion_set_points,
-                &recovery_rates,
-                dt_raw / 60.0,
-                circadian,
-            );
-        } else {
+            // 将激素状态作为慢底色与惯性因子耦合到情绪/需求稳态
+            let circadian = CircadianFactors::at_hour(hour).coupled_with_endocrine(&snapshot.endocrine);
             HomeostasisEngine::tick(
                 &mut snapshot.needs,
                 &mut snapshot.emotion,
                 &mut snapshot.persona.need_set_points,
                 &emotion_set_points,
                 &recovery_rates,
-                dt_raw,
+                dt,
                 circadian,
             );
+            snapshot.last_tick_time = now;
+            signal
+        };
+        if let Some(sig) = bio_signal {
+            *self.pending_bio_signal.lock() = Some(sig);
         }
-        snapshot.last_tick_time = now;
+    }
+
+    /// 内部：带离线压缩的 Homeostasis + 神经内分泌确定性恢复
+    ///
+    /// dt > 3600s 时，内分泌走确定性离线恢复（清除腺苷与皮质醇），Needs 封顶 1 小时稳态，
+    /// Emotion 按各通道独立压缩系数结算。
+    fn run_homeostasis_with_offline(&self, dt_raw: f64, now: f64) {
+        let bio_signal = {
+            let mut state = self.state.write();
+            let snapshot: &mut PsychologySnapshot = &mut *state;
+            let emotion_set_points = snapshot.persona.emotion_set_points.clone();
+            let recovery_rates = snapshot.persona.recovery_rates.clone();
+            let persona_clone = snapshot.persona.clone();
+            let trust = snapshot.relationship.trust;
+            let local = chrono::Local::now();
+            let hour = local.hour() as f64 + local.minute() as f64 / 60.0;
+
+            let prev_endo = snapshot.endocrine.clone();
+            if dt_raw > 3600.0 {
+                snapshot
+                    .endocrine
+                    .tick_offline(&persona_clone, trust, hour, dt_raw);
+                let circadian =
+                    CircadianFactors::at_hour(hour).coupled_with_endocrine(&snapshot.endocrine);
+                HomeostasisEngine::tick_offline(
+                    &mut snapshot.needs,
+                    &mut snapshot.emotion,
+                    &mut snapshot.persona.need_set_points,
+                    &emotion_set_points,
+                    &recovery_rates,
+                    3600.0,
+                    circadian,
+                );
+                HomeostasisEngine::apply_offline_compression(
+                    &mut snapshot.emotion,
+                    &emotion_set_points,
+                    &recovery_rates,
+                    dt_raw / 60.0,
+                    circadian,
+                );
+            } else {
+                let exertion = if (now - snapshot.last_interaction_time) < 120.0 {
+                    1.20
+                } else {
+                    0.85
+                };
+                snapshot
+                    .endocrine
+                    .tick(&persona_clone, trust, hour, dt_raw, exertion, false);
+                let circadian =
+                    CircadianFactors::at_hour(hour).coupled_with_endocrine(&snapshot.endocrine);
+                HomeostasisEngine::tick(
+                    &mut snapshot.needs,
+                    &mut snapshot.emotion,
+                    &mut snapshot.persona.need_set_points,
+                    &emotion_set_points,
+                    &recovery_rates,
+                    dt_raw,
+                    circadian,
+                );
+            }
+            snapshot.last_tick_time = now;
+            snapshot.endocrine.detect_biological_signal(&prev_endo)
+        };
+        if let Some(sig) = bio_signal {
+            *self.pending_bio_signal.lock() = Some(sig);
+        }
     }
 
     /// 应用 LLM 产出（在 ResponseParsing 之后调用）
@@ -328,6 +386,9 @@ impl PsychologyManager {
 
                 let need_deltas_from_appraisal = appraisal.to_need_deltas();
                 snapshot.needs.apply_delta(&need_deltas_from_appraisal);
+                snapshot
+                    .endocrine
+                    .apply_stimulus(EndocrineStimulus::Appraisal(appraisal), sensitivity_mult);
             }
 
             // Explicit feedback is the whole turn's net change, not an additional
@@ -340,6 +401,9 @@ impl PsychologyManager {
                 } else {
                     snapshot.emotion.apply_feedback_delta(&delta, 1.0);
                 }
+                snapshot
+                    .endocrine
+                    .apply_stimulus(EndocrineStimulus::EmotionShift(&delta), sensitivity_mult);
             }
 
             // 应用 LLM 直接产出的 need_update
@@ -405,6 +469,14 @@ impl PsychologyManager {
             let mut state = self.state.write();
             let sensitivity = state.persona.traits.sensitivity_multiplier();
             state.emotion.apply_delta(&delta.bounded(sensitivity, 0.05, 0.09), 1.0);
+            state.endocrine.apply_stimulus(
+                EndocrineStimulus::ConversationTurn {
+                    valence: sentiment,
+                    intensity: sentiment.abs().clamp(0.2, 0.8),
+                    is_peer: true,
+                },
+                sensitivity,
+            );
             let emotion = state.emotion.clone();
             state.add_event(emotion);
         }
@@ -419,6 +491,7 @@ impl PsychologyManager {
         {
             let mut state = self.state.write();
             let snapshot: &mut PsychologySnapshot = &mut *state;
+            let sensitivity = snapshot.persona.traits.sensitivity_multiplier();
             let appraisal = snapshot.last_appraisal.clone().unwrap_or_default();
             let emotion = snapshot.emotion.clone();
             let rel_deltas = RelationshipState::deltas_from_interaction(
@@ -427,6 +500,14 @@ impl PsychologyManager {
                 sentiment * intensity,
             );
             snapshot.relationship.apply_delta(&rel_deltas);
+            snapshot.endocrine.apply_stimulus(
+                EndocrineStimulus::ConversationTurn {
+                    valence: sentiment,
+                    intensity,
+                    is_peer: false,
+                },
+                sensitivity,
+            );
             snapshot.last_interaction_time = now;
         }
         let _ = self.persist();
@@ -435,10 +516,15 @@ impl PsychologyManager {
 
     /// 计算规则驱动的 Behavior Drive（主动行为 tick 用）
     ///
-    /// 不调用 LLM，由当前 Needs/Emotion/Persona 推导。
+    /// 不调用 LLM，由当前 Needs/Emotion/Persona + 神经内分泌/Panksepp 驱力融合推导。
     pub fn compute_rule_drive(&self) -> BehaviorDrive {
         let state = self.state.read();
-        RuleBasedDriveResolver::resolve(&state.needs, &state.emotion, &state.persona)
+        RuleBasedDriveResolver::resolve_with_endocrine(
+            &state.needs,
+            &state.emotion,
+            &state.persona,
+            &state.endocrine,
+        )
     }
 
     /// 获取当前主导 Behavior Drive
@@ -656,6 +742,9 @@ impl PsychologyManager {
             let snapshot: &mut PsychologySnapshot = &mut *state;
             snapshot.emotion.apply_delta(&emotion_delta, sensitivity_mult);
             snapshot.needs.apply_delta(&need_delta);
+            snapshot
+                .endocrine
+                .apply_stimulus(EndocrineStimulus::UserTouch(interaction), sensitivity_mult);
             snapshot.last_interaction_time = chrono::Utc::now().timestamp() as f64;
         }
         let _ = self.persist();
@@ -742,12 +831,13 @@ impl PsychologyManager {
         let e = &state.emotion;
         let r = &state.relationship;
 
-        // 从 Mood 推导疲劳度（0-100）
-        let mood = compute_mood(
+        // 从生物耦合 Mood 推导真实疲劳度（0-100）
+        let mood = compute_mood_with_endocrine(
             &state.emotion,
             &state.needs,
             &state.relationship,
-            state.secs_since_last_interaction(),
+            &state.endocrine,
+            &state.persona,
         );
         let fatigue = mood.fatigue;
 
@@ -767,27 +857,28 @@ impl PsychologyManager {
         probability.clamp(0.0, 0.95)
     }
 
-    /// 计算 Mood 快照（UI 与回复表达共用，不改变能力或事实判断）
+    /// 计算 Mood 快照（UI 与回复表达共用，融合 Borbély 与内分泌模型）
     pub fn compute_mood(&self) -> MoodSnapshot {
         let state = self.state.read();
-        compute_mood(
+        compute_mood_with_endocrine(
             &state.emotion,
             &state.needs,
             &state.relationship,
-            state.secs_since_last_interaction(),
+            &state.endocrine,
+            &state.persona,
         )
     }
 
-    /// 计算 PetState（仅 UI 展示，18 种衍生状态）
+    /// 计算 PetState（仅 UI 展示，18 种衍生状态，融合生物睡眠压与皮质醇）
     ///
-    /// PetState 不参与决策，由 EmotionState + Needs + Relationship 投影推导。
+    /// PetState 不参与决策，由 EmotionState + Needs + Relationship + Endocrine 投影推导。
     pub fn compute_pet_state(&self) -> super::pet_state::PetState {
         let state = self.state.read();
-        super::pet_state::compute_pet_state(
+        super::pet_state::compute_pet_state_with_endocrine(
             &state.emotion,
             &state.needs,
             &state.relationship,
-            state.secs_since_last_interaction(),
+            &state.endocrine,
         )
     }
 
@@ -837,6 +928,12 @@ impl PsychologyManager {
             "ja" => format!("[内部状態・復唱禁止] 今の気分は{label}{degree}寄り。これはわずかな口調の慣性であり、演じる場面ではない。"),
             _ => format!("[Internal state; never repeat] Right now the mood leans {label}{degree}. This is a faint delivery bias, not a scene to perform."),
         });
+        // 仅当生理困意/紧绷等躯体体感显著偏离常态时附一句极克制的自然体感提示，严禁暴露任何数值
+        let sp = state.endocrine.sleep_pressure();
+        if state.endocrine.is_resting || sp >= 0.58 || state.endocrine.cortisol >= 0.55 {
+            let somatic = state.endocrine.describe_interoception(&state.persona, 0.6, lang);
+            lines.push(somatic);
+        }
         lines.push(
             match lang {
                 "zh" => "不要解释自己的情绪、心理需求或关系状态；不要为了体现状态而增加台词。当前用户意图始终优先。",
@@ -916,6 +1013,69 @@ impl PsychologyManager {
     /// 获取 Relationship 引用
     pub fn relationship(&self) -> RelationshipState {
         self.state.read().relationship.clone()
+    }
+
+    /// 获取当前神经内分泌状态副本
+    pub fn endocrine(&self) -> EndocrineState {
+        self.state.read().endocrine.clone()
+    }
+
+    /// 获取带 PAD / Panksepp 驱力 / MicroPsi 调制参数的完整只读遥测快照
+    pub fn endocrine_snapshot(&self, social_battery: f32) -> EndocrineSnapshot {
+        let state = self.state.read();
+        state.endocrine.snapshot(&state.persona, social_battery)
+    }
+
+    /// 切换生理休息态（由大脑 `RestAndRecover` 意图或 Presence 休息态驱动，控制 Borbély Process S 清除/累积）
+    pub fn set_resting(&self, resting: bool) {
+        let changed = {
+            let mut state = self.state.write();
+            if state.endocrine.is_resting != resting {
+                state.endocrine.is_resting = resting;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            let _ = self.persist();
+        }
+    }
+
+    /// 向神经内分泌系统注入感官/探索/自我调节等生物刺激
+    pub fn apply_endocrine_stimulus(&self, stimulus: EndocrineStimulus<'_>) {
+        let signal = {
+            let mut state = self.state.write();
+            let prev = state.endocrine.clone();
+            let sensitivity = state.persona.traits.sensitivity_multiplier();
+            state.endocrine.apply_stimulus(stimulus, sensitivity);
+            state.endocrine.detect_biological_signal(&prev)
+        };
+        if let Some(sig) = signal {
+            *self.pending_bio_signal.lock() = Some(sig);
+        }
+    }
+
+    /// 消费最近一次跨越生物阈值的信号（用于 System 1 唤醒 System 2 大脑思考）
+    pub fn take_biological_signal(&self) -> Option<BiologicalSignal> {
+        self.pending_bio_signal.lock().take()
+    }
+
+    /// 当前生物社交开放度（0.0 ~ 1.0，替代旧的伪 `speech_desire` 计数器）
+    pub fn social_openness(&self, social_battery: f32) -> f64 {
+        let state = self.state.read();
+        state
+            .endocrine
+            .cognitive_modulation(&state.persona, social_battery)
+            .social_openness
+    }
+
+    /// 将当前生物内感受渲染为微妙自然语言（零数值、零激素术语）
+    pub fn describe_interoception(&self, social_battery: f32, lang: &str) -> String {
+        let state = self.state.read();
+        state
+            .endocrine
+            .describe_interoception(&state.persona, social_battery, lang)
     }
 
     // ====================================================================
@@ -998,6 +1158,7 @@ impl PsychologyManager {
     /// 运行时的 manifest（表情映射）不持久化，保留不影响。
     pub fn reset_to_initial(&self) -> Result<(), String> {
         *self.pet_interactions.lock() = Default::default();
+        *self.pending_bio_signal.lock() = None;
         {
             let mut state = self.state.write();
             *state = PsychologySnapshot::default();

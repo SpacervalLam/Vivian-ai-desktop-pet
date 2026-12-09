@@ -48,6 +48,8 @@ pub struct ThoughtSnapshot {
 pub struct Mind {
     pub personal: Arc<super::personal::Personal>,
     pub own_life: Arc<super::own_life::OwnLifeEngine>,
+    /// 单个角色的统一大脑意图决策与个人日程中枢（Dual-Process + BDI）
+    pub executive: Arc<super::executive::BrainExecutive>,
     pub char_id: String,
     /// 已有心理架构（不持有所有权，Brain 仍是 owner，Mind 持有 Arc 引用）
     pub psychology: Arc<PsychologyManager>,
@@ -159,10 +161,14 @@ impl Mind {
             char_id,
             mind_dir.join("own_life.json"),
         ));
+        let executive = Arc::new(super::executive::BrainExecutive::load_or_init(
+            mind_dir.join("agenda.json"),
+        ));
 
         Self {
             personal: super::personal::Personal::shared(mind_dir.join("personal.json")),
             own_life,
+            executive,
             char_id: char_id.to_string(),
             psychology,
             beliefs,
@@ -215,6 +221,7 @@ impl Mind {
         self.save_thought_threads(&self.conversation_opportunities.write().threads)?;
         self.save_peer_learning(&self.peer_learning.read())?;
         self.own_life.persist()?;
+        self.executive.persist()?;
         Ok(())
     }
 
@@ -374,6 +381,7 @@ impl Mind {
     pub fn reset_all(&self) -> std::io::Result<()> {
         self.personal.clear().map_err(std::io::Error::other)?;
         self.own_life.reset();
+        self.executive.reset()?;
         {
             let mut store = self.beliefs.write();
             *store = BeliefStore::new();
@@ -431,6 +439,37 @@ impl Mind {
         if self.thought_context_version.load(std::sync::atomic::Ordering::SeqCst) != context_version { return Vec::new(); }
         // Only the exact records offered before this request may authorize a proposal.
         let changed = opportunities.apply_synthesis(&output, grounding, user_present, now);
+        // 若大脑明确选择休息/回血，主动撤回非必要的社交提案（躯体标记优先）
+        if matches!(
+            output.primary_intention,
+            Some(super::executive::BrainIntentionKind::RestAndRecover)
+        ) {
+            opportunities.replace(None);
+        }
+        let validated_opp = opportunities.fresh(now);
+        let endo = self.psychology.endocrine();
+        let (sync_resting, self_reg) = self.executive.commit_system2_decision(
+            output.primary_intention,
+            &output.thought,
+            validated_opp.as_ref(),
+            &output.agenda_updates,
+            output.self_regulation.as_ref(),
+            &endo,
+            now as i64,
+        );
+        if let Some(resting) = sync_resting {
+            self.psychology.set_resting(resting);
+        }
+        if let Some(reg) = self_reg {
+            if reg.calm > 0.01 || reg.enter_rest {
+                self.psychology.apply_endocrine_stimulus(
+                    crate::psychology::EndocrineStimulus::SelfRegulation {
+                        calm: reg.calm,
+                        enter_rest: reg.enter_rest,
+                    },
+                );
+            }
+        }
         // A slow provider must not turn "in 60 seconds" into an immediate retry.
         let planned = opportunities.threads.plan_continuation(output.next_thought.as_ref(), chrono::Utc::now().timestamp());
         let learned = {

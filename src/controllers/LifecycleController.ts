@@ -21,7 +21,7 @@ const HAS_MET_KEY = 'vivian_has_met';
 
 /** 首次见面标记按角色隔离，避免一个角色问过好就把其他角色的初次见面也标记掉。 */
 function metKey(): string {
-  const characterId = (getCharacterId() ?? 'vivian').toLowerCase();
+  const characterId = (getCharacterId() ?? '').toLowerCase();
   return `${HAS_MET_KEY}:${characterId}`;
 }
 
@@ -41,15 +41,7 @@ class LifecycleControllerClass {
   /** 判断是否为首次见面（该角色尚无 has_met 标志） */
   isFirstMeeting(): boolean {
     try {
-      if (localStorage.getItem(metKey()) === '1') return false;
-      // 迁移旧版全局标记：只有 Vivian 继承，避免老用户升级后重复自我介绍；
-      // Nana / DeepSeek / Claude 仍保留各自首次见面的机会。
-      const characterId = (getCharacterId() ?? 'vivian').toLowerCase();
-      if (characterId === 'vivian' && localStorage.getItem(HAS_MET_KEY) === '1') {
-        localStorage.setItem(metKey(), '1');
-        return false;
-      }
-      return true;
+      return localStorage.getItem(metKey()) !== '1';
     } catch {
       // localStorage 不可用时降级为「非首次」，避免每次启动都自我介绍
       return false;
@@ -69,8 +61,6 @@ class LifecycleControllerClass {
   resetMet(): void {
     try {
       localStorage.removeItem(metKey());
-      const characterId = (getCharacterId() ?? 'vivian').toLowerCase();
-      if (characterId === 'vivian') localStorage.removeItem(HAS_MET_KEY);
     } catch {
       // ignore
     }

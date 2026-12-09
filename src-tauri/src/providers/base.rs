@@ -779,7 +779,14 @@ impl ProviderBase {
         max_tokens: u32,
     ) -> Self {
         let model = model.trim().to_string();
-        let breaker_name = format!("provider:{}", model);
+        // 按 (model + endpoint + key 非可逆指纹) 隔离熔断器：
+        // 避免不同角色配置同名模型但不同端点/密钥时互相触发熔断（绝不暴露明文 key）。
+        let identity_fp = crate::utils::fnv1a_64(&format!(
+            "{}|{}",
+            base_url.trim(),
+            api_key.trim()
+        ));
+        let breaker_name = format!("provider:{}:{:016x}", model, identity_fp);
         let circuit_breaker = register_circuit_breaker(
             breaker_name,
             CB_FAILURE_THRESHOLD,

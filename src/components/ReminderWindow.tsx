@@ -1,7 +1,7 @@
-import { characterName } from '../characters';
+import { CHARACTER_IDS, characterName } from '../characters';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { emit, emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useTranslation } from 'react-i18next';
 import { playCompanionTone } from '../utils/companionSound';
@@ -93,6 +93,10 @@ export default function ReminderWindow() {
         </footer>
       </article>)}
     </section>
-    <button className="reminder-open" onClick={() => void emitTo('vivian', 'companion:open-scheduler').catch(e => setError(String(e)))}>{words[3]}</button>
+    <button className="reminder-open" onClick={() => {
+      const target = CHARACTER_IDS[0];
+      const action = target ? emitTo(target, 'companion:open-scheduler') : emit('companion:open-scheduler');
+      void action.catch(e => setError(String(e)));
+    }}>{words[3]}</button>
   </main>;
 }

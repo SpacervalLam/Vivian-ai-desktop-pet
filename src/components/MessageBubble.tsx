@@ -34,26 +34,6 @@ interface BubbleTheme {
   shadow: string;
 }
 
-const BUBBLE_THEMES: Record<string, BubbleTheme> = {
-  // Nana：紫底银字
-  nana: {
-    background: 'linear-gradient(135deg, rgba(108, 92, 231, 0.95) 0%, rgba(191, 90, 242, 0.92) 100%)',
-    textColor: '#EDEDF7',
-    tailColor: '#6c5ce7',
-    shadow: '0 6px 20px rgba(108, 92, 231, 0.38)',
-  },
-  // Vivian：奶白底 + 黄色内嵌边框（可爱风）
-  vivian: {
-    background: 'rgba(255, 251, 230, 0.97)',
-    textColor: '#5A4515',
-    tailColor: '#FFF6D4',
-    // 黄色外光晕 + 2px 黄色内嵌边框（inset 不占布局空间）
-    shadow: '0 6px 20px rgba(255, 214, 10, 0.38), inset 0 0 0 2px #FFD60A',
-  },
-
-
-};
-
 const DEFAULT_THEME: BubbleTheme = {
   background: 'var(--bg-overlay)',
   textColor: 'var(--text-primary)',
@@ -63,7 +43,6 @@ const DEFAULT_THEME: BubbleTheme = {
 
 const getBubbleTheme = (charId?: string): BubbleTheme => {
   if (charId && characterVisuals(charId).bubbleTheme) return characterVisuals(charId).bubbleTheme!;
-  if (charId && BUBBLE_THEMES[charId]) return BUBBLE_THEMES[charId];
   return DEFAULT_THEME;
 };
 

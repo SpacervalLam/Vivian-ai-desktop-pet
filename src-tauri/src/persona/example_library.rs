@@ -17,6 +17,10 @@ pub struct VoiceExample {
     #[serde(default)]
     pub context_cues: Vec<String>,
     pub situation: String,
+    /// 召回说明：描述该语料适合在何种语境、用户状态、情绪氛围与对话意图下被召回，
+    /// 作为语义嵌入与场景匹配的核心索引依据。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recall_desc: String,
     #[serde(default)]
     pub attention: String,
     pub user: String,
@@ -28,6 +32,12 @@ pub struct VoiceExample {
 }
 
 impl VoiceExample {
+    /// Effective recall description used for semantic indexing and scenario matching.
+    /// Prefers explicit `recall_desc`, falling back to `situation` for legacy records.
+    pub fn effective_recall_desc(&self) -> &str {
+        let trimmed = self.recall_desc.trim();
+        if !trimmed.is_empty() { trimmed } else { self.situation.trim() }
+    }
     /// One utterance owns all localized wordings; legacy local arrays may still
     /// contain a single string until their factory snapshot is upgraded.
     pub fn text_for(&self, lang: &str) -> Option<&str> {
@@ -53,16 +63,13 @@ impl VoiceExample {
     }
 
     pub fn is_approved_utterance(&self) -> bool {
-        // The bundled corpus was verified offline. Match its id, user and exact
-        // response instead of shipping research metadata with every utterance.
-        static APPROVED: once_cell::sync::Lazy<BTreeSet<String>> = once_cell::sync::Lazy::new(|| {
-            [include_str!("../../prompts/characters/nana/voice_fragments.json"),
-             include_str!("../../prompts/characters/vivian/voice_fragments.json")]
-                .into_iter().chain(crate::character_packages::active().into_iter().map(|p|crate::character_packages::text(&p.id,"voice_fragments.json"))).flat_map(|raw| serde_json::from_str::<Vec<VoiceExample>>(raw).unwrap_or_default())
-                .map(|entry| fingerprint(&(&entry.id, &entry.user, &entry.response))).collect()
-        });
-        if crate::character_packages::active().iter().any(|p|serde_json::from_str::<Vec<VoiceExample>>(crate::character_packages::text(&p.id,"voice_fragments.json")).unwrap_or_default().iter().any(|e|e.id==self.id&&e.user==self.user&&e.response==self.response)){return true;}
-        if APPROVED.contains(&fingerprint(&(&self.id, &self.user, &self.response))) { return true; }
+        // Approval is package membership. Built-in residents ship through the
+        // same character package as every other resident, so nothing here
+        // branches on a specific id.
+        if crate::character_packages::active().iter().any(|p|
+            approved_in(crate::character_packages::text(&p.id, "voice_fragments.json"), self)) { return true; }
+        #[cfg(test)]
+        if test_source_assets().iter().any(|(_, raw)| approved_in(raw, self)) { return true; }
         #[cfg(test)]
         return self.has_fixture_source();
         #[cfg(not(test))]
@@ -95,13 +102,33 @@ pub fn fingerprint(value: &impl Serialize) -> String {
     )
 }
 
+fn approved_in(raw: &str, entry: &VoiceExample) -> bool {
+    serde_json::from_str::<Vec<VoiceExample>>(raw).unwrap_or_default().iter()
+        .any(|e| e.id == entry.id && e.user == entry.user && e.response == entry.response)
+}
+
+/// Development copies keep unit tests hermetic. Production reads packages only.
+#[cfg(test)]
+fn test_source_assets() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("nana", include_str!("../../prompts/characters/nana/voice_fragments.json")),
+        ("vivian", include_str!("../../prompts/characters/vivian/voice_fragments.json")),
+    ]
+}
+
 pub fn factory_examples(char_id: &str) -> Vec<VoiceExample> {
-    let packaged = crate::character_packages::text(char_id, "voice_fragments.json");
-    let fragments = if packaged.is_empty() { match char_id {
-        "nana" => include_str!("../../prompts/characters/nana/voice_fragments.json"),
-        "vivian" => include_str!("../../prompts/characters/vivian/voice_fragments.json"),
-        _ => "",
-    } } else { packaged };
+    #[cfg(not(test))]
+    let fragments = crate::character_packages::text(char_id, "voice_fragments.json");
+    #[cfg(test)]
+    let fragments = {
+        // Unit tests run without installed packages; the development copies
+        // stand in for them and nothing else.
+        let packaged = crate::character_packages::text(char_id, "voice_fragments.json");
+        if packaged.is_empty() {
+            test_source_assets().iter().find(|(id, _)| *id == char_id)
+                .map(|(_, raw)| *raw).unwrap_or("")
+        } else { packaged }
+    };
     let examples: Vec<VoiceExample> = serde_json::from_str(fragments).unwrap_or_default();
     assert!(examples.iter().all(VoiceExample::is_approved_utterance), "factory utterances require dataset provenance");
     examples
@@ -277,6 +304,7 @@ fn valid_example(e: &VoiceExample) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
         && bounded(&e.situation, 1, 240)
+        && bounded(&e.recall_desc, 0, 320)
         && bounded(&e.attention, 0, 180)
         && bounded(&e.user, if e.is_fragment() { 0 } else { 1 }, 180)
         && (1..=8).contains(&e.cues.len())

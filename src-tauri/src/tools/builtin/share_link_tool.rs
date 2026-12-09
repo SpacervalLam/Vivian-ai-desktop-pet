@@ -198,7 +198,7 @@ impl Tool for ShareLinkTool {
             }
         };
 
-        let char_id = if ctx.char_id.is_empty() { "vivian".to_string() } else { ctx.char_id.clone() };
+        let char_id = if ctx.char_id.is_empty() { crate::character_packages::default_character_id() } else { ctx.char_id.clone() };
 
         share_link_to_wechat(
             &app_handle,

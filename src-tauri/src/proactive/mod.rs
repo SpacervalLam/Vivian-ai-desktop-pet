@@ -1078,7 +1078,7 @@ impl ProactiveOrchestrator {
             })
             .collect();
 
-        let habit_tracker = HabitTracker::new()?;
+        let habit_tracker = HabitTracker::for_character(char_id)?;
         habit_tracker.record_startup();
 
         Ok(Self {
@@ -1090,7 +1090,7 @@ impl ProactiveOrchestrator {
             pending_messages: Arc::new(RwLock::new(pending)),
             drained_attempts: RwLock::new(std::collections::HashMap::new()),
             recent_sent_contents: RwLock::new(snapshot.recent_sent),
-            topic_pool: TopicPool::new()?,
+            topic_pool: TopicPool::for_character(char_id)?,
             habit_tracker,
             behavior_mode: BehaviorModeManager::new(now_ts),
             stress_monitor: RwLock::new(StressMonitor::new()),
@@ -1114,7 +1114,7 @@ impl ProactiveOrchestrator {
             app_classifier: SmartAppClassifier::new(),
             stream_emitter: new_shared_stream_emitter(),
             generation_retry: Arc::new(parking_lot::Mutex::new(Default::default())),
-            preference_learner: TriggerPreferenceLearner::new(),
+            preference_learner: TriggerPreferenceLearner::for_character(char_id),
             char_id: char_id.to_string(),
             companions_snapshot: Arc::new(RwLock::new(Vec::new())),
             speech_desire: RwLock::new(
@@ -1348,12 +1348,30 @@ impl ProactiveOrchestrator {
         }.map(|name| format!("{}，今天是{name}。", date.format("%Y-%m-%d")));
         let scene = crate::mind::conversation::ConversationScene {
             user_present: ctx.user_present,
-            music,
-            window: if config.enable_window_change_trigger { window } else { None },
-            festival,
+            music: music.clone(),
+            window: if config.enable_window_change_trigger { window.clone() } else { None },
+            festival: festival.clone(),
         };
         let changed = mind.conversation_opportunities.write().observe_scene(scene, ctx.now);
-        if changed { mind.request_thought_refresh(); }
+        if changed {
+            // 世界/桌面感官变化先作为温和生物刺激进入内分泌系统，再唤醒大脑自主权衡，
+            // 绝不直接变成“为了互动而硬聊”的命令。
+            let (novelty, valence, significance) = if festival.is_some() {
+                (0.45, 0.35, 0.40)
+            } else if music.is_some() {
+                (0.35, 0.25, 0.30)
+            } else {
+                (0.25, 0.05, 0.22)
+            };
+            mind.psychology.apply_endocrine_stimulus(
+                crate::psychology::EndocrineStimulus::SensoryNovelty {
+                    novelty,
+                    valence,
+                    significance,
+                },
+            );
+            mind.request_thought_refresh();
+        }
     }
 
     fn thought_opportunity(&self, ctx: &TickContext, state: &ProactiveState)
@@ -1812,21 +1830,39 @@ impl ProactiveOrchestrator {
             }
         }
 
-        // 0.5. 策略 C：说话欲望累积
-        // 每 tick 按性格参数增长；未回应不被解释成关系信号，只用于逐步降低
-        // 主动频率。用户忙碌时继续衰减，成功说话后由 push_message 归零。
+        // 0.5. 生物社交开放度同步（替代旧的单调递增伪 `speech_desire` 计数器）
+        // 注入 PsychologyManager 后，发言意愿直接由模拟生物内分泌的 `social_openness`
+        // 与真实社交电量推导（困倦/高皮质醇/休息态会自然抑制），再叠加连续未回应的收敛项；
+        // 仅在无心理学模块的降级测试环境下保留原有计数器兜底。
         {
             let behavior = crate::character_behavior::get_behavior(&self.char_id);
             let sd_cfg = behavior.speech_desire;
             let mut desire = self.speech_desire.write();
             let ignored = self.state.read().ignored_count;
-            let mut delta = sd_cfg.base_growth;
-            // 沉默先保持原节奏，连续未参与后逐步收敛主动搭话。
-            delta += Self::ignored_speech_trend(ignored, sd_cfg.ignored_boost);
-            if context.idle_seconds < 60.0 {
-                delta -= sd_cfg.user_busy_decay;
+            if let Some(psy) = self.psychology.read().as_ref() {
+                let social_battery = self
+                    .mind
+                    .read()
+                    .as_ref()
+                    .map(|m| m.own_life.social_battery())
+                    .unwrap_or(0.65);
+                let bio_openness = psy.social_openness(social_battery);
+                let ignored_penalty = Self::ignored_speech_trend(ignored, sd_cfg.ignored_boost);
+                let busy_penalty = if context.idle_seconds < 60.0 {
+                    sd_cfg.user_busy_decay
+                } else {
+                    0.0
+                };
+                // 将 [0, 1] 生物社交开放度平滑映射到兼容旧门控量纲，避免无休止累积
+                *desire = (bio_openness + ignored_penalty - busy_penalty).clamp(0.0, 1.0);
+            } else {
+                let mut delta = sd_cfg.base_growth;
+                delta += Self::ignored_speech_trend(ignored, sd_cfg.ignored_boost);
+                if context.idle_seconds < 60.0 {
+                    delta -= sd_cfg.user_busy_decay;
+                }
+                *desire = (*desire + delta).clamp(0.0, 1.5);
             }
-            *desire = (*desire + delta).clamp(0.0, 1.5);
         }
 
         // 0.6. 策略 E：情绪浮动相位推进
@@ -2357,6 +2393,35 @@ impl ProactiveOrchestrator {
         let Some(wp) = self.world_provider.read().clone() else { return false; };
         let Some(opportunity) = wp.environment.take_opportunity(&self.char_id, now) else { return false; };
         if opportunity.listener_id != "user" { return false; }
+
+        // 统一大脑模式下，外部 EnvironmentAgent 不再越过角色大脑直接塞发言命令：
+        // 而是将观测到的环境刺激注入角色自身的内分泌与工作记忆，由角色自己的大脑自由决定
+        // 是安静共处、休息、私下探索还是自然开口。
+        if self.thought_decides_conversation() {
+            if let Some(mind) = self.mind.read().as_ref() {
+                if !opportunity.fact.trim().is_empty() {
+                    let changed = mind.conversation_opportunities.write().observe_material(
+                        "environment_stimulus",
+                        opportunity.fact.clone(),
+                        now,
+                    );
+                    mind.psychology.apply_endocrine_stimulus(
+                        crate::psychology::EndocrineStimulus::SensoryNovelty {
+                            novelty: 0.35,
+                            valence: 0.1,
+                            significance: 0.35,
+                        },
+                    );
+                    if changed
+                        && mind.executive.active_intention().kind
+                            != crate::mind::BrainIntentionKind::RestAndRecover
+                    {
+                        mind.request_thought_refresh();
+                    }
+                }
+            }
+            return false;
+        }
         let fresh_at = (!matches!(opportunity.stimulus, Stimulus::CharacterState | Stimulus::PrivateActivity)
             && !opportunity.fact.trim().is_empty()).then_some(opportunity.evidence_at);
         if window == ContactWindow::FreshOnly
@@ -2817,6 +2882,32 @@ impl ProactiveOrchestrator {
             None => return false,
         };
 
+        // 统一大脑模式下：日出/日落作为自然感官变化注入内分泌与大脑感知，不强制刷屏搭话
+        if self.thought_decides_conversation() {
+            if let Some(mind) = self.mind.read().as_ref() {
+                let fact = if is_sunrise {
+                    "窗外天亮了，进入清晨时段。"
+                } else {
+                    "天色暗下来，日落了。"
+                };
+                if mind.conversation_opportunities.write().observe_material(
+                    "sunrise_sunset",
+                    fact.to_string(),
+                    now,
+                ) {
+                    mind.psychology.apply_endocrine_stimulus(
+                        crate::psychology::EndocrineStimulus::SensoryNovelty {
+                            novelty: 0.30,
+                            valence: 0.25,
+                            significance: 0.30,
+                        },
+                    );
+                    mind.request_thought_refresh();
+                }
+            }
+            return false;
+        }
+
         // 冷却兜底：同一事件 1 小时内不重复提醒
         {
             let state = self.state.read();
@@ -2906,6 +2997,10 @@ impl ProactiveOrchestrator {
     /// 返回 true 表示本次 tick 已产出（请求消息已入队或异步任务已发起）
     fn maybe_screen_peek(orch: &Arc<Self>, context: &TickContext, now: f64) -> bool {
         let this: &Self = orch;
+        // 统一大脑模式下，窗口切换已作为感官事件送入大脑，不再靠随机掷骰子主动打断用户要求截屏
+        if this.thought_decides_conversation() {
+            return false;
+        }
         if !this.config.read().enable_screen_peek_trigger {
             return false;
         }
@@ -4396,9 +4491,31 @@ impl ProactiveOrchestrator {
         // 到达、空闲、破冰、窗口、健康、心情这类搭话本身就是看到场景变化后
         // 随口一句，继续按既有的时机/概率/冷却门控判断即可。
         if self.thought_decides_conversation() && trigger.requires_thought_opportunity() {
+            let resting = self.mind.read().as_ref().is_some_and(|m| {
+                m.executive.active_intention().kind == crate::mind::BrainIntentionKind::RestAndRecover
+            });
+            let opp = (!resting)
+                .then(|| self.thought_opportunity(ctx, &state))
+                .flatten();
+            // Damasio 躯体标记门控：纯客套 Greet 在生物社交开放度极低（困倦/应激）时自然抑止，
+            // 具明确证据的跟进/观察仍尊重角色深思判断。
+            let somatic_ok = opp.as_ref().is_some_and(|candidate| {
+                if candidate.intent != crate::mind::conversation::ConversationIntent::Greet {
+                    return true;
+                }
+                self.psychology.read().as_ref().map_or(true, |psy| {
+                    let battery = self
+                        .mind
+                        .read()
+                        .as_ref()
+                        .map(|m| m.own_life.social_battery())
+                        .unwrap_or(0.65);
+                    psy.social_openness(battery) >= 0.20
+                })
+            });
             let allowed = trigger == ProactiveTrigger::Spontaneous
                 && cfg.proactivity > 0.0
-                && self.thought_opportunity(ctx, &state).is_some();
+                && somatic_ok;
             return if allowed {
                 Gate::Pass
             } else {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
+import { characterName } from '../characters';
 
 export type ConfirmRiskLevel = 'low' | 'medium' | 'high';
 export type AllowAlwaysScope = 'persistent' | 'session';
@@ -30,11 +31,11 @@ function formatArgs(args: unknown): string {
     .join('\n\n');
 }
 
-/** 角色 ID → 显示名（未收录的 ID 首字母大写兜底） */
+/** 角色 ID → 显示名 */
 function charName(id?: string): string {
   if (!id) return '';
-  const map: Record<string, string> = { vivian: 'Vivian', nana: 'Nana' };
-  return map[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+  const resolved = characterName(id);
+  return resolved === id ? id.charAt(0).toUpperCase() + id.slice(1) : resolved;
 }
 
 /** create_tool 请求的参数结构（预览卡片渲染用） */

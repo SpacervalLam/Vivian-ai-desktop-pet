@@ -1,6 +1,5 @@
 import { ReplyWaiting } from '../chibi/replyWaiting';
-import { isBuiltinCharacterId, isOriginalCharacterId } from '../characters';
-import { characterAssetSource } from '../characterPackages';
+import { characterAnimation, characterAssetSource, characterVisuals } from '../characterPackages';
 import { CrossPresentation, type CrossPresentationEvent } from '../chibi/crossPresentation';
 import { speechDisplayMotion } from '../chibi/speechPose';
 import {
@@ -338,9 +337,9 @@ export interface ChibiPetCanvasProps {
 }
 
 function normalizeCharacterId(): string {
-  const id = (getCharacterId() ?? 'vivian').toLowerCase();
-  // 原始角色的美术编译在应用内，角色包尚未加载时也要按它们自己的图集渲染。
-  return CHIBI_CHARACTER_IDS.includes(id) || isOriginalCharacterId(id) ? id : 'vivian';
+  const id = (getCharacterId() ?? '').toLowerCase();
+  if (id && CHIBI_CHARACTER_IDS.includes(id)) return id;
+  return id || CHIBI_CHARACTER_IDS[0] || '';
 }
 
 /** Natural and requested blinks share a clock without advancing the sprite. */
@@ -525,7 +524,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     useEffect(() => {
       if (gameMode && poseName === 'idle') sheetLoader.clear(true);
     }, [gameMode, poseName, sheetLoader]);
-    const idleSheet = characterId === 'nana' ? null : optionalAssetSource(`/chibi/motion/${characterId}/${characterId}-idle-sheet.webp`);
+    const idleSheet = optionalAssetSource(`/chibi/motion/${characterId}/${characterId}-idle-sheet.webp`);
     useEffect(() => {
       if (!idleSheet) return;
       let cancelled = false;
@@ -788,7 +787,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       return true;
     }, [characterId, clearPoseTimer, playFrames, returnToTone]);
 
-    const startIdleRoutine = useCallback((routine: 'sleep' | 'tend' = characterId === 'nana' ? 'tend' : 'sleep', persistent = false) => {
+    const startIdleRoutine = useCallback((routine: 'sleep' | 'tend' = characterVisuals(characterId).idleRoutine ?? 'sleep', persistent = false) => {
       if (sleepPhaseRef.current !== 'idle' || phoneAnimationPhaseRef.current !== 'idle'
         || pressedRef.current || positioningCoordinator.fleeInFlight) return;
       clearPoseTimer();
@@ -1001,14 +1000,15 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         return;
       }
       thinkingExitRef.current = null;
-      if (name === 'sleep' || (name === 'tend' && characterId === 'nana')) {
+      const supportsTend = characterVisuals(characterId).idleRoutine === 'tend' || Boolean(characterAnimation(characterId, 'tend'));
+      if (name === 'sleep' || (name === 'tend' && supportsTend)) {
         startIdleRoutine(name as 'sleep' | 'tend');
         return;
       }
       if (name === 'wake') { wakeUp(); return; }
       if (wakeUp(() => applyMotion(raw, durationMs))) return;
-      // 角色专属动作不请求另一角色不存在的图集。
-      if (characterId === 'vivian' && (name === 'tend' || name === 'tend-out')) return;
+      // 角色未配备专属动作时不请求不存在的图集。
+      if ((name === 'tend' || name === 'tend-out') && !supportsTend) return;
       if (name === 'lean') {
         const lean = beginLean(durationMs && durationMs > 0 ? durationMs : undefined);
         if (!lean) return;
@@ -1703,7 +1703,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       const targetFrames = walkTargetFramesRef.current;
       const thinking = spec.name === 'thinking';
       const phoneLoop = spec.name === 'busy-loop' && characterId !== 'claude';
-      const thinkingLoopStart = characterId === 'nana' ? 2 : 3;
+      const thinkingLoopStart = characterVisuals(characterId).thinkingLoopStart ?? 3;
       const advance = (current: number, shown: number, direction = 1) => {
         // 指定了帧数时播满即停。帧数由位移时长与帧间隔推导（不保证是周期的整数倍），
         // 停在哪一格都有可能；紧随其后的回身动画会立即接管这一格。
@@ -2707,13 +2707,11 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       ? poseBlinkSpec(characterId, activeSpec.name, walkDirection)
       : null;
     const blinkAsset = blinkSpec ? poseBlinkArtwork(characterId) : null;
-    const blinkArtwork = blinkAsset && (isBuiltinCharacterId(characterId)
-      ? blinkAsset
-      : characterAssetSource(blinkAsset));
+    const blinkArtwork = blinkAsset ? characterAssetSource(blinkAsset) : null;
 
     return (
       <div
-        className={`chibi-pet-canvas chibi-pet-${characterId}${isBuiltinCharacterId(characterId) ? '' : ' chibi-pet-imported'}`}
+        className={`chibi-pet-canvas chibi-pet-${characterId} chibi-pet-imported`}
         style={{ clipPath: edgeClip }}
         onWheel={handleWheel}
         aria-label={`${characterId} desktop pet`}

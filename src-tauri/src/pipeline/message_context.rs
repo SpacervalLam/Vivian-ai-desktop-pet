@@ -118,11 +118,16 @@ pub fn communication_note_localized(context: &crate::messages::CommunicationCont
 fn participant_name(value: Option<&str>, lang: &str) -> String {
     match value {
         Some("user") => match lang { "en" => "User", "ja" => "ユーザー", _ => "用户" }.into(),
-        Some("vivian") => "Vivian".into(),
-        Some("nana") => "Nana".into(),
         Some("all") => match lang { "en" => "Public audience", "ja" => "公開の聞き手", _ => "公开听众" }.into(),
-        Some(name) if !name.trim().is_empty() => name.chars().filter(|c| !c.is_control()).take(80).collect::<String>()
-            .replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
+        Some(name) if !name.trim().is_empty() => {
+            let resolved = if crate::character_packages::contains(name) {
+                crate::cross_character::display_name(name)
+            } else {
+                name.to_string()
+            };
+            resolved.chars().filter(|c| !c.is_control()).take(80).collect::<String>()
+                .replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        }
         _ => match lang { "en" => "Unrecorded", "ja" => "未記録", _ => "未记录" }.into(),
     }
 }

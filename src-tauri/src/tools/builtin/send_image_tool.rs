@@ -332,12 +332,13 @@ impl Tool for SendImageTool {
                 Err(e) => ToolResult::standard_error("发送图片失败", Some(&e), None),
             }
         } else {
-            // 角色路由：ctx.char_id > 活跃角色 > vivian
+            // 角色路由：ctx.char_id > 活跃角色 > 默认已安装角色
             let char_id = if ctx.char_id.is_empty() {
                 app_handle
                     .try_state::<Arc<AppState>>()
                     .map(|s| s.active_character_id.read().clone())
-                    .unwrap_or_else(|| "vivian".to_string())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(crate::character_packages::default_character_id)
             } else {
                 ctx.char_id.clone()
             };

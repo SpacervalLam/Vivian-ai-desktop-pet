@@ -32,22 +32,21 @@ const first = entry('a', 'First', 1);
 const second = entry('b', 'Second', 2);
 const startup = api.initializeCharacterPackages();
 const reload = api.initializeCharacterPackages();
-// 内置角色由后端 `character_package_status` 的 development_builtins 声明；
-// 开发态没有 starter 包时由它补上 vivian/nana。
-requests[1]({ active: [first, second], development_builtins: ['vivian', 'nana'] });
+// 角色一律来自已安装的角色包；没有包时不补任何内置角色。
+requests[1]({ active: [first, second] });
 await reload;
 requests[0]({ active: [] });
 await startup;
-assert.deepEqual(ids, ['vivian', 'nana', 'a', 'b']);
+assert.deepEqual(ids, ['a', 'b']);
 assert.equal(api.characterName('a'), 'First');
 assert.equal(api.characterAssetSource('/shared.webp'), 'a/assets/shared.webp');
 assert.deepEqual(api.characterFrameData('shared', 'anchors'), [[1]]);
 assert.equal(api.characterFrameData('shared', 'scales'), undefined);
 
 const clear = api.initializeCharacterPackages();
-requests[2]({ active: [], development_builtins: ['vivian', 'nana'] });
+requests[2]({ active: [] });
 await clear;
-assert.deepEqual(ids, ['vivian', 'nana']);
+assert.deepEqual(ids, []);
 assert.equal(api.characterName('a'), 'a');
 assert.equal(api.characterName('constructor'), 'constructor');
 assert.equal(api.characterAssetSource('/shared.webp'), null);

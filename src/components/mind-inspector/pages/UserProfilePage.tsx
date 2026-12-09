@@ -1367,7 +1367,7 @@ const DiscoverySection: React.FC<{
 
 const UserProfilePage: React.FC<{ characterId?: CharacterId; embedded?: boolean }> = ({ characterId, embedded = false }) => {
   const { t } = useTranslation();
-  const [selectedCharacter, setCharacter] = useState<CharacterId>('vivian');
+  const [selectedCharacter, setCharacter] = useState<CharacterId>(() => CHARACTER_IDS[0] ?? '');
   const character = characterId ?? selectedCharacter;
   const [profile, setProfile] = useState<UserProfileView | null>(null);
   const [loading, setLoading] = useState(true);

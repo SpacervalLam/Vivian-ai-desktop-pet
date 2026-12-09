@@ -6,8 +6,7 @@ import { chromium } from 'playwright';
 
 const release = process.argv.includes('--release');
 const packageRoot = release ? 'tmp/character-release' : 'character-packs';
-const originals = ['vivian', 'nana'];
-const packageIds = [...(release ? originals : []), 'deepseek', 'claude', 'chatgpt'];
+const packageIds = [...(release ? ['vivian', 'nana'] : []), 'deepseek', 'claude', 'chatgpt'];
 const packages = await Promise.all(packageIds.map(async id => ({
   manifest: JSON.parse(await readFile(`${packageRoot}/${id}/character.json`, 'utf8')),
   root: id,
@@ -22,7 +21,7 @@ const ref=createRef();window.pet=ref;window.runSlide=runSlide;
 createRoot(document.getElementById('root')).render(<ChibiPetCanvas ref={ref} previewMode ambientMotionEnabled={false} mouseFollowMode='off' onReady={()=>window.ready=true}/>);
 `,loader:'tsx',resolveDir:process.cwd()},bundle:true,write:false,format:'esm',outfile:'renderer.js',external:['/chibi/*'],plugins:[{name:'native-walk-fixture',setup(b){
  b.onResolve({filter:/^@tauri-apps\/api\//},args=>({path:args.path,namespace:'native'}));
- b.onLoad({filter:/.*/,namespace:'native'},()=>({contents:`export const invoke=async name=>name==='character_package_status'?${JSON.stringify({active:packages,installed:packages.map(p=>p.manifest),development_builtins:release?[]:originals})}:null;export const convertFileSrc=path=>'http://walk-render.test/'+path;export const listen=async()=>()=>{};export const getCurrentWindow=()=>({label:'test'});export const getAllWindows=async()=>[];export const currentMonitor=async()=>null;`}));
+ b.onLoad({filter:/.*/,namespace:'native'},()=>({contents:`export const invoke=async name=>name==='character_package_status'?${JSON.stringify({active:packages,installed:packages.map(p=>p.manifest)})}:null;export const convertFileSrc=path=>'http://walk-render.test/'+path;export const listen=async()=>()=>{};export const getCurrentWindow=()=>({label:'test'});export const getAllWindows=async()=>[];export const currentMonitor=async()=>null;`}));
  b.onResolve({filter:/\/stores\/useAppStore$/},()=>({path:'store',namespace:'state'}));
  b.onLoad({filter:/.*/,namespace:'state'},()=>({contents:`const state={presenceState:'online',dockState:'Off',settledBubbles:[]};export const useAppStore=Object.assign(fn=>fn(state),{getState:()=>state});`}));
  b.onResolve({filter:/\/hooks\/useDesktopPhysics$/},()=>({path:'physics',namespace:'physics'}));

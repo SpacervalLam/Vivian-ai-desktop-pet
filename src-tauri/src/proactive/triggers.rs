@@ -57,15 +57,22 @@ pub enum ProactiveTrigger {
 
 impl ProactiveTrigger {
 
-    /// 需要先有一个可落地的谈话意图（由 current_thought 判定）才能开口的类型。
+    /// 需要先由角色统一大脑（BrainExecutive / current_thought）产出经过证据锚定的
+    /// `EngageUser` 对话意图才能开口的主动类型。
     ///
-    /// 只有"要讲一件具体的事"的类型才需要话题：续聊、回忆、自发分享。
-    /// 到达问候、空闲破冰、窗口/健康/心情这类由共享场景变化引发的搭话，
-    /// 本身就是人看到变化后随口一句，不该被"没有话题"挡回去。
+    /// 在统一大脑模式下，所有非即时反应型的自发搭话（整点问候、空闲问候、破冰、换窗、
+    /// 健康、心情、日出日落、熬夜、听歌、截屏、续聊、回忆、自发分享）均归口到大脑
+    /// 统一决策，彻底消除“定时器/计数器为了互动而强行开口”的机械感；
+    /// 仅直接交互/室友/工作侧即时响应（拖拽调戏、同伴互动、旁观插话、工作交付、系统资源压力）
+    /// 保留快速反应通道。
     pub fn requires_thought_opportunity(self) -> bool {
-        matches!(
+        !matches!(
             self,
-            Self::Spontaneous | Self::TopicExtension | Self::MemoryRecall
+            Self::TeasingResponse
+                | Self::CrossCharacterReply
+                | Self::BystanderInterjection
+                | Self::WorkNotice
+                | Self::SystemPressure
         )
     }
 

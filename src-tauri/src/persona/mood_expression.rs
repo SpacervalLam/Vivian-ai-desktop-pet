@@ -17,17 +17,9 @@ struct MoodProfile {
     attention: String,
     event: String,
 }
-const VIVIAN_MOOD_JSON: &str = include_str!("../../prompts/characters/vivian/mood.json");
-const NANA_MOOD_JSON: &str = include_str!("../../prompts/characters/nana/mood.json");
-
 fn profile(id:&str)->Option<&'static MoodProfile>{
  static CACHE:once_cell::sync::Lazy<std::sync::Mutex<BTreeMap<String,&'static MoodProfile>>>=once_cell::sync::Lazy::new(||std::sync::Mutex::new(BTreeMap::new()));
- let packaged = crate::character_packages::text(id, "mood.json");
- let raw = if packaged.is_empty() { match id {
-     "vivian" => VIVIAN_MOOD_JSON,
-     "nana" => NANA_MOOD_JSON,
-     _ => "",
- } } else { packaged };
+ let raw = crate::character_packages::text(id, "mood.json");
  if raw.is_empty(){return None;}
  let mut cache=CACHE.lock().unwrap();if let Some(p)=cache.get(raw){return Some(*p);}
  let p=Box::leak(Box::new(serde_json::from_str::<MoodProfile>(raw).ok()?));cache.insert(raw.into(),p);Some(p)
@@ -119,10 +111,9 @@ mod tests {
     }
     #[test]
     fn absent_packages_never_inject_another_characters_voice(){
-        assert!(directive("uninstalled",EmotionLabel::Joy,1.0,"zh").is_none());
-        assert!(inner_reaction("uninstalled",EmotionLabel::Joy,1.0,None,"event","zh").is_none());
-        let v = directive("vivian", EmotionLabel::Joy, 0.9, "zh").unwrap();
-        let n = directive("nana", EmotionLabel::Joy, 0.9, "zh").unwrap();
-        assert_ne!(v, n, "built-in Vivian and Nana must have distinct mood directives");
+        for id in ["uninstalled", "vivian", "nana"] {
+            assert!(directive(id,EmotionLabel::Joy,1.0,"zh").is_none());
+            assert!(inner_reaction(id,EmotionLabel::Joy,1.0,None,"event","zh").is_none());
+        }
     }
 }

@@ -5,7 +5,6 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
 import { characterAssetSource, type CharacterPackageStatus } from '../../characterPackages';
-import { characterName } from '../../characters';
 import { ToggleField } from './SettingsFields';
 import { characterPackageCopy } from './characterPackageCopy';
 import './CharacterPackageSettings.css';
@@ -143,10 +142,6 @@ export default function CharacterPackageSettings({ autoUpdate, onAutoUpdateChang
       </label>)}
     </fieldset>}
     <div className="character-pack-residents">
-      {status?.development_builtins?.filter(id => !status.installed.some(p => p.id === id)).map(id=><div className="character-pack-resident" key={id}><CharacterThumbnail
-        portrait={`/icons/charaters/${id}.webp`}
-        atlas={`/chibi/${id}-atlas.webp`}
-      /><div><strong>{characterName(id)}</strong><small>{copy.builtin}</small></div></div>)}
       {status?.installed.map(pkg => {
         const active = status.active.some(item => item.manifest.id === pkg.id);
         const pending = pkg.pending_update || !active;

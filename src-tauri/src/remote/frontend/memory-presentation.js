@@ -35,13 +35,9 @@ var MemoryPresentation = (() => {
 
   // src/characters.js
   var CHARACTER_IDS = [];
-  var originalNames = /* @__PURE__ */ new Map([["vivian", "Vivian"], ["nana", "Nana"]]);
-  var builtinNames = /* @__PURE__ */ new Map();
   var names = /* @__PURE__ */ new Map();
-  function registerCharacters(packages, developmentBuiltins = []) {
-    const packagedIds = new Set(packages.map(({ id }) => id));
-    builtinNames = new Map(developmentBuiltins.filter((id) => originalNames.has(id) && !packagedIds.has(id)).map((id) => [id, originalNames.get(id)]));
-    names = new Map(builtinNames);
+  function registerCharacters(packages) {
+    names = /* @__PURE__ */ new Map();
     for (const { id, name } of packages) {
       if (!names.has(id)) names.set(id, name);
     }
@@ -50,11 +46,8 @@ var MemoryPresentation = (() => {
   function isCharacterId(value) {
     return names.has(value);
   }
-  function isOriginalCharacterId(value) {
-    return originalNames.has(value);
-  }
   function characterName(id) {
-    return names.get(id) || originalNames.get(id) || id || "Vivian";
+    return names.get(id) || id || "";
   }
 
   // src/i18n/records.js
@@ -249,7 +242,7 @@ var MemoryPresentation = (() => {
     const key = value.trim().toLowerCase();
     if (key === "i" || key === "me") return characterName(character);
     if (key === "user") return "\u7528\u6237";
-    if (isCharacterId(key) || isOriginalCharacterId(key)) return characterName(key);
+    if (isCharacterId(key)) return characterName(key);
     return value.trim();
   };
   var isMemoryFact = (item) => item.metadata?.record_kind === "fact";
@@ -321,9 +314,9 @@ var MemoryPresentation = (() => {
   var isRoomConversation = (record) => record.turns.length > 0 && record.turns.every(isPublicTurn);
   function conversationTitle(record, character, language = "zh-CN") {
     const others = record.participants.filter((name) => name !== character);
-    const originalNames2 = others.map((name) => name === "user" ? "\u4F60" : characterName(name));
+    const originalNames = others.map((name) => name === "user" ? "\u4F60" : characterName(name));
     const room = isRoomConversation(record);
-    if (record.title !== `\u4E0E${originalNames2.join("\u3001")}\u7684\u5BF9\u8BDD` && !(room && ["\u623F\u95F4\u95F2\u804A", "\u591A\u4EBA\u95F2\u804A"].includes(record.title))) return record.title;
+    if (record.title !== `\u4E0E${originalNames.join("\u3001")}\u7684\u5BF9\u8BDD` && !(room && ["\u623F\u95F4\u95F2\u804A", "\u591A\u4EBA\u95F2\u804A"].includes(record.title))) return record.title;
     if (room) return recordText(record.participants.length > 2 ? "gatheringConversation" : "roomConversation", language);
     if (record.channels.length > 0 && record.channels.every((channel) => channel.startsWith("wechat"))) {
       return recordText(record.channels.some((channel) => channel.startsWith("wechat_group")) ? "gatheringConversation" : "wechatConversation", language);
@@ -359,7 +352,7 @@ var MemoryPresentation = (() => {
       searchText: [title, record.title, ...participants, ...record.turns.map(turnText)].join(" ")
     };
   }).sort((a, b) => b.time - a.time);
-  var privatePetConversation = (record) => record.participants.length === 2 && record.participants.every((participant) => isCharacterId(participant) || isOriginalCharacterId(participant));
+  var privatePetConversation = (record) => record.participants.length === 2 && record.participants.every((participant) => isCharacterId(participant));
 
   // src/utils/ActionText.ts
   function splitActionText(text) {

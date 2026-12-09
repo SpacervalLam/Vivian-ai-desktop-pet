@@ -29,7 +29,11 @@
 //! - Goal 数量稀少（同时活跃 ≤ 5），可由 Reflection / 用户请求 / 日程产生
 //! - Mind 不替代 PsychologyManager，只聚合它 —— 已有心理状态不重写
 
+pub mod agenda;
 pub mod attention;
+#[cfg(test)]
+mod brain_core_tests;
+pub mod executive;
 pub mod own_life;
 pub mod personal;
 
@@ -52,7 +56,12 @@ pub mod user_cognition;
 pub mod user_goals;
 pub mod working_memory;
 
+pub use agenda::{AgendaAction, AgendaBlock, AgendaKind, AgendaStatus, AgendaUpdate, PersonalAgenda};
 pub use attention::{Attention, AttentionFocus};
+pub use executive::{
+    BrainExecutive, BrainIntentionKind, CommittedIntention, DeliberationTrigger,
+    ExecutiveSnapshot, IntentionOrigin, SelfRegulationIntent, System1Directive,
+};
 pub use belief::{
     classify_metric, circular_distance, ema_circular, Belief, BeliefCategory, BeliefStatus,
     BeliefStore, MetricKind,
@@ -75,17 +84,11 @@ pub use user_goals::{
 pub use temporal_context::{build_temporal_facts, serialize_temporal_facts, TemporalFact, TemporalFactKind};
 pub use working_memory::{WorkingMemory, WorkingMemoryEntry, WorkingMemorySource};
 
-/// 内置角色 ID 列表（用于从文本中识别角色实体并 boost 注意力）
-pub const KNOWN_CHAR_IDS: &[&str] = &["vivian", "nana", "deepseek", "claude", "chatgpt"];
-
 fn all_known_char_ids() -> Vec<String> {
-    let mut ids: Vec<String> = KNOWN_CHAR_IDS.iter().map(|s| (*s).to_string()).collect();
-    for pkg in crate::character_packages::active() {
-        if !ids.iter().any(|id| id.eq_ignore_ascii_case(&pkg.id)) {
-            ids.push(pkg.id);
-        }
-    }
-    ids
+    crate::character_packages::active()
+        .into_iter()
+        .map(|pkg| pkg.id)
+        .collect()
 }
 
 /// 判断一个名字是否是已知角色（大小写不敏感，含已激活角色包）。

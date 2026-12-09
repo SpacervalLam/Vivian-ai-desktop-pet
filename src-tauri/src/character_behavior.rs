@@ -163,6 +163,26 @@ impl TriggerAffinity {
     }
 }
 
+/// 角色性格对电量/好奇心节律的微调参数
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct TemperamentRhythm {
+    pub recharge_per_min: f32,
+    pub rest_recharge_per_min: f32,
+    pub curiosity_per_min: f32,
+    pub chat_drain_mult: f32,
+}
+
+impl Default for TemperamentRhythm {
+    fn default() -> Self {
+        Self {
+            recharge_per_min: 0.025,
+            rest_recharge_per_min: 0.055,
+            curiosity_per_min: 0.012,
+            chat_drain_mult: 1.0,
+        }
+    }
+}
+
 // ============ 主结构体 ============
 
 /// 角色行为参数
@@ -198,27 +218,24 @@ pub struct CharacterBehavior {
     pub mood_drift: MoodDriftConfig,
     /// 策略 F：触发类型亲和度
     pub trigger_affinity: TriggerAffinity,
+    /// 角色性格对电量/好奇心节律的微调参数
+    #[serde(default)]
+    pub temperament: TemperamentRhythm,
 }
 
-const VIVIAN_BEHAVIOR: &str = include_str!("../prompts/characters/vivian/behavior.json");
-const NANA_BEHAVIOR: &str = include_str!("../prompts/characters/nana/behavior.json");
+const DEFAULT_BEHAVIOR: &str = include_str!("../prompts/behavior.default.json");
 
-/// 内置角色的出厂行为参数：角色包尚未安装时（开发环境或升级间隙）使用。
-fn builtin_behavior(char_id: &str) -> Option<CharacterBehavior> {
-    let json = match char_id {
-        "vivian" => VIVIAN_BEHAVIOR,
-        "nana" => NANA_BEHAVIOR,
-        _ => return None,
-    };
-    serde_json::from_str(json).ok()
-}
-
-/// 按 char_id 获取角色行为参数：角色包优先，内置角色回退出厂参数，
-/// 未知角色沿用 Vivian 的出厂口径。
+/// 按 char_id 获取角色行为参数：角色包优先，没有包时使用通用出厂参数。
 pub fn get_behavior(char_id: &str) -> CharacterBehavior {
     serde_json::from_str(crate::character_packages::text(char_id, "behavior.json"))
+        .or_else(|_| serde_json::from_str(DEFAULT_BEHAVIOR))
+        .expect("默认角色行为参数必须是有效 JSON")
+}
+
+/// 深度待机阶段（IdleStage::Asleep）播放的动作名：从角色包 `behavior.json` 读取，默认 `"sleep"`。
+pub fn idle_asleep_motion(char_id: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "behavior.json"))
         .ok()
-        .or_else(|| builtin_behavior(char_id))
-        .or_else(|| builtin_behavior("vivian"))
-        .expect("内置角色行为参数必须是有效 JSON")
+        .and_then(|v| v["idle_asleep_motion"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+        .unwrap_or_else(|| "sleep".to_string())
 }

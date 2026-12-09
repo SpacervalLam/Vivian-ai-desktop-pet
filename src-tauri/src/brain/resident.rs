@@ -134,7 +134,17 @@ async fn run(
                 let active_user = state.session_coordinator.any_user_turn_active();
                 let quiet = crate::companion_runtime::quiet_reason(&state).is_some();
                 let maintenance_due = last_maintenance.elapsed() >= Duration::from_secs(60);
-                if maintenance_due && !quiet && brain.config.proactive.enabled && brain.proactive.is_running()
+                // 保持 Borbély Process S 生理休息态与 Presence::Rest 同步
+                brain
+                    .psychology
+                    .set_resting(brain.presence.current() == PresenceState::Rest);
+                let brain_intention = brain.mind.executive.active_intention().kind;
+                let brain_owns_solitude = matches!(
+                    brain_intention,
+                    crate::mind::BrainIntentionKind::RestAndRecover
+                        | crate::mind::BrainIntentionKind::PrivateExplore
+                );
+                if maintenance_due && !quiet && !brain_owns_solitude && brain.config.proactive.enabled && brain.proactive.is_running()
                     && !state.session_coordinator.has_pending_user(&id)
                     && state.session_coordinator.current_turn_kind(&id).is_none() {
                     if let Ok(_guard) = instance.think_lock.try_lock() {

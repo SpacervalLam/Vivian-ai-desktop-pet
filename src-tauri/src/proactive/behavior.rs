@@ -439,18 +439,23 @@ fn build_proactive_directive(
             (s, String::new(), c)
         }
         ProactiveTrigger::TopicExtension => {
-            let (interest_en, interest_ja, interest_zh) = match char_id {
-                "vivian" => ("shows/games/videos", "アニメ/ゲーム/動画", "番剧/游戏/视频"),
-                "nana" => ("flowers/tea/books/baking", "花/茶/読書/焼き菓子", "花/茶/书/烘焙"),
-                "deepseek" => ("technology/games/how things work", "技術/ゲーム/仕組み", "技术/游戏/事物怎么运转"),
-                "claude" => ("books/culture/fine details", "本/文化/細部", "书/文化/细节"),
-                "chatgpt" => ("analogies/small experiments/plants/stories", "たとえ話/小さな実験/植物/物語", "巧类比/小实验/植物/故事结构"),
-                _ => ("your own interests", "自分の趣味", "你自己的兴趣"),
-            };
+            let packaged = serde_json::from_str::<serde_json::Value>(
+                crate::character_packages::text(char_id, "topic_interests.json"),
+            )
+            .ok();
+            let interest = packaged
+                .as_ref()
+                .and_then(|v| v.get(lang_norm)?.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(match lang_norm {
+                    "en" => "your own interests",
+                    "ja" => "自分の趣味",
+                    _ => "你自己的兴趣",
+                });
             let (s, c) = match lang_norm {
-                "en" => ("Scene: you want to bring up a topic to extend the conversation.".to_string(), format!("Share a new concrete thought from the current topic or your interests ({}) only when it fits. A statement is enough; no generic question or invented viewing/activity. Otherwise choose DONT_NOTIFY.", interest_en)),
-                "ja" => ("シーン：話題を振って会話を広げたい。".to_string(), format!("今の話や自分の興味（{}）から具体的な新しい思いがある時だけ伝える。質問は必須ではなく、視聴や活動を捏造しない。なければ DONT_NOTIFY。", interest_ja)),
-                _ => ("场景：你想抛个话题把对话延续下去。".to_string(), format!("只有当前话题或自己的兴趣（{}）里有具体的新想法且适合此刻时才分享。陈述也可以，不凑泛泛的问题，不编造观看或活动；否则选择 DONT_NOTIFY。", interest_zh)),
+                "en" => ("Scene: you want to bring up a topic to extend the conversation.".to_string(), format!("Share a new concrete thought from the current topic or your interests ({}) only when it fits. A statement is enough; no generic question or invented viewing/activity. Otherwise choose DONT_NOTIFY.", interest)),
+                "ja" => ("シーン：話題を振って会話を広げたい。".to_string(), format!("今の話や自分の興味（{}）から具体的な新しい思いがある時だけ伝える。質問は必須ではなく、視聴や活動を捏造しない。なければ DONT_NOTIFY。", interest)),
+                _ => ("场景：你想抛个话题把对话延续下去。".to_string(), format!("只有当前话题或自己的兴趣（{}）里有具体的新想法且适合此刻时才分享。陈述也可以，不凑泛泛的问题，不编造观看或活动；否则选择 DONT_NOTIFY。", interest)),
             };
             (s, String::new(), c)
         }

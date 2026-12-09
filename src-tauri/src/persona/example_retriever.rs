@@ -12,13 +12,38 @@ use crate::memory::{embedding::MemoryEmbeddingProvider, vector_search::cosine_si
 use crate::types::response::ChatMessage;
 
 const MAX_EXAMPLES: usize = 3;
-const MAX_FRAGMENTS: usize = 6;
+const MAX_FRAGMENTS: usize = 4;
+const MAX_TOTAL_INJECTED: usize = 4;
+const MAX_FRAGMENTS_PER_SCOPE: usize = 2;
+const FRAGMENT_SEMANTIC_THRESHOLD: f64 = 0.52;
+const FRAGMENT_CONTINUATION_CONTEXT_THRESHOLD: f64 = 0.55;
+const TOP_SCORE_MARGIN: f64 = 0.14;
 const MAX_CHARS: usize = 1800;
 
 fn embedding_text(e: &Example) -> String {
+    let recall = e.recall_desc.trim();
+    if !recall.is_empty() {
+        // Match incoming user/dialogue context against the explicit recall
+        // description rather than the character's reply wording, avoiding
+        // query-vs-reply semantic mismatch.
+        let mut parts = vec![recall.to_owned()];
+        let sit = e.situation.trim();
+        if !sit.is_empty() && sit != recall {
+            parts.push(sit.to_owned());
+        }
+        if !e.cues.is_empty() {
+            parts.push(e.cues.join(" "));
+        }
+        if !e.context_cues.is_empty() {
+            parts.push(format!("上文语境: {}", e.context_cues.join(" ")));
+        }
+        if !e.user.trim().is_empty() {
+            parts.push(e.user.trim().to_owned());
+        }
+        return parts.join("\n");
+    }
     if e.is_fragment() {
-        // The utterance itself is searchable. Topic labels are supplementary;
-        // cues and situation contain the same label in the sourced library.
+        // Legacy fallback for fixtures without recall_desc.
         let wording = if let Some(text) = e.response["text"].as_str() {
             text.to_owned()
         } else {
@@ -156,16 +181,25 @@ impl ExampleRetriever {
             // Use real semantic vectors to rank voice references, never hash
             // vectors or a topic label posing as an exact user trigger.
             if e.is_fragment() && semantic.is_none() { continue; }
+            let has_recall_desc = !e.recall_desc.trim().is_empty();
             let mut from_fallback = false;
             let score = match semantic {
                 Some(now) => {
                     let context = contextual.as_ref().zip(vector).map(|(q,v)| cosine_similarity(q,v)).unwrap_or(now);
                     if e.is_fragment() {
-                        // Similarity chooses a few voice references, not a ready-
-                        // made answer. Context can change their order on follow-ups
-                        // without vetoing all of them below an arbitrary threshold.
-                        let contextual_followup = continuation && contextual.is_some();
-                        if contextual_followup { 0.35 * now + 0.65 * context } else { now }
+                        let blended = if contextual.is_some() {
+                            if continuation { 0.35 * now + 0.65 * context } else { 0.85 * now + 0.15 * context }
+                        } else {
+                            now
+                        };
+                        if has_recall_desc {
+                            if blended < FRAGMENT_SEMANTIC_THRESHOLD
+                                || (continuation && contextual.is_some() && context < FRAGMENT_CONTINUATION_CONTEXT_THRESHOLD)
+                            {
+                                continue;
+                            }
+                        }
+                        blended
                     } else {
                         if !literal && ((!continuation && now < 0.55) || (continuation && (now < 0.45 || context < 0.65))) { continue; }
                         let mixed = if continuation { 0.35 * now + 0.65 * context } else { 0.85 * now + 0.15 * context };
@@ -181,7 +215,7 @@ impl ExampleRetriever {
                     None => continue,
                 },
             };
-            if e.is_fragment() || score >= 0.65 {
+            if (e.is_fragment() && (!has_recall_desc || score >= FRAGMENT_SEMANTIC_THRESHOLD)) || score >= 0.65 {
                 let terms = response_terms(wording);
                 let repeated = recent_replies.iter().enumerate().map(|(age, reply)|
                     term_similarity(&terms, reply) / (age + 1) as f64).fold(0.0_f64, f64::max);
@@ -191,8 +225,10 @@ impl ExampleRetriever {
         }
         scored.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(||
             tie_key(user, &history, &entries[a.0].id).cmp(&tie_key(user, &history, &entries[b.0].id))));
+        let top_score = scored.first().map(|item| item.1).unwrap_or(0.0);
         let mut out = crate::pipeline::prompt_templates::text(lang_norm,"voice_header").to_string();
         let mut scopes = Vec::new();
+        let mut fragment_scope_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut ids = Vec::new();
         let mut selected_terms = Vec::new();
         let mut fallback_used = false;
@@ -200,9 +236,17 @@ impl ExampleRetriever {
         let mut example_count = 0;
         for (index, score, terms, from_fallback, wording) in scored {
             let e = &entries[index];
+            let has_recall_desc = !e.recall_desc.trim().is_empty();
+            // Once a strong match is found, do not drag along low-relevance trailing candidates.
+            if !ids.is_empty() && has_recall_desc && (top_score - score) > TOP_SCORE_MARGIN { continue; }
             if e.is_fragment() && fragment_count == MAX_FRAGMENTS { continue; }
             if !e.is_fragment() && example_count == MAX_EXAMPLES { continue; }
             if !e.is_fragment() && scopes.contains(&e.scope) { continue; }
+            if e.is_fragment() && has_recall_desc
+                && fragment_scope_counts.get(&e.scope).copied().unwrap_or(0) >= MAX_FRAGMENTS_PER_SCOPE
+            {
+                continue;
+            }
             // Different scopes can still contain essentially the same line.
             if selected_terms.iter().any(|chosen| term_similarity(&terms, chosen) >= 0.85) { continue; }
             // A fuzzy match justifies one voice anchor, not a trio. Uncapped, it
@@ -212,15 +256,25 @@ impl ExampleRetriever {
             // Paired records contribute context to retrieval; their spoken line alone
             // is a voice reference. Authored dialogue examples take a separate path.
             let quoted_wording = serde_json::to_string(wording).expect("serializable wording");
-            let block = format!("\n{}", crate::pipeline::prompt_templates::render(
+            let mut block = format!("\n{}", crate::pipeline::prompt_templates::render(
                 lang_norm, "voice_fragment", &[("id", &e.id), ("text", &quoted_wording)],
             ));
+            if has_recall_desc {
+                block.push_str(&crate::pipeline::prompt_templates::render(
+                    lang_norm, "voice_fragment_recall_hint", &[("hint", e.recall_desc.trim())],
+                ));
+            }
             if out.chars().count() + block.chars().count() + 40 > MAX_CHARS { continue; }
             out.push_str(&block);
-            if e.is_fragment() { fragment_count += 1; } else { example_count += 1; }
+            if e.is_fragment() {
+                fragment_count += 1;
+                *fragment_scope_counts.entry(e.scope.clone()).or_insert(0) += 1;
+            } else {
+                example_count += 1;
+            }
             selected_terms.push(terms);
             scopes.push(e.scope.clone()); ids.push(format!("{}:{score:.2}", e.id));
-            if ids.len() == MAX_EXAMPLES.max(MAX_FRAGMENTS) { break; }
+            if ids.len() == MAX_TOTAL_INJECTED { break; }
         }
         if ids.is_empty() { return None; }
         out.push_str("[END RETRIEVED EXAMPLES — PHRASING ONLY]");
@@ -287,6 +341,8 @@ fn lexical_fallback_score(user: &str, entry: &Example, continuation: bool) -> Op
     if user_terms.len() < 3 { return None; }
     let mut surface = String::new();
     for cue in &entry.cues { surface.push_str(cue); surface.push('\n'); }
+    surface.push_str(entry.effective_recall_desc());
+    surface.push('\n');
     surface.push_str(&entry.situation);
     surface.push('\n');
     surface.push_str(&entry.user);
@@ -830,5 +886,74 @@ mod tests {
         assert!(retriever.retrieve("我只想吐槽，别给我建议。", &[], None, &[], "zh").is_some());
         assert!(retriever.retrieve("今天累死了，不想讲经过。", &[], None, &[], "zh").is_some());
         assert!(!source_transformation("润色后不像自己"));
+    }
+
+    #[test]
+    fn recall_desc_drives_semantic_matching_and_filters_irrelevant_turns() {
+        let mut tired = fragment("voice-tired", "comfort", "行吧行吧，先瘫一会儿。");
+        tired["recall_desc"] = "当用户表达加班后非常疲惫、提不起劲想休息，适合轻松纵容对方歇一会儿时召回。".into();
+        let mut surprise = fragment("voice-surprise", "daily", "哈？真的假的。");
+        surprise["recall_desc"] = "当用户提到离别或意外重逢的惊喜时刻时召回。".into();
+
+        // SemanticFixture maps texts containing "离别" -> [1.0, 0.0], others -> [0.0, 1.0].
+        // Notice the reply wording "哈？真的假的。" does NOT contain "离别", ONLY recall_desc does!
+        let r = semantic_fixture(serde_json::json!([tired, surprise]));
+        r.preload();
+
+        // Query [1.0, 0.0] matches voice-surprise via recall_desc, and filters out voice-tired (score 0.0 < threshold).
+        let out = r.retrieve("明天就要离别了", &[], Some(&[1.0, 0.0]), &[], "zh").unwrap();
+        assert!(out.contains("Expression fragment voice-surprise\n"), "{out}");
+        assert!(!out.contains("Expression fragment voice-tired\n"), "{out}");
+        assert!(out.contains("适用语境：当用户提到离别或意外重逢的惊喜时刻时召回。"), "{out}");
+
+        // Orthogonal query against a corpus whose recall_desc does not match returns None instead of spamming.
+        let single = semantic_fixture(serde_json::json!([{
+            "id": "voice-only-parting",
+            "scope": "daily",
+            "cues": ["离别"],
+            "situation": "告别",
+            "recall_desc": "当用户谈到离别、告别或分别的不舍情绪时召回。",
+            "user": "",
+            "response": {"text": "慢走，下次见。", "intent": "reply"},
+            "source": example_library::fixture_source("慢走，下次见。")
+        }]));
+        single.preload();
+        assert!(single.retrieve("完全无关的查询", &[], Some(&[0.0, 1.0]), &[], "zh").is_none());
+    }
+
+    #[test]
+    fn recall_desc_prunes_weak_trailing_candidates_by_top_margin() {
+        struct GradedProvider;
+        impl MemoryEmbeddingProvider for GradedProvider {
+            fn dimension(&self) -> usize { 2 }
+            fn is_remote(&self) -> bool { true }
+            fn embed(&self, _: &str) -> crate::error::VivianResult<Vec<f32>> { Ok(vec![1.0, 0.0]) }
+            fn embed_batch(&self, texts: &[String]) -> crate::error::VivianResult<Vec<Vec<f32>>> {
+                Ok(texts.iter().map(|t| {
+                    if t.contains("高度匹配") { vec![1.0, 0.0] }       // cosine = 1.00
+                    else if t.contains("次优匹配") { vec![0.92, 0.39] } // cosine ≈ 0.92 (diff 0.08 <= 0.14)
+                    else { vec![0.60, 0.80] }                           // cosine = 0.60 (diff 0.40 > 0.14, pruned)
+                }).collect())
+            }
+        }
+        let mut a = fragment("voice-top", "comfort", "第一句。");
+        a["recall_desc"] = "高度匹配当前疲惫安抚场景时召回。".into();
+        let mut b = fragment("voice-second", "daily", "第二句。");
+        b["recall_desc"] = "次优匹配当前日常陪伴场景时召回。".into();
+        let mut c = fragment("voice-weak", "humor", "第三句。");
+        c["recall_desc"] = "弱相关搞笑场景时召回。".into();
+
+        let mut r = fixture(serde_json::json!([a, b, c]));
+        r.embedding = Arc::new(GradedProvider);
+        r.vectors = EmbeddingSnapshot::new(
+            r.embedding.clone(),
+            format!("margin_test_{}", uuid::Uuid::new_v4()),
+            r.entries.iter().map(embedding_text).collect(),
+        );
+        r.preload();
+        let out = r.retrieve("今天很累", &[], Some(&[1.0, 0.0]), &[], "zh").unwrap();
+        assert!(out.contains("Expression fragment voice-top\n"), "{out}");
+        assert!(out.contains("Expression fragment voice-second\n"), "{out}");
+        assert!(!out.contains("Expression fragment voice-weak\n"), "weak trailing candidate should be pruned: {out}");
     }
 }

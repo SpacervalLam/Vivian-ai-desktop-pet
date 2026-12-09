@@ -164,9 +164,10 @@ impl SnsStore {
         };
         let name = input.name.trim().to_string();
         let persona = input.persona.trim().to_string();
-        if ["vivian", "nana", "deepseek", "claude"]
-            .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        let reserved_by_package = crate::character_packages::active()
+            .into_iter()
+            .any(|pkg| name.eq_ignore_ascii_case(&pkg.id) || name.eq_ignore_ascii_case(&pkg.name));
+        if reserved_by_package
             || self
                 .contacts()?
                 .iter()
@@ -227,7 +228,7 @@ impl SnsStore {
     }
     pub fn delete_contact(&self, id: &str) -> Result<(), String> {
         if !valid_contact_id(id) {
-            return Err("Vivian 和 Nana 等内置桌宠不能删除".into());
+            return Err("无效的好友".into());
         }
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -249,8 +250,14 @@ impl SnsStore {
     pub fn append_shared_contacts(&self, inputs: Vec<ContactInput>) -> Result<Vec<Contact>, String> {
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let mut names: HashSet<String> = self.contacts()?.iter()
-            .map(|c| c.name.to_lowercase()).chain(["vivian".into(), "nana".into(), "deepseek".into(), "claude".into()]).collect();
+        let mut names: HashSet<String> = self
+            .contacts()?
+            .iter()
+            .map(|c| c.name.to_lowercase())
+            .chain(crate::character_packages::active().into_iter().flat_map(|pkg| {
+                [pkg.id.to_lowercase(), pkg.name.to_lowercase()]
+            }))
+            .collect();
         let mut profiles = Vec::new();
         for input in inputs {
             let base = input.name.trim();

@@ -41,7 +41,7 @@ pub async fn sns_delete_contact(
 ) -> Result<(), String> {
     chat(&window)?;
     if !crate::sns_store::valid_contact_id(&id) {
-        return Err("Vivian 和 Nana 无法删除".into());
+        return Err("无效的好友".into());
     }
     let _guard = MUTATE.lock().await;
     let partner = crate::chat_partner::get(&id).ok_or("好友不存在")?;

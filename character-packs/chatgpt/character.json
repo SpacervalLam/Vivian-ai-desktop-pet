@@ -32,7 +32,7 @@
     "prompts/appearance.md": "5ff6aa29df04c510f6fbae9539a75cdf5f136838bca1234c18001eff4746ebc1",
     "prompts/augment_voice.md": "5d345ebcd1397b80195384f7834b587da401328b73e55134ba7b35c8312f7217",
     "prompts/background.md": "167101c2f2fcbf85ceb8e59109aa28885f13b9069f0537f8ef427d6c819a07ff",
-    "prompts/behavior.json": "f552ccf6c8ab9d629262e3b9f8a9f229ad28ed09edcb78ec7c889db1a353f77d",
+    "prompts/behavior.json": "d30fd33e409f81b96f07e6fc8b67f112997463b50a6e99dfb9821d72c29122f1",
     "prompts/canon_quotes.md": "04a9f94116ad4c221b077ea79712a469b6bc3a41e5b353a4650a999d402477d9",
     "prompts/coding_voice.md": "493a1e7907c8ab084a70c1f6352aa259be06564622b977c009ed8267ee7520b3",
     "prompts/diary_voice.en.md": "a1e024bc23b7d314cb8da815c90d21da5014a238d1a430628f6d6fc78f932d63",
@@ -55,7 +55,7 @@
     "prompts/speech.md": "5142547f35730c9ffef53a8ae697c72e67c264a753f58a56055fd0c34bc94cc3",
     "prompts/stickers.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
     "prompts/traits.json": "697c41224e93c168dc9ac2b00599bbcb021f18cf5659dcdbf751ccc74f7e7a11",
-    "prompts/voice_fragments.json": "034c0902a2dbdb67942f9e9008ccb35680579a624334485c66f8397975c9285b",
+    "prompts/voice_fragments.json": "9ec36a6ff441e1a551d9b3719d70c2e640d90e70e156f4100f867f73015f8564",
     "assets/chibi/motion/chatgpt/chatgpt-busy-in-sheet.webp": "5bb9fdb1a5f1c8bd36abe91ffed175e585aef4e97dbe49124931d09b9e9427cf",
     "assets/chibi/motion/chatgpt/chatgpt-edge-bottom-sheet.webp": "2e087284020e8419d5ee7adec33e8803c5d278c077237bb1c0dbe0292413f40e",
     "assets/chibi/motion/chatgpt/chatgpt-turn-left-sheet.webp": "d69ab383230c2f4ed7fa35d763a206bcb2fa5e88a94f1803070f26a1c4b0ae9c",
@@ -64,7 +64,14 @@
     "assets/chibi/motion/chatgpt/chatgpt-edge-right-sheet.webp": "df56a5216034ee1bf75f06108e1f861dac4c16a42ba55645270872966242b80a",
     "assets/chibi/motion/chatgpt/chatgpt-dizzy-animated.webp": "d4f722f82e632507784bef395b604986a61149058ef5a202a95d2501a3fc55a2",
     "assets/chibi/motion/chatgpt/chatgpt-talk-animated.webp": "5a12a3ed7c5e46833b20e0a627a7f6723b8246d952b167fd6afbf3df36f2dced",
-    "assets/chibi/motion/chatgpt/chatgpt-listen-animated.webp": "3b6205889ae03ec20424487c85f133eb18046836d136eb775954144306febe0a"
+    "assets/chibi/motion/chatgpt/chatgpt-listen-animated.webp": "3b6205889ae03ec20424487c85f133eb18046836d136eb775954144306febe0a",
+    "prompts/reaction_voice.md": "18e70da8219b081b75243e2f3d6bb8ef7200fddd6d6a427c8e9f707808a31e3a",
+    "prompts/realtime_voice.json": "293e9dc8027a1c9a289cc1d5290adf7ba4008b669a334e743c9b3c9334315798",
+    "prompts/reminder_wording.json": "b3e52f997feaa7a8e45a6452edda9eb11bfdea2361d070f91dd7d659d883a662",
+    "prompts/style.json": "b3ec707b293eed719f05dfa8743b71687c1808f35abdf46a46b29da9a72e62f6",
+    "prompts/thought_directions.json": "0574bd94c8028ce9080857b194e2179ca3a852f56cfd324d183b92225df6a8ce",
+    "prompts/topic_interests.json": "ca23159bc6a1b5c6194f9e22f9d6af605f94fa524d98b0ba4f1363d92bbb033f",
+    "prompts/voice_guides.json": "5d5f382376610c6f5880b3921fe91e6052a36b178390022ce910bd5e6a3b4859"
   },
   "anchors": {
     "/chibi/chatgpt-atlas.webp": [

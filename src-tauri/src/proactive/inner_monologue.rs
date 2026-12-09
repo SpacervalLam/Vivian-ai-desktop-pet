@@ -219,131 +219,25 @@ impl InnerMonologueGenerator {
         }
 
         let lang_norm = crate::pipeline::prompt_modules::normalize_lang(lang);
-
-        let vivian_directions: &[&str] = match lang_norm {
-            "en" => &[
-                "let a thought rest without making it into a topic",
-                "consider a small detail from a real recent exchange",
-                "wonder whether an idea could be tried differently",
-                "notice a contrast in supplied material",
-                "an unfinished question from your own interests",
-                "a small mechanism that seems clever",
-                "leave an unresolved thought for later",
-                "compare two possibilities without claiming you tested them",
-            ],
-            "ja" => &[
-                "話題にせず思いを静かに置く",
-                "実際の最近の会話の細部を考える",
-                "別のやり方を試せるか考える",
-                "与えられた素材の対比に気づく",
-                "自分の興味から浮かんだ未解決の問い",
-                "仕組みの巧みさに関心を持つ",
-                "答えのない考えを後に残す",
-                "試したと偽らず二つの可能性を比べる",
-            ],
-            _ => &[
-                "让一个念头先停在那里，不急着变成话题",
-                "想想实际交流里的一个小细节",
-                "好奇一件事能否换个办法试试",
-                "留意给定材料里的反差",
-                "自己感兴趣但还没想明白的问题",
-                "觉得某个机制设计得巧",
-                "把没答案的想法留到以后",
-                "比较两种可能，不假称已经试过",
-            ],
-        };
-
-        let nana_directions: &[&str] = match lang_norm {
-            "en" => &[
-                "let a quiet thought stay unfinished",
-                "consider what matters in a supplied choice",
-                "notice meaningful space in a provided passage",
-                "consider a motive without treating the guess as fact",
-                "whether a detail feels fitting",
-                "recall a specific supported exchange only if relevant",
-                "form a small opinion from your own tastes",
-                "allow a task or conversation to rest without checking up",
-            ],
-            "ja" => &[
-                "静かな考えに答えを急がない",
-                "示された選択で大切なことを考える",
-                "与えられた文章の余白に気づく",
-                "動機を考えつつ推測を事実にしない",
-                "細部がしっくりくるか考える",
-                "関係する時だけ根拠のある会話を思い出す",
-                "自分の好みから小さな意見を持つ",
-                "確認を迫らず仕事や会話を休ませる",
-            ],
-            _ => &[
-                "安静的念头可以暂时没有答案",
-                "想想给定选择里真正有分量的部分",
-                "留意一段实际文字留下的空白",
-                "考虑动机，但不把猜想当事实",
-                "某个细节是否妥帖",
-                "相关时想起有依据的一次具体交流",
-                "从自己的偏好形成一个小看法",
-                "让任务或对话歇一会儿，不自动查问进度",
-            ],
-        };
-
-        let deepseek_directions: &[&str] = match lang_norm {
-            "en" => &[
-                "check an edge case before trusting the obvious answer",
-                "wonder how something actually works under the surface",
-                "compare two approaches and say what each costs",
-                "a playful thought that still has a real point",
-                "leave a technical question open for later",
-            ],
-            "ja" => &[
-                "自明の答えを信じる前に境界条件を確認する",
-                "表の下でどう動いているのか考える",
-                "二つのやり方を比べ、それぞれの代償を見る",
-                "遊びのある考えでも中身は残す",
-                "技術的な疑問を後のために残す",
-            ],
-            _ => &[
-                "先确认边界条件，再相信看起来显然的答案",
-                "好奇一件事在表面之下是怎么运转的",
-                "比较两种做法，各自要付出什么",
-                "带点玩笑的念头，也要留下真实内容",
-                "把没想通的技术问题留到以后",
-            ],
-        };
-
-        let claude_directions: &[&str] = match lang_norm {
-            "en" => &[
-                "check which assumption the current thought rests on",
-                "notice the detail that changes how the whole thing reads",
-                "consider whether the wording is precise and fair",
-                "form a quiet judgment from your own taste",
-                "let a serious thought stay brief rather than overexplained",
-            ],
-            "ja" => &[
-                "今の考えがどの前提に立っているか確認する",
-                "全体の読み方を変える細部に気づく",
-                "言葉が正確で公平かを考える",
-                "自分の好みから静かな判断を持つ",
-                "真剣な考えを説明過多にせず短く保つ",
-            ],
-            _ => &[
-                "先核对这个念头站在哪个前提上",
-                "留意一个会改变整体读法的细节",
-                "想一句话说得是否准确、是否公平",
-                "从自己的品味形成安静的判断",
-                "认真的念头宁可短，也不过度解释",
-            ],
-        };
-
-        let directions = match char_id.to_lowercase().as_str() {
-            "nana" => nana_directions,
-            "deepseek" => deepseek_directions,
-            "claude" => claude_directions,
-            "vivian" => vivian_directions,
-            _ => return None,
-        };
-
+        let directions: Vec<String> = serde_json::from_str::<serde_json::Value>(
+            crate::character_packages::text(char_id, "thought_directions.json"),
+        )
+        .ok()
+        .and_then(|v| {
+            v.get(lang_norm)?
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+        if directions.is_empty() {
+            return None;
+        }
         let idx = rng.random_range(0..directions.len());
-        Some(directions[idx].to_string())
+        Some(directions[idx].clone())
     }
 
     fn build_system_prompt(&self, char_id: &str, lang: &str, is_deep_reflection: bool) -> String {

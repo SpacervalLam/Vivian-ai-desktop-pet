@@ -36,7 +36,7 @@
     "prompts/background.en.md": "df8cbb33dec52fbefd56824a97ac5b8637d8710f385d75b3f3b305f1b6cf8480",
     "prompts/background.ja.md": "c245a0405f261442e732be864ecd98261c3b310dadf34ebc16edf9250fb1b63b",
     "prompts/background.md": "25773fe8e8075a0aaeee2e5592aaab8abcfe1c26af88e5849470f170b11ab1c3",
-    "prompts/behavior.json": "d279383196f8d15e4cb166b10725e7785e14d59faa5e19156b56fbe677c264d4",
+    "prompts/behavior.json": "4070837cda442e1632d6d3392e8d6b25e081dfcd086ce20d8409eecf30976feb",
     "prompts/canon_quotes.en.md": "7c74b9e2bbe90327ab7b20b45ef2f75c6b2cdae46161187c71dc1ed09f264521",
     "prompts/canon_quotes.ja.md": "8a6497d486711b6310eaa48a6aad6fd3d0556d66f98c6fab4069d9c4bdfe6f54",
     "prompts/canon_quotes.md": "edad5f84c85646f1958f2404a17db5bc1ba8716ce391a1595be6bae5767824e3",
@@ -83,7 +83,7 @@
     "prompts/stickers.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
     "prompts/style.json": "b3ec707b293eed719f05dfa8743b71687c1808f35abdf46a46b29da9a72e62f6",
     "prompts/traits.json": "37d9da7701ce11bd424caf485dff4a4959fa4fab77fa8394604522620ef79d64",
-    "prompts/voice_fragments.json": "800e9f4ae999459f37a8c4b3ffcb569acb50413e45ef396b6213a5cbc2546cda",
+    "prompts/voice_fragments.json": "0b03e1d37230c7b3c9c21cd841efda7e1738926363e450d65085a8625f9de51a",
     "assets/chibi/motion/claude/claude-busy-in-sheet.webp": "c67abfae86a2128f81b6485a48456961ddf539e839303535b1c7aa8a52ac3712",
     "assets/chibi/motion/claude/claude-edge-left-sheet.webp": "4b5345bdb27bf4108d4fdb3adf5a606b0381e27de6156db924a1221b57b6469c",
     "assets/chibi/motion/claude/claude-edge-right-sheet.webp": "6b6ad1d8f290425021302051c625564a22d5f0f1da6c84be5c62777ee2084db9",
@@ -92,7 +92,13 @@
     "assets/chibi/motion/claude/claude-turn-right-sheet.webp": "7ffe18164facddb6f290a4ac31c16dca9697f13a63687274f018b104e40708b9",
     "assets/chibi/motion/claude/claude-dizzy-animated.webp": "d164c0c25943a97e0bb2cd7085e44a189e7e1f1efc50c1f173fddcd1296f2480",
     "assets/chibi/motion/claude/claude-talk-animated.webp": "127ff455890a9254fe21f9ddaa17e20b4748866fde6be294905dc10525696007",
-    "assets/chibi/motion/claude/claude-listen-animated.webp": "550b4ec9c0528a0472ea7bd5696ff61b5351e775db0c875a82b0ce46f1aef2bc"
+    "assets/chibi/motion/claude/claude-listen-animated.webp": "550b4ec9c0528a0472ea7bd5696ff61b5351e775db0c875a82b0ce46f1aef2bc",
+    "prompts/reaction_voice.md": "d3302b8a022051039622ac3b5b4dd7cb22394da35a690b97d0ac4f87f3eefaef",
+    "prompts/realtime_voice.json": "cf27746aae692a7ab1da42012c17fa2b82caca45189529a834ccb27dabb789eb",
+    "prompts/reminder_wording.json": "3f67d272ed4253a7157848855e860b593d3e70ea98e0a3f5bd84e385d46c5c76",
+    "prompts/thought_directions.json": "51158e71d0495dd2c03b99897c1be9f5d2ed8de309e6da5f198bc7b5cbaad100",
+    "prompts/topic_interests.json": "440af728b49eb106649539cbc5fe0226ec6f4b201274ceb7efc4b82b56feb031",
+    "prompts/voice_guides.json": "6c89234a5691517445db52628e68de51c82c2a4e6f7c64e4b83c1bc15a769117"
   },
   "anchors": {
     "/chibi/claude-atlas.webp": [

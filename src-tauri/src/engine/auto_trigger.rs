@@ -69,6 +69,27 @@ impl IdleStage {
             _ => IdleStage::Asleep,
         }
     }
+
+    /// 结合 Borbély 生物睡眠压与休息态的真实待机阶段判定：
+    /// 只有当角色确实处于休息态或生物睡眠压越过门控时，才自然进入 `IdleStage::Asleep`；
+    /// 白天精力充沛时即便用户十多分钟没动鼠标，也保持安静清醒的 `IdleStage::Long`，绝不机械秒睡。
+    pub(crate) fn from_seconds_with_biology(
+        secs: u64,
+        sleep_pressure: f64,
+        is_resting: bool,
+    ) -> Self {
+        if is_resting && secs >= 60 {
+            return IdleStage::Asleep;
+        }
+        let stage = Self::from_seconds(secs);
+        if stage == IdleStage::Asleep
+            && sleep_pressure < crate::psychology::endocrine::SLEEP_GATE_ENTER_THRESHOLD
+        {
+            IdleStage::Long
+        } else {
+            stage
+        }
+    }
 }
 
 impl Default for IdleStage {
@@ -204,14 +225,31 @@ impl AutoExpressionTrigger {
         })
     }
 
-    /// tick 检查：空闲检测 + 心情持续表情
+    /// tick 检查：空闲检测 + 心情持续表情（兼容旧签名，默认沿用时间阈值）
     pub fn tick(&self, char_id: &str, manifest: &ResourceManifest) -> Vec<TriggerResult> {
+        self.tick_with_biology(
+            char_id,
+            manifest,
+            crate::psychology::endocrine::SLEEP_GATE_ENTER_THRESHOLD,
+            false,
+        )
+    }
+
+    /// 融合 Borbély 生物睡眠压与大脑休息态的自动表情/动作 tick
+    pub fn tick_with_biology(
+        &self,
+        char_id: &str,
+        manifest: &ResourceManifest,
+        sleep_pressure: f64,
+        is_resting: bool,
+    ) -> Vec<TriggerResult> {
         let mut results = Vec::new();
         let now = Instant::now();
 
         self.with_state(char_id, |state| {
             let idle_secs = now.saturating_duration_since(state.last_interaction).as_secs();
-            let current_stage = IdleStage::from_seconds(idle_secs);
+            let current_stage =
+                IdleStage::from_seconds_with_biology(idle_secs, sleep_pressure, is_resting);
 
             // 阶段变化检测
             if current_stage != state.last_idle_stage {
@@ -240,8 +278,11 @@ impl AutoExpressionTrigger {
                         let should_trigger = rand::random::<f64>() < base_prob;
                         if should_trigger {
                             if let Some(mut trigger) = manifest.get_idle_trigger(trigger_key) {
-                                if current_stage == IdleStage::Asleep && char_id.eq_ignore_ascii_case("nana") {
-                                    trigger.1 = "tend".to_string();
+                                if current_stage == IdleStage::Asleep {
+                                    let asleep_motion = crate::character_behavior::idle_asleep_motion(char_id);
+                                    if !asleep_motion.is_empty() {
+                                        trigger.1 = asleep_motion;
+                                    }
                                 }
                                 results.push(trigger);
                                 state.triggered_idle_stages.insert(current_stage);
@@ -370,6 +411,19 @@ pub fn trigger_event(char_id: &str, event_key: &str, manifest: &ResourceManifest
 /// 便捷函数：执行tick，自动应用触发结果
 pub fn auto_trigger_tick(char_id: &str, manifest: &ResourceManifest) {
     let triggers = AUTO_TRIGGER.tick(char_id, manifest);
+    for result in &triggers {
+        apply_trigger_result(char_id, result);
+    }
+}
+
+/// 便捷函数：结合角色真实生物睡眠压与休息态执行自动表情/动作 tick
+pub fn auto_trigger_tick_with_biology(
+    char_id: &str,
+    manifest: &ResourceManifest,
+    sleep_pressure: f64,
+    is_resting: bool,
+) {
+    let triggers = AUTO_TRIGGER.tick_with_biology(char_id, manifest, sleep_pressure, is_resting);
     for result in &triggers {
         apply_trigger_result(char_id, result);
     }

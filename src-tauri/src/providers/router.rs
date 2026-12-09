@@ -65,20 +65,119 @@ impl RouteProvider<'_> {
     }
 }
 
+/// 运行期可热重载的路由快照。
+///
+/// 由 `ModelRouter::hot_reload_from` 原子替换：所有通过 `for_character` 派生的
+/// 角色大脑句柄共享同一个 `live_core`，配置更新后立即生效，不再卡在启动时的旧快照。
+struct LiveRouterSnapshot {
+    main_provider: Option<Box<dyn BaseProvider>>,
+    task_providers: HashMap<String, Box<dyn BaseProvider>>,
+    tier_providers: HashMap<String, Box<dyn BaseProvider>>,
+    jev_decision: Option<Arc<crate::providers::jev::JevClient>>,
+    enable_routing_matrix: bool,
+    uses_proxy: bool,
+    default_reasoning: ReasoningPreference,
+    task_reasoning: HashMap<String, ReasoningPreference>,
+    presence_penalty: f64,
+    frequency_penalty: f64,
+}
+
+enum RouterView<'a> {
+    Direct(&'a ModelRouter),
+    Live(Arc<LiveRouterSnapshot>),
+}
+
+impl<'a> RouterView<'a> {
+    fn main_provider(&self) -> Option<&Box<dyn BaseProvider>> {
+        match self {
+            Self::Direct(r) => r.main_provider.as_ref().as_ref(),
+            Self::Live(s) => s.main_provider.as_ref(),
+        }
+    }
+
+    fn task_providers(&self) -> &HashMap<String, Box<dyn BaseProvider>> {
+        match self {
+            Self::Direct(r) => r.task_providers.as_ref(),
+            Self::Live(s) => &s.task_providers,
+        }
+    }
+
+    fn tier_providers(&self) -> &HashMap<String, Box<dyn BaseProvider>> {
+        match self {
+            Self::Direct(r) => r.tier_providers.as_ref(),
+            Self::Live(s) => &s.tier_providers,
+        }
+    }
+
+    fn enable_routing_matrix(&self) -> bool {
+        match self {
+            Self::Direct(r) => r.enable_routing_matrix,
+            Self::Live(s) => s.enable_routing_matrix,
+        }
+    }
+
+    fn uses_proxy(&self) -> bool {
+        match self {
+            Self::Direct(r) => r.uses_proxy,
+            Self::Live(s) => s.uses_proxy,
+        }
+    }
+
+    fn jev_decision(&self) -> Option<Arc<crate::providers::jev::JevClient>> {
+        match self {
+            Self::Direct(r) => r.jev_decision.clone(),
+            Self::Live(s) => s.jev_decision.clone(),
+        }
+    }
+
+    fn default_reasoning(&self) -> ReasoningPreference {
+        match self {
+            Self::Direct(r) => r.default_reasoning,
+            Self::Live(s) => s.default_reasoning,
+        }
+    }
+
+    fn task_reasoning(&self) -> &HashMap<String, ReasoningPreference> {
+        match self {
+            Self::Direct(r) => r.task_reasoning.as_ref(),
+            Self::Live(s) => &s.task_reasoning,
+        }
+    }
+
+    fn presence_penalty(&self) -> f64 {
+        match self {
+            Self::Direct(r) => r.presence_penalty,
+            Self::Live(s) => s.presence_penalty,
+        }
+    }
+
+    fn frequency_penalty(&self) -> f64 {
+        match self {
+            Self::Direct(r) => r.frequency_penalty,
+            Self::Live(s) => s.frequency_penalty,
+        }
+    }
+}
+
+/// 两级并发许可：同时持有单角色公平配额与全局天花板配额，Drop 时自动归还。
+struct RoutePermit {
+    _char_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    _global_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
 /// 模型路由
 ///
 /// 职责：
 /// - 按 `routing_matrix` 将任务分发到对应 provider
-/// - 每个任务拥有独立的 provider 实例（独立模型/API Key/端点）
-/// - 支持 fallback：任务 provider 失败后自动尝试主 LLM API，失败即报错
+/// - 每个角色大脑拥有隔离的句柄（独立温度覆盖、搜索覆盖、并发配额、事件冷却、用量归属）
+/// - 支持原子热重载（`hot_reload_from`）：配置变更后所有运行中的角色大脑即时生效
+/// - 支持角色专属对话路由（`companion_<char>`）与角色专属大脑认知路由
+///   （`<cognition_task>_<char>` → `brain_<char>` → 全局认知路由/档位 → `companion_<char>` → `main`）
+/// - 支持 fallback：任务 provider 失败后自动按隔离回退链尝试，绝不跨角色借用其他角色模型
 /// - 主 LLM API（`config.ai`）是必须配置的；路由矩阵可选启用
-/// - 路由矩阵未启用 / 任务未配置 / 任务 provider 出错时回退到主 LLM API
 /// - 任务 provider 出错并回退时，通过 `chat:route_fallback` 事件通知前端
-/// - 任务 provider 调用结果（成功/失败）通过 `chat:route_status` 事件通知前端，
-///   用于路由矩阵 UI 中模型名颜色标记（绿色=最近成功，红色=最近失败）
-/// - 支持联网搜索开关（`enable_search`，DeepSeek/GPT-4o/Gemini 三种集成）
-/// - 支持代理配置（全局 `network.proxy_mode` + `network.proxy_url`，三模式 direct/system/manual）
-/// - 支持客户端缓存 + 热重载（`clear_client_cache` / `reload`）
+/// - 任务 provider 调用结果（成功/失败）通过 `chat:route_status` 事件通知前端
+/// - 支持联网搜索开关、代理配置与客户端缓存
 #[derive(Clone)]
 pub struct ModelRouter {
     default_character: Option<String>,
@@ -93,66 +192,49 @@ pub struct ModelRouter {
     tier_providers: Arc<HashMap<String, Box<dyn BaseProvider>>>,
     /// Native decision endpoint; Jev does not implement chat completions.
     jev_decision: Option<Arc<crate::providers::jev::JevClient>>,
+    /// 热重载共享内核：`Some(snapshot)` 时所有派生的角色句柄统一从最新快照解析路由
+    live_core: Arc<RwLock<Option<Arc<LiveRouterSnapshot>>>>,
     /// 工作智能体模型热切换覆盖
-    ///
-    /// 用户为工作智能体选择的 provider 实例。`None` 表示未覆盖。
-    ///
-    /// 字段名沿用历史命名，但**它已不对应 reasoning 任务**：工作智能体改用
-    /// [`TASK_WORK_AGENT`] 后，匹配只认那个类型（见 `override_provider_for`）。
-    /// 陪伴对话的 reasoning 碰不到这里——否则角色的每句台词都会被编程模型接管，
-    /// 连带套上该 provider 的 omit_temperature，情绪驱动的温度被静默丢弃。
     reasoning_override: Arc<RwLock<Option<Arc<Box<dyn BaseProvider>>>>>,
     /// 是否启用路由矩阵（关闭时所有请求走主 LLM API）
     enable_routing_matrix: bool,
     /// 全局联网搜索开关
     enable_search: Arc<AtomicBool>,
+    /// 角色句柄私有的运行时温度覆盖（绝不污染其他角色或共享 provider 实例）
+    character_temp_override: Arc<RwLock<Option<f64>>>,
+    /// 角色句柄私有的联网搜索覆盖（绝不污染其他角色或共享 provider 实例）
+    character_search_override: Arc<RwLock<Option<bool>>>,
     /// 客户端缓存
     client_cache: ClientCache,
     /// Tauri AppHandle —— 用于在路由回退时 emit `chat:route_fallback` 事件
     /// 启动时由 `lib.rs` 注入；未注入时不发事件（仅日志）
     app_handle: Arc<RwLock<Option<AppHandle>>>,
-    /// 是否允许 emit 路由回退事件
-    /// 仅在用户主动发消息（`send_message*`）期间为 true，避免主动对话轮询刷屏
+    /// 全局路由回退事件转发开关（供远程入口等非角色绑定调用使用）
     emit_enabled: Arc<AtomicBool>,
-    /// 按任务分组的并发限制信号量
+    /// 按角色独立计数的路由回退事件转发开关（仅在对应角色前台对话期间开启）
+    emit_enabled_chars: Arc<RwLock<HashMap<String, usize>>>,
+    /// 全局按任务分组的并发天花板信号量
     ///
-    /// 防止后处理 LLM 调用（记忆巩固 / 内心独白 / 日记等）同时挤占主对话资源。
-    /// 分组由 catalog 的 `concurrency` 字段决定，见 `semaphore_for_task`：
-    /// - `dialogue` / `interactive` → 3 并发（用户交互路径，最高优先级）
-    /// - `memory` → 3 并发（记忆/反思/巩固）
-    /// - `auxiliary` → 2 并发（辅助后台任务）
-    /// - `environment` → 1 并发且不排队，拿不到就跳过
-    /// - `work` → 2 并发，只留给工作智能体这一条产品线
+    /// 与 `char_semaphores` 组成两级公平并发隔离：
+    /// 单角色在每组最多占 `PER_CHARACTER_LANE_CAP` 并发，防止单一角色慢请求耗尽全局配额。
     semaphores: Arc<HashMap<String, Arc<Semaphore>>>,
-    /// LLM 错误 toast 冷却追踪：error_kind → 上次发送时间，防止同类型错误反复弹窗
-    error_toast_cooldown: Arc<RwLock<HashMap<LlmErrorKind, Instant>>>,
-    /// 路由回退事件冷却追踪：task_type → 上次发送时间
-    ///
-    /// 防止同一任务反复回退（如 inner_monologue 熔断后每次调用都回退）导致 toast 刷屏。
-    /// 按 task_type 维度冷却：不同任务的回退各自独立计数。
-    route_fallback_cooldown: Arc<RwLock<HashMap<String, Instant>>>,
+    /// 单角色按任务分组的独立并发信号量：`(character_id, group) -> Semaphore`
+    char_semaphores: Arc<RwLock<HashMap<(String, String), Arc<Semaphore>>>>,
+    /// LLM 错误 toast 冷却追踪：`(character_id, error_kind)` → 上次发送时间，按角色隔离
+    error_toast_cooldown: Arc<RwLock<HashMap<(String, LlmErrorKind), Instant>>>,
+    /// 路由回退事件冷却追踪：`(character_id, task_type)` → 上次发送时间，按角色隔离
+    route_fallback_cooldown: Arc<RwLock<HashMap<(String, String), Instant>>>,
     /// 是否走代理链路（基于 `config.network.proxy_mode` 判断，非 direct 即视为走代理）
-    ///
-    /// 让辅助任务能据此调整超时：代理链路通常比直连慢，需要更长等待时间。
     uses_proxy: bool,
     /// Structured Outputs strict 模式熔断标记
-    ///
-    /// 一旦检测到 strict schema 拒绝（API 400 + schema 相关错误），置为 true，
-    /// 后续 `apply_json_schema` 降级为 None（不注入 schema，回退到 json_object / 纯文本路径）。
-    /// 熔断后自动重试当前请求（不带 schema），对上层透明。
-    /// 熔断持续到进程重启或 `reload`（reload 创建新 ModelRouter 实例，自然重置）。
     strict_broken: Arc<RwLock<HashSet<String>>>,
     /// 全局默认推理偏好（来自 `config.ai.reasoning`）
-    ///
-    /// 请求未显式设置推理偏好（AUTO）时使用；请求显式设置的偏好优先。
     default_reasoning: ReasoningPreference,
     /// 各任务路由自身的默认推理偏好。
     task_reasoning: Arc<HashMap<String, ReasoningPreference>>,
     /// 当前工作模型的默认推理偏好。
     work_reasoning: Arc<RwLock<Option<ReasoningPreference>>>,
     /// 陪伴对话默认存在惩罚（`config.ai.presence_penalty`）。
-    ///
-    /// 只对"角色正在说话"的任务类型注入，见 `conversational_penalties`。
     presence_penalty: f64,
     /// 陪伴对话默认频率惩罚（`config.ai.frequency_penalty`）。
     frequency_penalty: f64,
@@ -163,13 +245,18 @@ fn is_conversational_task(task_type: &str) -> bool {
     super::task_catalog::find(task_type).map(|spec| spec.spoken).unwrap_or(false)
 }
 
-/// 任务 → 信号量分组的并发上限
-const SEMAPHORE_GROUP_CHAT_REASONING: usize = 3;
-const SEMAPHORE_GROUP_MEMORY_REFLECTION: usize = 3;
-const SEMAPHORE_GROUP_AUXILIARY: usize = 2;
+/// 任务 → 信号量分组的全局并发上限
+///
+/// 多角色独立大脑并行运行时，全局上限提供整体保护天花板，
+/// 单角色公平配额由 `PER_CHARACTER_LANE_CAP` 隔离控制，避免一个角色卡死拖垮其他角色。
+const SEMAPHORE_GROUP_CHAT_REASONING: usize = 6;
+const SEMAPHORE_GROUP_MEMORY_REFLECTION: usize = 4;
+const SEMAPHORE_GROUP_AUXILIARY: usize = 4;
 const SEMAPHORE_GROUP_ENVIRONMENT: usize = 1;
 /// 工作智能体并发额度：单列一组，避免它长时间占用陪伴对话的额度
 const SEMAPHORE_GROUP_WORK_AGENT: usize = 2;
+/// 单角色在任意共享分组下的最大并发配额，保障多角色大脑彼此不饿死
+const PER_CHARACTER_LANE_CAP: usize = 2;
 
 /// LLM 错误 toast 冷却时间：同类错误在此时间内不重复弹窗
 const ERROR_TOAST_COOLDOWN_SECS: u64 = 60;
@@ -294,9 +381,7 @@ impl ModelRouter {
         built
     }
 
-    pub fn new(config: &AppConfig) -> VivianResult<Self> {
-        let client_cache: ClientCache = Arc::new(RwLock::new(HashMap::new()));
-
+    fn build_snapshot(config: &AppConfig, client_cache: &ClientCache) -> LiveRouterSnapshot {
         // 1. 主 LLM API provider（来自 config.ai）
         //    本地或声明为无鉴权的协议允许 api_key 为空。
         let main_provider: Option<Box<dyn BaseProvider>> = {
@@ -322,7 +407,7 @@ impl ModelRouter {
                 tracing::warn!("[ModelRouter] 主 LLM API 未配置完整，跳过创建 main_provider");
                 None
             } else {
-                match create_task_provider(&task_config, config, &client_cache) {
+                match create_task_provider(&task_config, config, client_cache) {
                     Ok(p) => {
                         tracing::info!(
                             "[ModelRouter] 主 LLM API 已绑定: {} @ {} ({})",
@@ -347,7 +432,7 @@ impl ModelRouter {
         let (task_providers, tier_providers) = if config.enable_routing_matrix {
             let tasks = Self::build_providers(
                 config,
-                &client_cache,
+                client_cache,
                 &config.routing_matrix,
                 "任务",
                 &mut jev_decision,
@@ -355,7 +440,7 @@ impl ModelRouter {
             );
             let tiers = Self::build_providers(
                 config,
-                &client_cache,
+                client_cache,
                 &config.routing_tiers,
                 "档位",
                 &mut jev_decision,
@@ -378,29 +463,60 @@ impl ModelRouter {
             );
         }
 
+        LiveRouterSnapshot {
+            main_provider,
+            task_providers,
+            tier_providers,
+            jev_decision,
+            enable_routing_matrix: config.enable_routing_matrix,
+            uses_proxy: config.network.proxy_mode != "direct",
+            default_reasoning: config.ai.reasoning.unwrap_or(ReasoningPreference::AUTO),
+            task_reasoning,
+            presence_penalty: config.ai.presence_penalty,
+            frequency_penalty: config.ai.frequency_penalty,
+        }
+    }
+
+    fn active_view(&self) -> RouterView<'_> {
+        if let Some(live) = self.live_core.read().as_ref() {
+            RouterView::Live(Arc::clone(live))
+        } else {
+            RouterView::Direct(self)
+        }
+    }
+
+    pub fn new(config: &AppConfig) -> VivianResult<Self> {
+        let client_cache: ClientCache = Arc::new(RwLock::new(HashMap::new()));
+        let snapshot = Self::build_snapshot(config, &client_cache);
+
         // 4. 恢复工作智能体模型覆盖（若配置了 active_work_model）
         //    使重启 / save 后 reload 的新 router 自动沿用用户选中的工作模型，无需重新切换
         let reasoning_override = Self::build_reasoning_override(config, &client_cache);
 
         Ok(Self {
-            main_provider: Arc::new(main_provider),
-            task_providers: Arc::new(task_providers),
-            tier_providers: Arc::new(tier_providers),
-            jev_decision,
+            main_provider: Arc::new(snapshot.main_provider),
+            task_providers: Arc::new(snapshot.task_providers),
+            tier_providers: Arc::new(snapshot.tier_providers),
+            jev_decision: snapshot.jev_decision,
+            live_core: Arc::new(RwLock::new(None)),
             reasoning_override: Arc::new(RwLock::new(reasoning_override)),
-            enable_routing_matrix: config.enable_routing_matrix,
+            enable_routing_matrix: snapshot.enable_routing_matrix,
             default_character: None,
             enable_search: Arc::new(AtomicBool::new(false)),
+            character_temp_override: Arc::new(RwLock::new(None)),
+            character_search_override: Arc::new(RwLock::new(None)),
             client_cache,
             app_handle: Arc::new(RwLock::new(None)),
             emit_enabled: Arc::new(AtomicBool::new(false)),
+            emit_enabled_chars: Arc::new(RwLock::new(HashMap::new())),
             semaphores: Arc::new(Self::build_semaphores()),
+            char_semaphores: Arc::new(RwLock::new(HashMap::new())),
             error_toast_cooldown: Arc::new(RwLock::new(HashMap::new())),
             route_fallback_cooldown: Arc::new(RwLock::new(HashMap::new())),
-            uses_proxy: config.network.proxy_mode != "direct",
+            uses_proxy: snapshot.uses_proxy,
             strict_broken: Arc::new(RwLock::new(load_strict_broken_models())),
-            default_reasoning: config.ai.reasoning.unwrap_or(ReasoningPreference::AUTO),
-            task_reasoning: Arc::new(task_reasoning),
+            default_reasoning: snapshot.default_reasoning,
+            task_reasoning: Arc::new(snapshot.task_reasoning),
             work_reasoning: Arc::new(RwLock::new(
                 config
                     .active_work_model
@@ -408,9 +524,43 @@ impl ModelRouter {
                     .and_then(|id| config.work_models.iter().find(|m| m.id == id))
                     .and_then(|profile| profile.route.reasoning),
             )),
-            presence_penalty: config.ai.presence_penalty,
-            frequency_penalty: config.ai.frequency_penalty,
+            presence_penalty: snapshot.presence_penalty,
+            frequency_penalty: snapshot.frequency_penalty,
         })
+    }
+
+    /// 原子热重载：用新配置重建所有 provider 并原地切换共享内核。
+    ///
+    /// 所有已经启动的角色大脑（`Brain` / `ChatChain` / `ProactiveController` / `AugmentReplyService`）
+    /// 持有的 `for_character` 句柄会立即读取新配置，无需重启实例。
+    pub fn hot_reload_from(&self, config: &AppConfig) -> VivianResult<()> {
+        tracing::info!("[ModelRouter] 正在对所有运行中的角色大脑执行原子热重载...");
+        self.clear_client_cache();
+        let snapshot = Self::build_snapshot(config, &self.client_cache);
+        let global_search = self.enable_search.load(Ordering::Relaxed);
+        if global_search {
+            if let Some(p) = snapshot.main_provider.as_ref() {
+                p.set_enable_search(true);
+            }
+            for provider in snapshot.task_providers.values() {
+                provider.set_enable_search(true);
+            }
+            for provider in snapshot.tier_providers.values() {
+                provider.set_enable_search(true);
+            }
+        }
+        let new_override = Self::build_reasoning_override(config, &self.client_cache);
+        let new_work_reasoning = config
+            .active_work_model
+            .as_deref()
+            .and_then(|id| config.work_models.iter().find(|m| m.id == id))
+            .and_then(|profile| profile.route.reasoning);
+        *self.reasoning_override.write() = new_override;
+        *self.work_reasoning.write() = new_work_reasoning;
+        *self.strict_broken.write() = load_strict_broken_models();
+        *self.live_core.write() = Some(Arc::new(snapshot));
+        tracing::info!("[ModelRouter] 原子热重载完成（全部角色大脑已同步最新模型路由）");
+        Ok(())
     }
 
     /// 当前是否走代理链路（基于 `config.network.proxy_mode`）
@@ -418,7 +568,7 @@ impl ModelRouter {
     /// `direct` 为直连，`system`/`custom`/`manual` 均视为走代理。
     /// 辅助任务可据此延长超时（代理链路通常比直连慢）。
     pub fn uses_proxy(&self) -> bool {
-        self.uses_proxy
+        self.active_view().uses_proxy()
     }
 
     /// 依据配置构建工作智能体模型覆盖 provider（reasoning 任务）
@@ -470,7 +620,7 @@ impl ModelRouter {
         }
     }
 
-    /// 构建按任务分组的并发信号量表
+    /// 构建按任务分组的全局并发信号量表
     fn build_semaphores() -> HashMap<String, Arc<Semaphore>> {
         let mut map = HashMap::new();
         map.insert(
@@ -489,27 +639,50 @@ impl ModelRouter {
             "environment".to_string(),
             Arc::new(Semaphore::new(SEMAPHORE_GROUP_ENVIRONMENT)),
         );
+        map.insert(
+            "work_agent".to_string(),
+            Arc::new(Semaphore::new(SEMAPHORE_GROUP_WORK_AGENT)),
+        );
         map
     }
 
-    /// 获取任务对应的信号量（已构造的实例，按组名复用）
+    /// 获取任务对应的全局信号量（已构造的实例，按组名复用）
     fn get_semaphore(&self, task_type: &str) -> Option<Arc<Semaphore>> {
         let (group, _) = semaphore_for_task(task_type);
         self.semaphores.get(group).cloned()
     }
 
-    /// 是否已配置主 LLM API（`config.ai` 三项字段齐全且 provider 构建成功）
-    pub fn has_main_provider(&self) -> bool {
-        self.main_provider.is_some()
+    /// 获取单角色在指定分组下的独立公平并发信号量（懒创建并复用）
+    fn get_char_semaphore(&self, character_id: &str, group: &str) -> Arc<Semaphore> {
+        let key = (character_id.to_string(), group.to_string());
+        if let Some(sem) = self.char_semaphores.read().get(&key) {
+            return Arc::clone(sem);
+        }
+        let mut guard = self.char_semaphores.write();
+        Arc::clone(
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(Semaphore::new(PER_CHARACTER_LANE_CAP))),
+        )
     }
 
-    /// 该任务是否被用户显式指定了模型（任务级覆盖或它的档位）。
+    /// 是否已配置主 LLM API（`config.ai` 三项字段齐全且 provider 构建成功）
+    pub fn has_main_provider(&self) -> bool {
+        self.active_view().main_provider().is_some()
+    }
+
+    /// 该任务是否被用户显式指定了模型（角色专属覆盖、任务级覆盖或它的档位）。
     ///
     /// 专用判断任务一旦显式配置，通用 `simple_judge` / Jev 捷径必须让路——
     /// 档位配置同样是显式选择，因此一并计入。
     pub fn has_task_provider(&self, task_type: &str) -> bool {
-        self.enable_routing_matrix
-            && (self.task_providers.contains_key(task_type) || self.tier_route(task_type).is_some())
+        let view = self.active_view();
+        if !view.enable_routing_matrix() {
+            return false;
+        }
+        self.character_primary_route(&view, task_type, "").is_some()
+            || view.task_providers().contains_key(task_type)
+            || self.tier_route_in(&view, task_type).is_some()
     }
 
     /// 注入 Tauri AppHandle，启用 `chat:route_fallback` 事件发送能力
@@ -517,50 +690,111 @@ impl ModelRouter {
         *self.app_handle.write() = Some(handle);
     }
 
-    /// 转发 / 暂停路由回退事件。
+    /// 转发 / 暂停全局路由回退事件。
     ///
     /// 只在用户主动发起的请求期间转发；后台主动对话保持静默，避免轮询刷屏。
     pub fn set_emit_enabled(&self, enabled: bool) {
         self.emit_enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// 设置全局联网搜索开关
+    /// 按角色维度开启 / 关闭路由回退事件转发（引用计数，支持同角色并发前台请求）。
     ///
-    /// 会同步到所有 provider 的 `enable_search` 字段，确保流式/非流式均生效。
+    /// 避免在和角色 A 对话时，把角色 B 后台大脑的回退事件误弹到前端。
+    pub fn set_emit_enabled_for(&self, character_id: &str, enabled: bool) {
+        let trimmed = character_id.trim();
+        if trimmed.is_empty() {
+            self.set_emit_enabled(enabled);
+            return;
+        }
+        let mut map = self.emit_enabled_chars.write();
+        if enabled {
+            *map.entry(trimmed.to_string()).or_insert(0) += 1;
+        } else if let Some(count) = map.get_mut(trimmed) {
+            if *count <= 1 {
+                map.remove(trimmed);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    fn is_emit_enabled_for(&self, character_id: &str) -> bool {
+        if self.emit_enabled.load(Ordering::Relaxed) {
+            return true;
+        }
+        let effective = self.effective_character(character_id);
+        if effective.is_empty() {
+            return false;
+        }
+        self.emit_enabled_chars
+            .read()
+            .get(effective)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// 设置联网搜索开关。
+    ///
+    /// - 角色绑定句柄（`for_character`）：仅更新该角色句柄私有覆盖，绝不污染其他角色或共享 provider。
+    /// - 全局根句柄：同步到全局标志与当前活跃快照中的 provider。
     pub fn set_enable_search(&self, enable: bool) {
+        if let Some(ref char_id) = self.default_character {
+            *self.character_search_override.write() = Some(enable);
+            tracing::debug!("[ModelRouter] 角色 {} 联网搜索覆盖: {}", char_id, enable);
+            return;
+        }
         self.enable_search.store(enable, Ordering::Relaxed);
-        if let Some(p) = self.main_provider.as_ref() {
+        let view = self.active_view();
+        if let Some(p) = view.main_provider() {
             p.set_enable_search(enable);
         }
-        for provider in self.task_providers.values() {
+        for provider in view.task_providers().values() {
+            provider.set_enable_search(enable);
+        }
+        for provider in view.tier_providers().values() {
             provider.set_enable_search(enable);
         }
         tracing::info!("[ModelRouter] 全局联网搜索开关: {}", enable);
     }
 
-    /// 读取全局联网搜索开关
+    /// 读取联网搜索开关（角色私有覆盖优先于全局开关）
     pub fn is_enable_search(&self) -> bool {
+        if let Some(override_val) = *self.character_search_override.read() {
+            return override_val;
+        }
         self.enable_search.load(Ordering::Relaxed)
     }
 
-    /// 全局设置 temperature 运行时覆盖（emotion→temperature 映射在每轮对话前调用）。
+    /// 设置 temperature 运行时覆盖（emotion→temperature 映射在每轮对话前调用）。
     ///
-    /// 传播到 main_provider 和 task_providers 中的所有 provider。
-    /// 传入 None 清除覆盖（恢复配置默认值）。
+    /// - 角色绑定句柄（`for_character`）：仅写入该角色私有的 `character_temp_override`，
+    ///   通过请求级 `ProviderCallOptions` 生效，绝不修改共享 `BaseProvider` 实例，实现零串味。
+    /// - 全局根句柄：同时更新自身覆盖与当前活跃快照中的 provider。
     pub fn set_temperature_override(&self, temp: Option<f64>) {
-        if let Some(p) = self.main_provider.as_ref() {
+        *self.character_temp_override.write() = temp;
+        if self.default_character.is_some() {
+            return;
+        }
+        let view = self.active_view();
+        if let Some(p) = view.main_provider() {
             p.set_temperature_override(temp);
         }
-        for provider in self.task_providers.values() {
+        for provider in view.task_providers().values() {
+            provider.set_temperature_override(temp);
+        }
+        for provider in view.tier_providers().values() {
             provider.set_temperature_override(temp);
         }
     }
 
     /// 解析请求的实际推理偏好：请求为 AUTO（未干预）且配置了全局默认时，
     /// 使用全局默认（`config.ai.reasoning`）；请求显式设置的偏好优先。
-    fn effective_request_reasoning(
+    fn effective_request_reasoning_in(
         &self,
+        view: &RouterView<'_>,
         task_type: &str,
+        character_id: &str,
         requested: ReasoningPreference,
     ) -> ReasoningPreference {
         if requested == ReasoningPreference::AUTO {
@@ -569,9 +803,15 @@ impl ModelRouter {
                     return pref;
                 }
             }
-            super::task_catalog::route_keys(task_type).into_iter()
-                .find_map(|key| self.task_reasoning.get(key).copied())
-                .unwrap_or(self.default_reasoning)
+            if let Some(primary) = self.character_primary_route(view, task_type, character_id) {
+                if let Some(pref) = view.task_reasoning().get(primary).copied() {
+                    return pref;
+                }
+            }
+            super::task_catalog::route_keys(task_type)
+                .into_iter()
+                .find_map(|key| view.task_reasoning().get(key).copied())
+                .unwrap_or_else(|| view.default_reasoning())
         } else {
             requested
         }
@@ -581,18 +821,30 @@ impl ModelRouter {
     ///
     /// 请求级字段优先（`LLMRequest::with_penalties`），未设置时用配置默认值。
     /// `0.0` 交由 `ProviderBase::sanitize_penalty` 折叠成"不发送"。
-    fn conversational_penalties(&self, request: &LLMRequest) -> (Option<f64>, Option<f64>) {
+    fn conversational_penalties_in(
+        &self,
+        view: &RouterView<'_>,
+        request: &LLMRequest,
+    ) -> (Option<f64>, Option<f64>) {
         if !is_conversational_task(&request.task_type) {
             return (None, None);
         }
         (
-            Some(request.presence_penalty.unwrap_or(self.presence_penalty)),
-            Some(request.frequency_penalty.unwrap_or(self.frequency_penalty)),
+            Some(request.presence_penalty.unwrap_or_else(|| view.presence_penalty())),
+            Some(request.frequency_penalty.unwrap_or_else(|| view.frequency_penalty())),
         )
     }
 
     fn call_options(&self, request: &LLMRequest) -> ProviderCallOptions {
+        let view = self.active_view();
+        let effective_char = self.effective_character(request.character_id.as_deref().unwrap_or(""));
+        let effective_search = request.enable_search
+            || self.character_search_override.read().unwrap_or(false);
+        let effective_temperature = request
+            .temperature_override
+            .or_else(|| *self.character_temp_override.read());
         let fingerprint_source = serde_json::json!({
+            "character_id": effective_char,
             "task_type": request.task_type,
             "tools": request.tools,
             "json_schema": request.json_schema,
@@ -601,24 +853,27 @@ impl ModelRouter {
             "omit_output_limit": request.omit_output_limit,
         })
         .to_string();
-        let (presence_penalty, frequency_penalty) = self.conversational_penalties(request);
+        let (presence_penalty, frequency_penalty) = self.conversational_penalties_in(&view, request);
         ProviderCallOptions {
             include_framework_instructions: request.include_framework_instructions.or_else(||
                 request.messages.iter().any(|message| message.role == "system"
                     && message.content.contains("[COMPANION DIALOGUE]")).then_some(false)),
-            enable_search: Some(request.enable_search),
-            temperature: request.temperature_override,
+            enable_search: Some(effective_search),
+            temperature: effective_temperature,
             max_tokens: request.max_tokens_override,
             omit_output_limit: request.omit_output_limit,
             presence_penalty,
             frequency_penalty,
-            reasoning: Some(
-                self.effective_request_reasoning(self.character_route(&request.task_type,request.character_id.as_deref().unwrap_or("")).unwrap_or(&request.task_type), request.reasoning),
-            ),
+            reasoning: Some(self.effective_request_reasoning_in(
+                &view,
+                &request.task_type,
+                effective_char,
+                request.reasoning,
+            )),
             json_schema: request.json_schema.clone().map(Arc::new),
             disable_json_schema: false,
             request_fingerprint: Some(crate::utils::fnv1a_64(&fingerprint_source)),
-            response_cache_allowed: Some(request.tools.is_empty() && !request.enable_search),
+            response_cache_allowed: Some(request.tools.is_empty() && !effective_search),
             request_budget: None,
         }
     }
@@ -643,7 +898,7 @@ impl ModelRouter {
     /// 热重载
     ///
     /// 基于新配置重建 providers 与客户端缓存，返回新实例。
-    /// 调用方（如 state 层）负责替换旧实例。
+    /// 调用方（如 state 层）若已有运行中的角色大脑，应优先调用 `hot_reload_from` 原地更新。
     pub fn reload(config: &AppConfig) -> VivianResult<Self> {
         tracing::info!("[ModelRouter] 模型路由正在重新加载...");
         let new_router = Self::new(config)?;
@@ -653,23 +908,22 @@ impl ModelRouter {
 
     /// 内部：发送路由回退事件
     ///
-    /// 带冷却机制：同一 task_type 在 ROUTE_FALLBACK_COOLDOWN_SECS 内不重复发送，
-    /// 防止熔断状态下（如 inner_monologue 反复回退）toast 刷屏。
-    ///
-    /// `character_id` 为触发本次调用的角色归属（空串 = 无归属，前端不弹 toast）。
+    /// 按 `(character_id, task_type)` 维度独立冷却，且仅在该角色前台转发开启时发送，
+    /// 防止角色 A 的后台异常干扰角色 B 的前台交互。
     fn emit_route_fallback(&self, task_type: &str, error: &str, character_id: &str) {
-        if !self.emit_enabled.load(Ordering::Relaxed) {
+        if !self.is_emit_enabled_for(character_id) {
             return;
         }
+        let cooldown_key = (character_id.to_string(), task_type.to_string());
         {
             let mut cooldowns = self.route_fallback_cooldown.write();
             let now = Instant::now();
-            if let Some(last_time) = cooldowns.get(task_type) {
+            if let Some(last_time) = cooldowns.get(&cooldown_key) {
                 if last_time.elapsed().as_secs() < ROUTE_FALLBACK_COOLDOWN_SECS {
                     return;
                 }
             }
-            cooldowns.insert(task_type.to_string(), now);
+            cooldowns.insert(cooldown_key, now);
         }
         let error_kind = classify_llm_error_from_str(error);
         let message_key = error_kind_to_message_key(&error_kind);
@@ -690,13 +944,6 @@ impl ModelRouter {
     }
 
     /// 内部：发送路由状态事件（任务专属 provider 调用结果）
-    ///
-    /// 用于前端在路由矩阵 UI 中显示模型可用性：
-    /// - "ok" → 模型名绿色（最近一次请求成功）
-    /// - "error" → 模型名红色（最近一次请求失败，回退到主 LLM API）
-    ///
-    /// 不受 `emit_enabled` 限制：状态追踪需要覆盖所有调用场景（含后台任务），
-    /// 仅用于 UI 颜色标记，不会产生 toast 通知，因此无刷屏问题。
     fn emit_route_status(&self, task_type: &str, status: &str) {
         let handle_guard = self.app_handle.read();
         if let Some(handle) = handle_guard.as_ref() {
@@ -710,16 +957,7 @@ impl ModelRouter {
         }
     }
 
-    /// 内部：发送 LLM 错误 toast 事件（不区分 emit_enabled，错误应始终通知用户）
-    ///
-    /// 带冷却机制：同类 error_kind 在 COOLDOWN_SECS 内不重复弹窗，防止 Permanent 错误反复刷屏。
-    /// Permanent 类错误（InvalidApiKey/InsufficientBalance/QuotaExceeded/ModelNotFound/
-    /// RegionNotSupported/PermissionDenied）冷却时间更长（5 分钟），因为需要用户手动修复。
-    ///
-    /// 熔断器打开不在此通知：它是本地自我保护，冷却结束会自行半开探测，用户无需介入；
-    /// 且「余额不足」引发的连续失败会同时触发熔断，两条 toast 并存时后者会盖掉真正该看的那条。
-    ///
-    /// `character_id` 为触发本次调用的角色归属（空串 = 无归属，前端不弹 toast）。
+    /// 内部：发送 LLM 错误 toast 事件（按 `(character_id, error_kind)` 独立冷却）
     fn emit_llm_error_toast(
         &self,
         task_type: &str,
@@ -727,8 +965,6 @@ impl ModelRouter {
         endpoint: &str,
         character_id: &str,
     ) {
-        // 勿扰模式下陪伴侧（spoken）发言被主动暂停：被拦截的 spoken 路由「失败」就是这条
-        // 预期内的抑制，而非真实 API 故障。不向用户弹错误 toast（仍照常记录到日志），避免误导。
         if crate::companion_quiet::blocks_route(task_type) {
             return;
         }
@@ -749,21 +985,19 @@ impl ModelRouter {
             _ => ERROR_TOAST_COOLDOWN_SECS,
         };
 
+        let cooldown_key = (character_id.to_string(), error_kind.clone());
         {
             let mut cooldowns = self.error_toast_cooldown.write();
             let now = Instant::now();
-            if let Some(last_time) = cooldowns.get(&error_kind) {
+            if let Some(last_time) = cooldowns.get(&cooldown_key) {
                 if last_time.elapsed().as_secs() < cooldown {
                     return;
                 }
             }
-            cooldowns.insert(error_kind.clone(), now);
+            cooldowns.insert(cooldown_key, now);
         }
 
         let message_key = error_kind_to_message_key(&error_kind);
-        // endpoint 由调用方在失败现场传入：本次调用最后实际失败的 provider 的 endpoint
-        // （跟随 fallback 链，而非任务最初的优选 endpoint）。前端按它反查厂商预设，
-        // 把「余额不足」类错误挂上直达对应厂商控制台的动作。
         let handle_guard = self.app_handle.read();
         if let Some(handle) = handle_guard.as_ref() {
             let _ = handle.emit(
@@ -780,84 +1014,158 @@ impl ModelRouter {
         }
     }
 
-    /// A cheap role-bound view; provider instances and caches remain shared.
+    /// 派生角色专属的隔离路由器视图：
+    /// - 共享热重载内核（`live_core`）、连接池缓存与全局保护天花板信号量
+    /// - 拥有独立的 `default_character`、私有 `character_temp_override`、私有 `character_search_override`
+    /// - 运行期按角色隔离并发配额、回退冷却、错误提示冷却、token 用量归属与认知模型路由
     pub fn for_character(&self, character: &str) -> Self {
-        let mut router=self.clone();router.default_character=Some(character.into());router
+        let mut router = self.clone();
+        router.default_character = Some(character.into());
+        router.character_temp_override = Arc::new(RwLock::new(None));
+        router.character_search_override = Arc::new(RwLock::new(None));
+        router
     }
 
-    fn character_route(&self, task: &str, character: &str) -> Option<&str> {
-        if !self.enable_routing_matrix
+    fn effective_character<'a>(&'a self, character: &'a str) -> &'a str {
+        if character.is_empty() {
+            self.default_character.as_deref().unwrap_or("")
+        } else {
+            character
+        }
+    }
+
+/// 角色专属主路由解析：
+    /// 仅对"角色正在说话"的对话任务（spoken，排除 `chat_partner` 与显式 `companion_*`）
+    /// 解析 `companion_<char>`；非发言任务（cognition / memory / judge / textops 等）
+    /// 保持共享标准任务/档位路由，避免强制拆分所有路由。
+    fn character_primary_route<'a>(
+        &self,
+        view: &'a RouterView<'_>,
+        task: &str,
+        character: &str,
+    ) -> Option<&'a str> {
+        if !view.enable_routing_matrix()
             || task == "chat_partner"
             || task.starts_with("companion_")
             || !super::task_catalog::find(task).is_some_and(|spec| spec.spoken)
         {
             return None;
         }
-        let character = if character.is_empty() {
-            self.default_character.as_deref()?
-        } else {
-            character
-        };
-        if let Some((route, _)) = self.task_providers.get_key_value(&format!("companion_{character}")) {
-            return Some(route);
+        let character = self.effective_character(character);
+        if character.is_empty() {
+            return None;
         }
-        let other = match character {
-            "vivian" => "companion_nana",
-            "nana" => "companion_vivian",
-            _ => return None,
-        };
-        self.task_providers.contains_key(other).then_some(other)
+        view.task_providers()
+            .get_key_value(&format!("companion_{character}"))
+            .map(|(k, _)| k.as_str())
     }
 
-    fn route_candidates_for(&self, task_type: &str, require_tools: bool, character: &str) -> Vec<RouteProvider<'_>> {
+    fn route_candidates_in<'a>(
+        &self,
+        view: &'a RouterView<'_>,
+        task_type: &str,
+        require_tools: bool,
+        character: &str,
+    ) -> Vec<RouteProvider<'a>> {
         let mut candidates = Vec::new();
-        if let Some(key)=self.character_route(task_type,character){
-            if let Some((route,provider))=self.task_providers.get_key_value(key){candidates.push(RouteProvider::Task{route,provider});}
-            let other=if key=="companion_vivian"{"companion_nana"}else{"companion_vivian"};
-            if matches!(key,"companion_vivian"|"companion_nana") { if let Some((route,provider))=self.task_providers.get_key_value(other){candidates.push(RouteProvider::Task{route,provider});} }
+        let effective_char = self.effective_character(character);
+        let spoken_char_route = self.character_primary_route(view, task_type, effective_char);
+        if let Some(key) = spoken_char_route {
+            if let Some((route, provider)) = view.task_providers().get_key_value(key) {
+                candidates.push(RouteProvider::Task {
+                    route: route.as_str(),
+                    provider,
+                });
+            }
         }
+
         if let Some(provider) = self.override_provider_for(task_type) {
             candidates.push(RouteProvider::Override(provider));
         }
-        if self.enable_routing_matrix {
+
+        if view.enable_routing_matrix() {
             for key in super::task_catalog::route_keys(task_type) {
-                if key=="companion" && self.character_route(task_type,character).is_some(){continue;}
-                if let Some((route, provider)) = self.task_providers.get_key_value(key) {
-                    candidates.push(RouteProvider::Task { route, provider });
+                if key == "companion" && spoken_char_route.is_some() {
+                    continue;
+                }
+                if let Some((route, provider)) = view.task_providers().get_key_value(key) {
+                    candidates.push(RouteProvider::Task {
+                        route: route.as_str(),
+                        provider,
+                    });
                 }
             }
             // 档位是"任务完全没配模型时的替代"，不是额外的兜底层：任务级（含 fallback
             // 链上的邻居）已有配置时不再叠加，避免同一个模型被当成两级候选重试一遍。
-            if candidates.is_empty() || self.character_route(task_type,character).is_some() {
-                if let Some((tier, provider)) = self.tier_route(task_type) {
+            if candidates.is_empty() || spoken_char_route.is_some() {
+                if let Some((tier, provider)) = self.tier_route_in(view, task_type) {
                     candidates.push(RouteProvider::Tier { tier, provider });
                 }
             }
         }
-        if let Some(provider) = self.main_provider.as_ref() {
+
+        if let Some(provider) = view.main_provider() {
             candidates.push(RouteProvider::Main(provider));
         }
         candidates.retain(|candidate| {
             let supported = !require_tools || candidate.provider().supports_native_function_calling();
             if !supported {
-                tracing::info!(task = task_type, route = candidate.route(), model = candidate.provider().get_model(),
-                    "Route candidate does not support native tools; text transport remains available");
+                tracing::info!(
+                    task = task_type,
+                    character = effective_char,
+                    route = candidate.route(),
+                    model = candidate.provider().get_model(),
+                    "Route candidate does not support native tools; text transport remains available"
+                );
             }
             supported
         });
         candidates
     }
 
-    fn record_route_attempt(&self, task_type: &str, candidate: &RouteProvider<'_>) {
+    /// 诊断接口：返回某角色在指定任务上的首选中标路由与完整隔离候选链（供 Inspector 观测）。
+    pub fn resolved_route_info(&self, task_type: &str, character_id: &str) -> serde_json::Value {
+        let view = self.active_view();
+        let effective_char = self.effective_character(character_id);
+        let candidates = self.route_candidates_in(&view, task_type, false, effective_char);
+        let chain: Vec<serde_json::Value> = candidates
+            .iter()
+            .map(|c| {
+                json!({
+                    "route": c.route(),
+                    "source": c.source(),
+                    "model": c.provider().get_model(),
+                })
+            })
+            .collect();
+        let primary = chain.first().cloned().unwrap_or(serde_json::Value::Null);
+        json!({
+            "task_type": task_type,
+            "character_id": effective_char,
+            "primary": primary,
+            "fallback_chain": chain,
+        })
+    }
+
+    fn record_route_attempt(
+        &self,
+        task_type: &str,
+        candidate: &RouteProvider<'_>,
+        character_id: &str,
+    ) {
         crate::brain::coding_event_log::current_record(
             "model_route_attempt",
             json!({
-                "task_type":task_type,"resolved_route":candidate.route(),"source":candidate.source(),
-                "model":candidate.provider().get_model(),
+                "task_type": task_type,
+                "character_id": character_id,
+                "resolved_route": candidate.route(),
+                "source": candidate.source(),
+                "model": candidate.provider().get_model(),
             }),
         );
         tracing::info!(
             task = task_type,
+            character = character_id,
             resolved_route = candidate.route(),
             source = candidate.source(),
             model = candidate.provider().get_model(),
@@ -865,9 +1173,16 @@ impl ModelRouter {
             "Model route resolved"
         );
         if let Some(handle) = self.app_handle.read().as_ref() {
-            let _ = handle.emit("chat:route_resolved", json!({ "task_type": task_type,
-                "resolved_route": candidate.route(), "source": candidate.source(),
-                "model": candidate.provider().get_model(), "prompt_contract": task_type }),
+            let _ = handle.emit(
+                "chat:route_resolved",
+                json!({
+                    "task_type": task_type,
+                    "character_id": character_id,
+                    "resolved_route": candidate.route(),
+                    "source": candidate.source(),
+                    "model": candidate.provider().get_model(),
+                    "prompt_contract": task_type,
+                }),
             );
         }
     }
@@ -904,6 +1219,35 @@ impl ModelRouter {
         }
     }
 
+    /// 两级公平并发控制：
+    /// 1. 先申请该角色在该任务分组的私有配额（上限 `PER_CHARACTER_LANE_CAP`），
+    ///    保证单个角色的慢请求不会抢光全局信号量、饿死其他角色大脑。
+    /// 2. 再申请全局保护天花板配额（严格单向加锁顺序，杜绝死锁）。
+    /// `environment` 分组保持全局非排队 `try_acquire_owned` 语义。
+    async fn acquire_route_permit_for(
+        &self,
+        task_type: &str,
+        character_id: &str,
+    ) -> VivianResult<RoutePermit> {
+        let (group, _) = semaphore_for_task(task_type);
+        let char_permit = if !character_id.is_empty()
+            && group != "environment"
+            && group != "work_agent"
+        {
+            let char_sem = self.get_char_semaphore(character_id, group);
+            Some(char_sem.acquire_owned().await.map_err(|_| {
+                VivianError::Provider("Character concurrency queue closed".into())
+            })?)
+        } else {
+            None
+        };
+        let global_permit = self.acquire_route_permit(task_type).await?;
+        Ok(RoutePermit {
+            _char_permit: char_permit,
+            _global_permit: global_permit,
+        })
+    }
+
     async fn with_candidate_schema<T, F, Fut>(
         &self,
         provider: &Box<dyn BaseProvider>,
@@ -935,7 +1279,7 @@ impl ModelRouter {
         crate::brain::coding_event_log::current_record(
             "model_route_failed",
             json!({
-                "task_type":task_type,"resolved_route":candidate.route(),"model":candidate.provider().get_model(),
+                "task_type":task_type,"character_id":character_id,"resolved_route":candidate.route(),"model":candidate.provider().get_model(),
                 "error":error.to_string(),"will_fallback":has_next,
             }),
         );
@@ -976,13 +1320,17 @@ impl ModelRouter {
         character_id: &str,
     ) -> VivianResult<String> {
         Self::log_llm_request(task_type, &messages, &[]);
-        let _permit = self.acquire_route_permit(task_type).await?;
-        let candidates = self.route_candidates_for(task_type, false, character_id);
+        let effective_char = self.effective_character(character_id);
+        let _permit = self
+            .acquire_route_permit_for(task_type, effective_char)
+            .await?;
+        let view = self.active_view();
+        let candidates = self.route_candidates_in(&view, task_type, false, effective_char);
         let mut last_error = VivianError::Provider("没有可用的提供商".into());
         let mut endpoint = String::new();
         for (index, candidate) in candidates.iter().enumerate() {
             let provider = candidate.provider();
-            self.record_route_attempt(task_type, candidate);
+            self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
                 .with_candidate_schema(provider, json_schema.clone(), |schema| {
@@ -1012,7 +1360,7 @@ impl ModelRouter {
                         task_type,
                         candidate,
                         &error,
-                        character_id,
+                        effective_char,
                         failover && index + 1 < candidates.len(),
                     );
                     last_error = error;
@@ -1022,7 +1370,7 @@ impl ModelRouter {
                 }
             }
         }
-        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, character_id);
+        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, effective_char);
         Err(last_error)
     }
 
@@ -1035,13 +1383,17 @@ impl ModelRouter {
         usage_tag: &str,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
         Self::log_llm_request(task_type, &messages, &[]);
-        let permit = self.acquire_route_permit(task_type).await?;
-        let candidates = self.route_candidates_for(task_type, false, character_id);
+        let effective_char = self.effective_character(character_id);
+        let permit = self
+            .acquire_route_permit_for(task_type, effective_char)
+            .await?;
+        let view = self.active_view();
+        let candidates = self.route_candidates_in(&view, task_type, false, effective_char);
         let mut last_error = VivianError::Provider("没有可用的流式提供商".into());
         let mut endpoint = String::new();
         for (index, candidate) in candidates.iter().enumerate() {
             let provider = candidate.provider();
-            self.record_route_attempt(task_type, candidate);
+            self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
                 .with_candidate_stream(provider.as_ref(), json_schema.clone(), |schema| {
@@ -1051,12 +1403,13 @@ impl ModelRouter {
             match result {
                 Ok(source) => {
                     self.route_success(candidate);
-                    return Ok(Self::hold_text_stream_permit(
+                    return Ok(Self::hold_route_stream_permit(
                         source,
                         permit,
                         provider.get_model().to_string(),
                         usage_tag.to_string(),
                         task_type.to_string(),
+                        effective_char.to_string(),
                     ));
                 }
                 Err(error) => {
@@ -1065,7 +1418,7 @@ impl ModelRouter {
                         task_type,
                         candidate,
                         &error,
-                        character_id,
+                        effective_char,
                         failover && index + 1 < candidates.len(),
                     );
                     last_error = error;
@@ -1075,16 +1428,38 @@ impl ModelRouter {
                 }
             }
         }
-        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, character_id);
+        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, effective_char);
         Err(last_error)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn hold_text_stream_permit(
-        mut source: mpsc::Receiver<StreamEvent>,
+        source: mpsc::Receiver<StreamEvent>,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
         model: String,
         usage_tag: String,
         route: String,
+    ) -> mpsc::Receiver<StreamEvent> {
+        Self::hold_route_stream_permit(
+            source,
+            RoutePermit {
+                _char_permit: None,
+                _global_permit: permit,
+            },
+            model,
+            usage_tag,
+            route,
+            String::new(),
+        )
+    }
+
+    fn hold_route_stream_permit(
+        mut source: mpsc::Receiver<StreamEvent>,
+        permit: RoutePermit,
+        model: String,
+        usage_tag: String,
+        route: String,
+        character_id: String,
     ) -> mpsc::Receiver<StreamEvent> {
         let (tx, rx) = mpsc::channel(32);
         let timing = crate::voice_diagnostics::capture_chat();
@@ -1137,9 +1512,10 @@ impl ModelRouter {
                     break;
                 }
             }
-            tracing::debug!("[LLM-IO] <<< stream task={} usage_tag={} model={} outcome={} content_bytes={} content_hash={:016x}",
-                route, usage_tag, model, outcome, content_bytes, content_hash);
-            usage.record(Some(&usage_tag), Some(&route), &model);
+            tracing::debug!("[LLM-IO] <<< stream task={} character={} usage_tag={} model={} outcome={} content_bytes={} content_hash={:016x}",
+                route, character_id, usage_tag, model, outcome, content_bytes, content_hash);
+            let char_opt = (!character_id.is_empty()).then_some(character_id.as_str());
+            usage.record_with_character(Some(&usage_tag), Some(&route), char_opt, &model);
         });
         rx
     }
@@ -1160,17 +1536,22 @@ impl ModelRouter {
     /// 注意：返回 true 仅表示 provider 实现了 `bind_tools` / `invoke`，
     /// 实际是否走原生路径还需 config 开关 `enable_native_function_calling` 配合。
     pub fn supports_native_function_calling(&self, task_type: &str) -> bool {
-        if let Some(key)=self.character_route(task_type,""){return self.task_providers[key].supports_native_function_calling();}
+        let view = self.active_view();
+        if let Some(key) = self.character_primary_route(&view, task_type, "") {
+            if let Some(provider) = view.task_providers().get(key) {
+                return provider.supports_native_function_calling();
+            }
+        }
         if self
             .override_provider_for(task_type)
             .is_some_and(|p| p.supports_native_function_calling())
         {
             return true;
         }
-        if self.enable_routing_matrix {
+        if view.enable_routing_matrix() {
             for key in super::task_catalog::route_keys(task_type) {
-                if self
-                    .task_providers
+                if view
+                    .task_providers()
                     .get(key)
                     .is_some_and(|p| p.supports_native_function_calling())
                 {
@@ -1178,33 +1559,41 @@ impl ModelRouter {
                 }
             }
             if self
-                .tier_route(task_type)
+                .tier_route_in(&view, task_type)
                 .is_some_and(|(_, p)| p.supports_native_function_calling())
             {
                 return true;
             }
         }
-        self.main_provider
-            .as_ref()
-            .as_ref()
+        view.main_provider()
             .is_some_and(|p| p.supports_native_function_calling())
     }
 
     /// 陪伴对话路由的 provider 是否支持原生 JSON Schema 约束
     pub fn supports_structured_output(&self) -> bool {
-        if let Some(key)=self.character_route("companion",""){let p=&self.task_providers[key];return p.supports_structured_output()||p.supports_json_mode();}
+        let view = self.active_view();
+        if let Some(key) = self.character_primary_route(&view, "companion", "") {
+            if let Some(p) = view.task_providers().get(key) {
+                return p.supports_structured_output() || p.supports_json_mode();
+            }
+        }
         let companion = crate::providers::base::TASK_COMPANION;
-        if self.enable_routing_matrix
-            && self
-                .task_providers
+        if view.enable_routing_matrix() {
+            if view
+                .task_providers()
                 .get(companion)
                 .is_some_and(|p| p.supports_structured_output() || p.supports_json_mode())
-        {
-            return true;
+            {
+                return true;
+            }
+            if self
+                .tier_route_in(&view, companion)
+                .is_some_and(|(_, p)| p.supports_structured_output() || p.supports_json_mode())
+            {
+                return true;
+            }
         }
-        self.main_provider
-            .as_ref()
-            .as_ref()
+        view.main_provider()
             .is_some_and(|p| p.supports_structured_output() || p.supports_json_mode())
     }
 
@@ -1232,7 +1621,14 @@ impl ModelRouter {
         choices: &[(&str, &str)],
         character_id: &str,
     ) -> Option<String> {
-        if let Some(jev) = &self.jev_decision {
+        let (jev_decision, has_simple_judge) = {
+            let view = self.active_view();
+            (
+                view.jev_decision(),
+                view.enable_routing_matrix() && view.task_providers().contains_key("simple_judge"),
+            )
+        };
+        if let Some(jev) = jev_decision {
             match jev.choose(state, instructions, choices).await {
                 Ok(choice) => {
                     self.emit_route_status("simple_judge", "ok");
@@ -1250,7 +1646,7 @@ impl ModelRouter {
                 }
             }
         }
-        if !self.enable_routing_matrix || !self.task_providers.contains_key("simple_judge") {
+        if !has_simple_judge {
             return None;
         }
         let options: serde_json::Map<String, serde_json::Value> = choices
@@ -1325,7 +1721,14 @@ impl ModelRouter {
         if questions.is_empty() {
             return Some(HashMap::new());
         }
-        if let Some(jev) = &self.jev_decision {
+        let (jev_decision, has_simple_judge) = {
+            let view = self.active_view();
+            (
+                view.jev_decision(),
+                view.enable_routing_matrix() && view.task_providers().contains_key("simple_judge"),
+            )
+        };
+        if let Some(jev) = jev_decision {
             return match jev.noul_batch(state, questions).await {
                 Ok(answers) => {
                     self.emit_route_status("simple_judge", "ok");
@@ -1338,7 +1741,7 @@ impl ModelRouter {
                 }
             };
         }
-        if !self.enable_routing_matrix || !self.task_providers.contains_key("simple_judge") {
+        if !has_simple_judge {
             return None;
         }
         let definitions: serde_json::Map<String, serde_json::Value> = questions
@@ -1388,7 +1791,7 @@ impl ModelRouter {
         labels: &[&str],
     ) -> Option<(String, f64)> {
         if self.has_task_provider("emotion_analysis") { return None; }
-        let jev = self.jev_decision.as_ref()?;
+        let jev = self.active_view().jev_decision()?;
         match jev.classify_emotion(text, labels).await {
             Ok(result) => {
                 self.emit_route_status("simple_judge", "ok");
@@ -1436,9 +1839,10 @@ impl ModelRouter {
         }
         let effective_schema = json_schema.clone();
         let char_id = character_id.as_deref().unwrap_or("");
-        let result = usage_store::with_context(
+        let result = usage_store::with_context_for_character(
             &usage_tag,
             &task_type,
+            char_id,
             scope_provider_call(options, async {
                 if stream {
                     // 流式:累积所有 chunk 返回完整文本
@@ -1553,17 +1957,14 @@ impl ModelRouter {
             character_id,
             ..
         } = request;
-        let result = usage_store::with_context(
+        let char_id = character_id.as_deref().unwrap_or("");
+        let result = usage_store::with_context_for_character(
             &usage_tag,
             &task_type,
+            char_id,
             scope_provider_call(
                 options,
-                self.query_with_tools(
-                    &task_type,
-                    messages,
-                    tools,
-                    character_id.as_deref().unwrap_or(""),
-                ),
+                self.query_with_tools(&task_type, messages, tools, char_id),
             ),
         )
         .await;
@@ -1731,42 +2132,56 @@ impl ModelRouter {
         }
     }
 
-    /// 解析任务的当前 provider（按路由顺序：task_providers → main）
+    /// 解析任务的当前 provider（按路由顺序：角色专属 → 任务/档位 → 角色认知兜底 → main）
     /// Configured model label; fallback may use a different model.
     pub fn dialogue_model_name(&self, task_type: &str) -> String {
-        self.resolve_provider(task_type)
-            .map(|p| p.get_model().to_string())
+        let view = self.active_view();
+        self.route_candidates_in(&view, task_type, false, "")
+            .first()
+            .map(|c| c.provider().get_model().to_string())
             .unwrap_or_default()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn resolve_provider(&self, task_type: &str) -> Option<&Box<dyn BaseProvider>> {
-        if let Some(key)=self.character_route(task_type,""){return self.task_providers.get(key);}
+        let view = RouterView::Direct(self);
+        if let Some(key) = self.character_primary_route(&view, task_type, "") {
+            return self.task_providers.get(key);
+        }
         if self.enable_routing_matrix {
             for key in super::task_catalog::route_keys(task_type) {
-                if let Some(provider) = self.task_providers.get(key) { return Some(provider); }
+                if let Some(provider) = self.task_providers.get(key) {
+                    return Some(provider);
+                }
             }
-            if let Some((_, provider)) = self.tier_route(task_type) { return Some(provider); }
+            if let Some((_, provider)) = self.tier_route(task_type) {
+                return Some(provider);
+            }
         }
         self.main_provider.as_ref().as_ref()
     }
 
     /// 任务所属档位的 provider（未配置档位时 None）。
+    #[cfg_attr(not(test), allow(dead_code))]
     fn tier_route(&self, task_type: &str) -> Option<(&str, &Box<dyn BaseProvider>)> {
         let tier = super::task_catalog::tier_of(task_type)?;
-        self.tier_providers.get_key_value(tier).map(|(key, provider)| (key.as_str(), provider))
+        self.tier_providers
+            .get_key_value(tier)
+            .map(|(key, provider)| (key.as_str(), provider))
+    }
+
+    fn tier_route_in<'a>(
+        &self,
+        view: &'a RouterView<'_>,
+        task_type: &str,
+    ) -> Option<(&'a str, &'a Box<dyn BaseProvider>)> {
+        let tier = super::task_catalog::tier_of(task_type)?;
+        view.tier_providers()
+            .get_key_value(tier)
+            .map(|(key, provider)| (key.as_str(), provider))
     }
 
     /// 带原生 function calling 的对话查询
-    ///
-    /// 内部流程：
-    /// 1. 解析任务 provider（task / main）
-    /// 2. 检测能力：若 provider 不支持原生 function calling，返回 `NotImplemented` 错误
-    /// 3. 调用 `bind_tools` 得到一个携带工具 schema 的 provider 实例
-    /// 4. 调用 `invoke(messages)` 返回 `ChatResponse`（含结构化 tool_calls）
-    /// 5. 失败时按 fallback 链回退到主 API（带 toast 通知）
-    ///
-    /// 调用方应在 `supports_native_function_calling` 返回 true 时调用此方法。
-    /// 否则应回退到 `query_with_fallback`（文本路径）。
     async fn query_with_tools(
         &self,
         task_type: &str,
@@ -1775,14 +2190,18 @@ impl ModelRouter {
         character_id: &str,
     ) -> VivianResult<ChatResponse> {
         Self::log_llm_request(task_type, &messages, &tools);
-        let _permit = self.acquire_route_permit(task_type).await?;
-        let candidates = self.route_candidates_for(task_type, true, character_id);
+        let effective_char = self.effective_character(character_id);
+        let _permit = self
+            .acquire_route_permit_for(task_type, effective_char)
+            .await?;
+        let view = self.active_view();
+        let candidates = self.route_candidates_in(&view, task_type, true, effective_char);
         let mut last_error =
             VivianError::NotImplemented(format!("任务 {task_type} 没有支持工具调用的 provider"));
         let mut endpoint = String::new();
         for (index, candidate) in candidates.iter().enumerate() {
             let provider = candidate.provider();
-            self.record_route_attempt(task_type, candidate);
+            self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
                 .with_candidate_schema(provider, ProviderCallOptions::current_json_schema(), |_| {
@@ -1803,7 +2222,7 @@ impl ModelRouter {
                         task_type,
                         candidate,
                         &error,
-                        character_id,
+                        effective_char,
                         failover && index + 1 < candidates.len(),
                     );
                     last_error = error;
@@ -1813,7 +2232,7 @@ impl ModelRouter {
                 }
             }
         }
-        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, character_id);
+        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, effective_char);
         Err(last_error)
     }
 
@@ -1855,10 +2274,6 @@ impl ModelRouter {
     }
 
     /// LLM 请求/响应日志辅助函数
-    ///
-    /// 在四个 LLM 入口（query_with_fallback / query_stream / query_with_tools /
-    /// query_stream_with_tools）调用前埋点，输出 task_type、消息序列（role + 截断后的
-    /// content 长度/摘要、tools 名称列表。默认日志永不写入 prompt、响应或工具参数。
     fn log_llm_request(task_type: &str, messages: &[ChatMessage], tools: &[ToolDefinition]) {
         match task_type { "companion" => crate::voice_diagnostics::mark_chat("companion_provider_request"),
             "simple_judge" => crate::voice_diagnostics::mark_chat("intent_provider_request"), _ => {} }
@@ -1901,13 +2316,6 @@ impl ModelRouter {
     }
 
     /// 带原生 function calling 的流式对话查询
-    ///
-    /// 与 `query_with_tools` 的区别：返回 `StreamEvent` 流而非一次性 `ChatResponse`。
-    /// 调用方需在接收端累积 `ToolCallDelta` 事件得到完整的工具调用列表。
-    ///
-    /// 路由顺序与 fallback 链：task_providers → main_provider。
-    /// 仅 `supports_native_function_calling` 返回 true 的 provider 才被尝试。
-    /// 所有候选 provider 都不支持时返回 `NotImplemented`。
     async fn query_stream_with_tools(
         &self,
         task_type: &str,
@@ -1917,15 +2325,19 @@ impl ModelRouter {
         usage_tag: &str,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
         Self::log_llm_request(task_type, &messages, &tools);
-        let permit = self.acquire_route_permit(task_type).await?;
-        let candidates = self.route_candidates_for(task_type, true, character_id);
+        let effective_char = self.effective_character(character_id);
+        let permit = self
+            .acquire_route_permit_for(task_type, effective_char)
+            .await?;
+        let view = self.active_view();
+        let candidates = self.route_candidates_in(&view, task_type, true, effective_char);
         let mut last_error = VivianError::NotImplemented(format!(
             "任务 {task_type} 没有支持流式工具调用的 provider"
         ));
         let mut endpoint = String::new();
         for (index, candidate) in candidates.iter().enumerate() {
             let provider = candidate.provider();
-            self.record_route_attempt(task_type, candidate);
+            self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
                 .with_candidate_stream(provider.as_ref(), ProviderCallOptions::current_json_schema(), |_| {
@@ -1935,12 +2347,13 @@ impl ModelRouter {
             match result {
                 Ok(source) => {
                     self.route_success(candidate);
-                    return Ok(Self::hold_text_stream_permit(
+                    return Ok(Self::hold_route_stream_permit(
                         source,
                         permit,
                         provider.get_model().to_string(),
                         usage_tag.to_string(),
                         task_type.to_string(),
+                        effective_char.to_string(),
                     ));
                 }
                 Err(error) => {
@@ -1949,7 +2362,7 @@ impl ModelRouter {
                         task_type,
                         candidate,
                         &error,
-                        character_id,
+                        effective_char,
                         failover && index + 1 < candidates.len(),
                     );
                     last_error = error;
@@ -1959,7 +2372,7 @@ impl ModelRouter {
                 }
             }
         }
-        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, character_id);
+        self.emit_llm_error_toast(task_type, &last_error.to_string(), &endpoint, effective_char);
         Err(last_error)
     }
 }
@@ -2388,10 +2801,11 @@ mod task_contract_tests {
         assert_eq!(router.for_character("nana").generate(request("companion").with_character_id("vivian")).await.unwrap(),"companion_vivian");
     }
     #[tokio::test]
-    async fn missing_failed_and_disabled_character_routes_keep_shared_fallback() {
+    async fn missing_character_route_uses_shared_fallback_without_borrowing_another_character() {
         let (mut router,probe)=fixture();
         Arc::get_mut(&mut router.task_providers).unwrap().remove("companion_nana");
-        assert_eq!(router.for_character("nana").generate(request("companion")).await.unwrap(),"companion_vivian");
+        // 角色专属回复路由缺失时只用通用 companion 路由，不再借用另一个角色的模型。
+        assert_eq!(router.for_character("nana").generate(request("companion")).await.unwrap(),"companion");
         let mut failed=probe.clone();failed.failed=true;
         Arc::get_mut(&mut router.task_providers).unwrap().insert("companion_vivian".into(),Box::new(failed));
         assert_eq!(router.for_character("vivian").generate(request("companion")).await.unwrap(),"main");
@@ -2535,5 +2949,288 @@ mod task_contract_tests {
         assert!(router.choose_simple_for("intent_judge", json!({}), "question", &[("yes", "yes"), ("no", "no")], "").await.is_none());
         assert!(router.classify_emotion_simple("input", &["neutral"]).await.is_none());
         assert!(probe.calls.lock().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod multi_brain_isolation_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct NamedStub {
+        model: String,
+        failed: bool,
+    }
+
+    impl NamedStub {
+        fn ok(model: &str) -> Box<dyn BaseProvider> {
+            Box::new(Self {
+                model: model.to_string(),
+                failed: false,
+            })
+        }
+
+        fn failing(model: &str) -> Box<dyn BaseProvider> {
+            Box::new(Self {
+                model: model.to_string(),
+                failed: true,
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BaseProvider for NamedStub {
+        async fn call_chat(&self, _: Vec<ChatMessage>) -> VivianResult<String> {
+            if self.failed {
+                return Err(VivianError::Provider(format!("{} unavailable", self.model)));
+            }
+            Ok(self.model.clone())
+        }
+        async fn call_stream_chat(
+            &self,
+            _: Vec<ChatMessage>,
+            _: Option<serde_json::Value>,
+        ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
+            if self.failed {
+                return Err(VivianError::Provider(format!("{} unavailable", self.model)));
+            }
+            let (tx, rx) = mpsc::channel(4);
+            let _ = tx
+                .send(StreamEvent::Text {
+                    content: self.model.clone(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::Done {
+                    finish_reason: None,
+                })
+                .await;
+            Ok(rx)
+        }
+        fn get_model(&self) -> &str {
+            &self.model
+        }
+        fn get_circuit_breaker_stats(&self) -> serde_json::Value {
+            json!({})
+        }
+    }
+
+    fn req(task: &str) -> LLMRequest {
+        LLMRequest::new(
+            task,
+            vec![
+                ChatMessage::system("Isolated brain test"),
+                ChatMessage::user("hello"),
+            ],
+        )
+    }
+
+    #[tokio::test]
+    async fn independent_character_agents_share_non_spoken_routes_without_cross_borrowing_voices() {
+        let mut root = ModelRouter::new(&AppConfig::default()).unwrap();
+        root.enable_routing_matrix = true;
+        root.main_provider = Arc::new(Some(NamedStub::ok("main-model")));
+        root.tier_providers = Arc::new(HashMap::from([(
+            "cognition".into(),
+            NamedStub::ok("shared-cognition-tier"),
+        )]));
+        root.task_providers = Arc::new(HashMap::from([
+            ("companion_claude".into(), NamedStub::ok("claude-sonnet")),
+            ("companion_deepseek".into(), NamedStub::ok("deepseek-chat")),
+            ("companion_vivian".into(), NamedStub::failing("vivian-down")),
+        ]));
+
+        let claude = root.for_character("claude");
+        let deepseek = root.for_character("deepseek");
+        let vivian = root.for_character("vivian");
+        let nana = root.for_character("nana");
+
+        // 1. 发言路由按角色严格隔离，绝不跨角色借用
+        assert_eq!(claude.generate(req("companion")).await.unwrap(), "claude-sonnet");
+        assert_eq!(deepseek.generate(req("companion")).await.unwrap(), "deepseek-chat");
+        assert_eq!(vivian.generate(req("companion")).await.unwrap(), "main-model");
+        assert_eq!(nana.generate(req("companion")).await.unwrap(), "main-model");
+
+        // 2. 认知/后台任务共享标准路由（无需为每个角色强制拆分全套路由），但运行态仍按角色归属隔离
+        for agent in [&claude, &deepseek, &vivian, &nana] {
+            assert_eq!(
+                agent.generate(req("inner_monologue")).await.unwrap(),
+                "shared-cognition-tier"
+            );
+            assert_eq!(
+                agent.generate(req("diary")).await.unwrap(),
+                "shared-cognition-tier"
+            );
+        }
+
+        // 3. 诊断信息准确反映各角色实际解析结果
+        let info = claude.resolved_route_info("companion", "");
+        assert_eq!(info["primary"]["route"], "companion_claude");
+        assert_eq!(info["primary"]["model"], "claude-sonnet");
+        let cog_info = claude.resolved_route_info("inner_monologue", "");
+        assert_eq!(cog_info["primary"]["route"], "cognition");
+        assert_eq!(cog_info["primary"]["model"], "shared-cognition-tier");
+    }
+
+    #[test]
+    fn hot_reload_from_propagates_atomically_to_all_cloned_character_routers() {
+        let mut initial = AppConfig::default();
+        initial.enable_routing_matrix = true;
+        initial.ai.provider = "openai".into();
+        initial.ai.model = "gpt-main-v1".into();
+        initial.ai.api_key = Some("sk-test-main".into());
+        initial.ai.endpoint = Some("https://api.example.com/v1".into());
+        initial.network.proxy_mode = "direct".into();
+
+        let root = ModelRouter::new(&initial).unwrap();
+        let vivian = root.for_character("vivian");
+        let nana = root.for_character("nana");
+        assert_eq!(vivian.dialogue_model_name("companion"), "gpt-main-v1");
+        assert_eq!(nana.dialogue_model_name("inner_monologue"), "gpt-main-v1");
+        assert!(!vivian.uses_proxy());
+
+        let mut updated = initial.clone();
+        updated.network.proxy_mode = "manual".into();
+        updated.routing_matrix.insert(
+            "companion_vivian".into(),
+            TaskRouteConfig {
+                provider_type: "openai".into(),
+                model: "vivian-v2".into(),
+                api_key: "sk-vivian-v2".into(),
+                endpoint: "https://vivian.example.com/v1".into(),
+                ..TaskRouteConfig::empty()
+            },
+        );
+        updated.routing_tiers.insert(
+            "cognition".into(),
+            TaskRouteConfig {
+                provider_type: "openai".into(),
+                model: "cognition-v2".into(),
+                api_key: "sk-cog-v2".into(),
+                endpoint: "https://cog.example.com/v1".into(),
+                ..TaskRouteConfig::empty()
+            },
+        );
+
+        root.hot_reload_from(&updated).unwrap();
+
+        // 既有的角色大脑句柄立刻读到热重载后的新模型与代理状态，不再停留在旧快照
+        assert_eq!(vivian.dialogue_model_name("companion"), "vivian-v2");
+        assert_eq!(vivian.dialogue_model_name("inner_monologue"), "cognition-v2");
+        assert_eq!(nana.dialogue_model_name("inner_monologue"), "cognition-v2");
+        assert_eq!(nana.dialogue_model_name("companion"), "gpt-main-v1");
+        assert!(vivian.uses_proxy());
+        assert!(nana.uses_proxy());
+    }
+
+    #[tokio::test]
+    async fn two_level_concurrency_prevents_one_character_from_starving_another() {
+        let root = ModelRouter::new(&AppConfig::default()).unwrap();
+        let vivian = root.for_character("vivian");
+        let nana = root.for_character("nana");
+
+        // Vivian 占满单角色 auxiliary 配额（PER_CHARACTER_LANE_CAP = 2）
+        let _v1 = vivian
+            .acquire_route_permit_for("inner_monologue", "vivian")
+            .await
+            .unwrap();
+        let _v2 = vivian
+            .acquire_route_permit_for("diary", "vivian")
+            .await
+            .unwrap();
+
+        // Vivian 自己的第 3 个 auxiliary 请求会被单角色配额挡住，无法抢光全局 4 个额度
+        let vivian_third = tokio::time::timeout(
+            Duration::from_millis(60),
+            vivian.acquire_route_permit_for("inner_monologue", "vivian"),
+        )
+        .await;
+        assert!(vivian_third.is_err(), "single character should cap at PER_CHARACTER_LANE_CAP");
+
+        // Nana 立即拿到自己的 2 个 auxiliary 配额，完全不被 Vivian 饿死
+        let _n1 = tokio::time::timeout(
+            Duration::from_millis(100),
+            nana.acquire_route_permit_for("inner_monologue", "nana"),
+        )
+        .await
+        .expect("nana slot 1 must not be starved by vivian")
+        .unwrap();
+        let _n2 = tokio::time::timeout(
+            Duration::from_millis(100),
+            nana.acquire_route_permit_for("diary", "nana"),
+        )
+        .await
+        .expect("nana slot 2 must not be starved by vivian")
+        .unwrap();
+
+        // work_agent 信号量已实际注册并生效（上限 2）
+        assert!(root.get_semaphore(TASK_WORK_AGENT).is_some());
+        let _w1 = root
+            .acquire_route_permit_for(TASK_WORK_AGENT, "")
+            .await
+            .unwrap();
+        let _w2 = root
+            .acquire_route_permit_for(TASK_WORK_AGENT, "")
+            .await
+            .unwrap();
+        let w3 = tokio::time::timeout(
+            Duration::from_millis(60),
+            root.acquire_route_permit_for(TASK_WORK_AGENT, ""),
+        )
+        .await;
+        assert!(w3.is_err(), "work_agent semaphore must enforce cap=2");
+    }
+
+    #[test]
+    fn temperature_search_and_emit_controls_are_isolated_per_character() {
+        let root = ModelRouter::new(&AppConfig::default()).unwrap();
+        let vivian = root.for_character("vivian");
+        let nana = root.for_character("nana");
+
+        vivian.set_temperature_override(Some(0.95));
+        vivian.set_enable_search(true);
+
+        let v_opts = vivian.call_options(&req("companion").with_character_id("vivian"));
+        let n_opts = nana.call_options(&req("companion").with_character_id("nana"));
+        assert_eq!(v_opts.temperature, Some(0.95));
+        assert_eq!(v_opts.enable_search, Some(true));
+        assert_eq!(n_opts.temperature, None);
+        assert_eq!(n_opts.enable_search, Some(false));
+        assert!(vivian.is_enable_search());
+        assert!(!nana.is_enable_search());
+
+        // 按角色引用计数转发回退事件
+        root.set_emit_enabled_for("vivian", true);
+        root.set_emit_enabled_for("vivian", true);
+        assert!(vivian.is_emit_enabled_for("vivian"));
+        assert!(!nana.is_emit_enabled_for("nana"));
+        root.set_emit_enabled_for("vivian", false);
+        assert!(vivian.is_emit_enabled_for("vivian"));
+        root.set_emit_enabled_for("vivian", false);
+        assert!(!vivian.is_emit_enabled_for("vivian"));
+    }
+
+    #[test]
+    fn circuit_breaker_identities_are_isolated_by_endpoint_and_key_for_same_model() {
+        let base_a = crate::providers::base::ProviderBase::new(
+            "sk-vivian-key".into(),
+            "https://vivian.api.example.com/v1".into(),
+            "gpt-4o".into(),
+            0.7,
+            2048,
+        );
+        let base_b = crate::providers::base::ProviderBase::new(
+            "sk-nana-key".into(),
+            "https://nana.api.example.com/v1".into(),
+            "gpt-4o".into(),
+            0.7,
+            2048,
+        );
+        let name_a = base_a.circuit_breaker.read().name.clone();
+        let name_b = base_b.circuit_breaker.read().name.clone();
+        assert!(!Arc::ptr_eq(&base_a.circuit_breaker, &base_b.circuit_breaker));
+        assert_ne!(name_a, name_b, "distinct endpoints/keys must not share a circuit breaker");
+        assert!(!name_a.contains("sk-vivian-key"), "api key must never appear in breaker name");
     }
 }

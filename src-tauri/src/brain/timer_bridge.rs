@@ -100,7 +100,7 @@ fn enqueue_work_loops(state: &std::sync::Arc<AppState>) {
             });
             continue;
         };
-        let char_id = if session.char_id.is_empty() { "vivian".to_string() } else { session.char_id.clone() };
+        let char_id = if session.char_id.is_empty() { crate::character_packages::default_character_id() } else { session.char_id.clone() };
         let Ok(instance) = state.get_character(Some(&char_id)) else { continue; };
         let id = work_loop_event_id(&loop_.id, loop_.next_run_at);
         if let Some(existing) = instance.brain.mind.inbox.get(&id) {

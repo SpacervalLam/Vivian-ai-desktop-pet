@@ -211,16 +211,18 @@ pub struct AugmentReplyService {
     /// 多角色架构下必须按 char_id 路由，否则会出现 A 角色触发 AugmentReply
     /// 却召回 B 角色身份记忆的跨角色污染（曾导致 Nana 说"我其实是 Vivian"）。
     memories: Arc<RwLock<HashMap<String, Arc<MemoryManager>>>>,
-    /// LLM 路由器（生成补充回复；缺失时降级模板）
+    /// 按角色 ID 索引的隔离 LLM 路由器（每个角色大脑使用自己的 `for_character` 句柄）
+    routers: Arc<RwLock<HashMap<String, Arc<ModelRouter>>>>,
+    /// 默认 LLM 路由器（仅作为未按角色注册时的单测/兜底回退）
     router: Option<Arc<ModelRouter>>,
     /// 事件回调
     on_event: Option<AugmentEventCallback>,
     /// 聊天历史追加回调（可选）
     history_append: Option<HistoryAppendCallback>,
-    /// 待处理请求队列（key → request 快照，主要用于计数与去重）
+    /// 待处理请求队列（key → request 快照，按 char_id 独立限流 + 全局防 OOM）
     pending: Arc<Mutex<HashMap<String, AugmentRequest>>>,
-    /// 上次成功补充回复时间戳（用于冷却判定）
-    last_augment_at: Arc<Mutex<f64>>,
+    /// 按角色 ID 隔离的上次成功补充回复时间戳（角色 A 的冷却不再误伤角色 B）
+    last_augment_at_by_char: Arc<Mutex<HashMap<String, f64>>>,
     /// 是否启用
     enabled: Arc<AtomicBool>,
     /// 是否已关闭
@@ -243,11 +245,12 @@ impl AugmentReplyService {
     pub fn new() -> Self {
         Self {
             memories: Arc::new(RwLock::new(HashMap::new())),
+            routers: Arc::new(RwLock::new(HashMap::new())),
             router: None,
             on_event: None,
             history_append: None,
             pending: Arc::new(Mutex::new(HashMap::new())),
-            last_augment_at: Arc::new(Mutex::new(0.0)),
+            last_augment_at_by_char: Arc::new(Mutex::new(HashMap::new())),
             enabled: Arc::new(AtomicBool::new(true)),
             closed: Arc::new(AtomicBool::new(false)),
             importance_threshold: 0.4,
@@ -272,6 +275,27 @@ impl AugmentReplyService {
     /// 角色记忆严格隔离，未注册的角色会直接报错而非 fallback 到其他角色的记忆库。
     pub fn register_memory_for_char(&self, char_id: &str, memory: Arc<MemoryManager>) {
         self.memories.write().insert(char_id.to_string(), memory);
+    }
+
+    /// 为指定角色注册隔离的 LLM 路由器（`ModelRouter::for_character(char_id)`）。
+    pub fn register_router_for_char(&self, char_id: &str, router: Arc<ModelRouter>) {
+        self.routers.write().insert(char_id.to_string(), router);
+    }
+
+    /// 清理已卸载角色的注册项与冷却状态，防止跨生命周期残留。
+    pub fn retain_characters(&self, active_ids: &HashSet<String>) {
+        self.memories.write().retain(|id, _| active_ids.contains(id));
+        self.routers.write().retain(|id, _| active_ids.contains(id));
+        self.last_augment_at_by_char
+            .lock()
+            .retain(|id, _| active_ids.contains(id));
+    }
+
+    fn router_for(&self, char_id: &str) -> Option<Arc<ModelRouter>> {
+        if let Some(r) = self.routers.read().get(char_id).cloned() {
+            return Some(r);
+        }
+        self.router.clone()
     }
 
     /// 注入 LLM 路由器（builder 风格）。
@@ -338,10 +362,19 @@ impl AugmentReplyService {
         }
 
         let now = now_ts();
-        // 冷却判定（独立锁，避免与 pending 嵌套）
-        let last_augment = *self.last_augment_at.lock();
+        // 按角色隔离的冷却判定（独立锁，避免与 pending 嵌套）
+        let last_augment = self
+            .last_augment_at_by_char
+            .lock()
+            .get(char_id)
+            .copied()
+            .unwrap_or(0.0);
         if now - last_augment < self.cooldown_seconds {
-            tracing::debug!("[AugmentReply] 冷却中，距上次 {:.1}s", now - last_augment);
+            tracing::debug!(
+                "[AugmentReply] 角色 {} 冷却中，距上次 {:.1}s",
+                char_id,
+                now - last_augment
+            );
             return None;
         }
 
@@ -361,19 +394,23 @@ impl AugmentReplyService {
                 }
                 !stale
             });
-            // pending 上限：取 max_pending 与硬上限 MAX_PENDING_ENTRIES 的较小值
-            // 防止 max_pending 被配置过大时，LLM 长期失败导致 OOM
-            let effective_cap = self.max_pending.min(MAX_PENDING_ENTRIES);
-            if pending.len() >= effective_cap {
-                if pending.len() >= MAX_PENDING_ENTRIES {
-                    tracing::warn!(
-                        len = pending.len(),
-                        cap = MAX_PENDING_ENTRIES,
-                        "[augment_reply] pending 队列已达硬上限，拒绝新请求避免 OOM"
-                    );
-                } else {
-                    tracing::debug!("[AugmentReply] 已有过多 pending，丢弃新请求");
-                }
+            // 全局硬上限防 OOM；单角色独立配额防止角色 A 的 pending 挤占角色 B
+            if pending.len() >= MAX_PENDING_ENTRIES {
+                tracing::warn!(
+                    len = pending.len(),
+                    cap = MAX_PENDING_ENTRIES,
+                    "[augment_reply] pending 队列已达硬上限，拒绝新请求避免 OOM"
+                );
+                return None;
+            }
+            let char_pending = pending.values().filter(|r| r.char_id == char_id).count();
+            if char_pending >= self.max_pending {
+                tracing::debug!(
+                    "[AugmentReply] 角色 {} 已有过多 pending（{}/{}），丢弃新请求",
+                    char_id,
+                    char_pending,
+                    self.max_pending
+                );
                 return None;
             }
             let mut request = AugmentRequest::new(user_input, first_response_text);
@@ -384,8 +421,8 @@ impl AugmentReplyService {
             request.status = AugmentStatus::Scheduled;
             request.scheduled_at = Some(now);
             let key = user_message_id
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("augment_{}", now as u64));
+                .map(|s| format!("{char_id}:{s}"))
+                .unwrap_or_else(|| format!("{char_id}:augment_{}", now as u64));
             pending.insert(key.clone(), request.clone());
             (key, request)
         };
@@ -544,13 +581,14 @@ impl AugmentReplyService {
                 stripped.trim() != user_trimmed
             })
             .collect();
-        // LLM 精选：关键词粗筛 + LLM 挑选，降低注入噪声
+        // LLM 精选：关键词粗筛 + LLM 挑选，降低注入噪声（使用该角色独立的路由器）
         const PREFILTER_K: usize = 15;
         const TARGET_N: usize = 5;
+        let char_router = self.router_for(&req.char_id);
         let refined = crate::memory::refiner::refine_candidates(
             filtered,
             &req.user_input,
-            self.router.as_ref(),
+            char_router.as_ref(),
             &req.char_id,
             PREFILTER_K,
             TARGET_N,
@@ -568,8 +606,8 @@ impl AugmentReplyService {
             crate::pipeline::prompt_modules::human_feel_rules(lang_norm));
         let user_prompt = Self::build_augment_prompt(req);
 
-        // 优先走 LLM
-        if let Some(router) = &self.router {
+        // 优先走该角色绑定的隔离 LLM 路由器
+        if let Some(router) = self.router_for(&req.char_id) {
             let messages = vec![
                 ChatMessage::system(system_prompt),
                 ChatMessage::user(user_prompt),
@@ -612,47 +650,9 @@ impl AugmentReplyService {
     fn build_augment_system_prompt(char_id: &str) -> String {
         let lang_norm = crate::pipeline::prompt_modules::normalize_lang(&crate::i18n::get_language());
         let id=crate::character_packages::id_for_name(char_id);
-        if !matches!(id.as_str(),"vivian"|"nana") {
-            let name=crate::cross_character::display_name(&id);
-            let persona=crate::character_packages::localized(&id,"augment_voice",lang_norm);
-            return format!("You are {name}. {persona}\nFollow the current user message and actual conversation evidence. Use the character package voice.");
-        }
-        match lang_norm {
-            "en" => {
-                let (name, persona) = match char_id {
-                    "nana" | "Nana" => ("Nana", "a gentle, composed older-sister type — warm, grounded, speaks softly but with quiet strength"),
-                    _ => ("Vivian", "a warm-hearted weeb netizen — fluent in anime culture and internet surfing, lively and genuine"),
-                };
-                format!(
-                    "You are {}, {}. \
-                     Your style: natural, sincere. Please strictly follow all constraints given in the user message.",
-                    name, persona
-                )
-            }
-            "ja" => {
-                let (name, persona) = match char_id {
-                    "nana" | "Nana" => ("Nana", "優しく落ち着いたお姉さんタイプ——温かくて地に足がついていて、穏やかに話すが芯がある"),
-                    _ => ("Vivian", "ネットに生きる心温かいオタク少女——アニメ文化とネットサーフィンに精通、活発で素直"),
-                };
-                format!(
-                    "あなたは{}、{}。\
-                     スタイル：自然、素直。ユーザーメッセージのすべての制約に厳密に従うこと。",
-                    name, persona
-                )
-            }
-            _ => {
-                let (name, persona) = match char_id {
-                    "nana" | "Nana" => ("Nana", "温柔从容的姐姐——温暖、踏实，说话轻声细语但有力量"),
-                    _ => ("Vivian", "生活在网络上的暖心二次元少女——精通动漫文化和网络冲浪，活泼真诚"),
-                };
-                format!(
-                    "你是{}，{}。\
-                     你的风格：自然、真诚。\
-                     请严格遵循用户消息中给出的所有约束。",
-                    name, persona
-                )
-            }
-        }
+        let name=crate::cross_character::display_name(&id);
+        let persona=crate::character_packages::localized(&id,"augment_voice",lang_norm);
+        format!("You are {name}. {persona}\nFollow the current user message and actual conversation evidence. Use the character package voice.")
     }
 
     /// 构造补充回复的 user prompt。
@@ -910,7 +910,9 @@ impl AugmentReplyService {
             req.augment_text = augment_text.clone();
         }
         if status == AugmentStatus::Ready {
-            *self.last_augment_at.lock() = now_ts();
+            self.last_augment_at_by_char
+                .lock()
+                .insert(req.char_id.clone(), now_ts());
         }
         self.pending.lock().remove(key);
 
@@ -1376,5 +1378,55 @@ mod tests {
         assert!(service
             .schedule("你好", "你好呀~", "idle", "star_eyes", &[], None, "vivian")
             .is_none());
+    }
+
+    #[test]
+    fn augment_cooldown_pending_and_routers_are_isolated_per_character() {
+        let service = AugmentReplyService::new();
+        let root = ModelRouter::new(&crate::config::manager::AppConfig::default()).unwrap();
+        let vivian_router = Arc::new(root.for_character("vivian"));
+        let nana_router = Arc::new(root.for_character("nana"));
+        service.register_router_for_char("vivian", vivian_router.clone());
+        service.register_router_for_char("nana", nana_router.clone());
+
+        assert!(Arc::ptr_eq(
+            &service.router_for("vivian").unwrap(),
+            &vivian_router
+        ));
+        assert!(Arc::ptr_eq(
+            &service.router_for("nana").unwrap(),
+            &nana_router
+        ));
+
+        // Vivian 完成一次补充回复进入冷却，不应影响 Nana
+        let mut vivian_req = AugmentRequest::new("hello", "hi");
+        vivian_req.char_id = "vivian".into();
+        service.mark_done("vivian:m1", vivian_req, AugmentStatus::Ready, "ok", "补充");
+        let last_map = service.last_augment_at_by_char.lock();
+        assert!(last_map.get("vivian").copied().unwrap_or(0.0) > 0.0);
+        assert_eq!(last_map.get("nana").copied().unwrap_or(0.0), 0.0);
+        drop(last_map);
+
+        // Vivian 占满 max_pending，Nana 的单角色 pending 仍为 0
+        {
+            let mut pending = service.pending.lock();
+            for i in 0..service.max_pending {
+                let mut r = AugmentRequest::new("q", "a");
+                r.char_id = "vivian".into();
+                r.status = AugmentStatus::Scheduled;
+                pending.insert(format!("vivian:{i}"), r);
+            }
+            let vivian_count = pending.values().filter(|r| r.char_id == "vivian").count();
+            let nana_count = pending.values().filter(|r| r.char_id == "nana").count();
+            assert_eq!(vivian_count, service.max_pending);
+            assert_eq!(nana_count, 0);
+        }
+
+        // retain_characters 只保留活跃角色，清理卸载角色的路由与冷却
+        let active = HashSet::from(["nana".to_string()]);
+        service.retain_characters(&active);
+        assert!(service.router_for("vivian").is_none());
+        assert!(service.router_for("nana").is_some());
+        assert!(!service.last_augment_at_by_char.lock().contains_key("vivian"));
     }
 }

@@ -3,12 +3,12 @@ use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct LeaderPriority {
     online: bool,
     present: bool,
     active: bool,
-    rank: u8,
+    char_id: String,
 }
 
 impl LeaderPriority {
@@ -17,7 +17,7 @@ impl LeaderPriority {
             .cmp(&other.online)
             .then(self.present.cmp(&other.present))
             .then(self.active.cmp(&other.active))
-            .then(other.rank.cmp(&self.rank))
+            .then(other.char_id.cmp(&self.char_id))
     }
 }
 
@@ -53,18 +53,11 @@ impl ProactiveLeaderCoordinator {
         is_present: bool,
         is_active: bool,
     ) -> LeaderPriority {
-        let rank = match char_id {
-            "vivian" => 0,
-            "nana" => 1,
-            "deepseek" => 2,
-            "claude" => 3,
-            _ => 4,
-        };
         LeaderPriority {
             online: is_online,
             present: is_present,
             active: is_active,
-            rank,
+            char_id: char_id.to_ascii_lowercase(),
         }
     }
 

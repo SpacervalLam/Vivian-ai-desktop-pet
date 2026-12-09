@@ -133,15 +133,11 @@ pub fn parse_any_speaker_prefix(text: &str) -> (String, Option<String>, Option<S
             let speaker_id = match speaker {
                 "I" => "i".to_string(),
                 "User" => "user".to_string(),
-                "Vivian" => "vivian".to_string(),
-                "Nana" => "nana".to_string(),
                 other => crate::character_packages::id_for_name(other),
             };
             let listener_id = match listener {
                 "me" => "me".to_string(),
                 "User" => "user".to_string(),
-                "Vivian" => "vivian".to_string(),
-                "Nana" => "nana".to_string(),
                 other => crate::character_packages::id_for_name(other),
             };
             return (strip_memory_anchor(&rest), Some(speaker_id), Some(listener_id));
@@ -163,8 +159,6 @@ pub fn parse_speaker_prefix(user_input: &str) -> (String, String) {
             let rest = &user_input[close + " says to me]".len()..];
             let speaker_id = match speaker_name {
                 "User" => "user".to_string(),
-                "Vivian" => "vivian".to_string(),
-                "Nana" => "nana".to_string(),
                 other => crate::character_packages::id_for_name(other),
             };
             return (strip_memory_anchor(rest.trim_start()), speaker_id);
@@ -1105,6 +1099,7 @@ impl CrossCharacterBus {
                             crate::psychology::relationship_log::RelationshipDirection::AgentAgent,
                         target_agent_id: Some(req.target_id.clone()),
                         source_agent_id: Some(req.source_id.clone()),
+                        character_id: Some(req.source_id.clone()),
                     };
                     if let Err(e) = rel_log.append_entry(rel_entry) {
                         tracing::warn!("[CrossCharacter] 写入 AgentAgent 关系日志失败: {}", e);

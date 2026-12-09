@@ -194,9 +194,9 @@ console.log('场景 A：广播事件，两个角色窗口各自以自身身份 s
   bus.deliverShow({ message: BALANCE, type: 'error', character_id: 'vivian' }, 1000);
   bus.deliverShow({ message: BALANCE, type: 'error', character_id: 'nana' }, 1002);
   check('屏幕上只剩一条', bus.totalToasts(), 1);
-  check('胜出者是优先级更高的 vivian', bus.windowsShowing(BALANCE), ['vivian']);
-  check('nana 那条已让位', nana.messages().length, 0);
-  check('vivian 那条保留', vivian.messages().length, 1);
+  check('胜出者是字典序靠前的 nana', bus.windowsShowing(BALANCE), ['nana']);
+  check('vivian 那条已让位', vivian.messages().length, 0);
+  check('nana 那条保留', nana.messages().length, 1);
 }
 
 console.log('场景 B：有归属的事件只弹该角色窗口');
@@ -265,7 +265,7 @@ console.log('场景 H：三个角色同时重复（扩展性）');
   bus.deliverShow({ message: BALANCE, type: 'error', character_id: 'nana' }, 1001);
   bus.deliverShow({ message: BALANCE, type: 'error', character_id: 'chloe' }, 1002);
   check('三个窗口只留一条', bus.totalToasts(), 1);
-  check('胜出者 vivian', bus.windowsShowing(BALANCE), ['vivian']);
+  check('胜出者 chloe（字典序最前，无特殊角色优待）', bus.windowsShowing(BALANCE), ['chloe']);
 }
 
 console.log('场景 I：间隔超过 2s 时间窗但前一条还在屏幕上（可见去重兜底）');
@@ -296,7 +296,7 @@ console.log('场景 J：真实 payload 形状——一次性提示自带 key: Da
   bus.deliverShow({ message: BALANCE, type: 'error', key: oneShotKey(), character_id: 'vivian' }, 1000);
   bus.deliverShow({ message: BALANCE, type: 'error', key: oneShotKey(), character_id: 'nana' }, 1002);
   check('两个窗口各自以自身身份发出（带一次性 key）仍只剩一条', bus.totalToasts(), 1);
-  check('落点仍是优先级更高的 vivian', bus.windowsShowing(BALANCE), ['vivian']);
+  check('落点仍是字典序靠前的 nana', bus.windowsShowing(BALANCE), ['nana']);
 }
 {
   const { bus, vivian } = scenario();

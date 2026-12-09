@@ -19,10 +19,10 @@ assert.deepEqual(
     .map(({ id, labelKey }) => [id, labelKey])),
   'Every tier and task route uses the shared translated label',
 );
-registerCharacters([], ['vivian', 'nana']);
-const withBuiltins = characterTaskCatalog();
+registerCharacters([{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
+const withCharacters = characterTaskCatalog();
 for (const id of ['companion_vivian', 'companion_nana'])
-  assert.ok(withBuiltins.tasks.some(task => task.id === id), `注册内置角色后应派生 ${id} 路由`);
+  assert.ok(withCharacters.tasks.some(task => task.id === id), `注册角色后应派生 ${id} 路由`);
 const primary = { input: 10, output: 2, hit: 100, cache_creation: 5, requests: 1, model: 'primary' };
 const fallback = { input: 20, output: 3, hit: 40, cache_creation: 6, requests: 1, model: 'fallback' };
 const chat = { ...sumUsage([primary, fallback]), route: 'chat', models: [primary, fallback] };

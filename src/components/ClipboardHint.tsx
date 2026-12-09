@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Clipboard, LoaderCircle } from 'lucide-react';
 import { getCharacterId } from '../characterContext';
-import { isCharacterId, isOriginalCharacterId } from '../characters';
+import { isCharacterId } from '../characters';
 import { useTranslation } from 'react-i18next';
 import { clipboardMessage } from '../utils/clipboardMessage';
 import './ClipboardHint.css';
@@ -60,7 +60,7 @@ export default function ClipboardHint({ onSend }: { onSend: (message: string) =>
     finally { sending.current = false; if (mounted.current) setBusy(false); }
   };
   const characterId = getCharacterId();
-  const themeClass = isCharacterId(characterId) || isOriginalCharacterId(characterId) ? `is-${characterId}` : '';
+  const themeClass = isCharacterId(characterId) ? `is-${characterId}` : '';
   return visible ? <div className={`pet-clipboard ${themeClass}`}
     onPointerDown={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} onMouseUp={e => e.stopPropagation()}
     onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}>

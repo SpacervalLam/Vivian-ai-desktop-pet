@@ -73,11 +73,7 @@ const MOOD_COLORS: Record<string, string> = {
 };
 
 const CHARACTERS: CharacterId[] = CHARACTER_IDS;
-const DIARY_ART: Record<CharacterId, string> = {
-  vivian: 'vivian-message-read-v32.webp',
-  nana: 'nana-train-diary-v32.webp',
-};
-const diaryArt = (id: string): string | undefined => DIARY_ART[id] ?? characterVisuals(id).diaryArt;
+const diaryArt = (id: string): string | undefined => characterVisuals(id).diaryArt;
 const randomBackdropOwner = (): CharacterId => CHARACTERS[Math.floor(Math.random() * CHARACTERS.length)];
 
 // ============================================================

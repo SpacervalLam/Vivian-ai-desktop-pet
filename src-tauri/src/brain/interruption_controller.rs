@@ -131,6 +131,33 @@ pub struct InterruptionReadiness {
     pub schedule_confidence: f64,
 }
 
+/// 单角色的打扰冷却与社交边界状态（角色 A 被忽略或进入冷却不会误伤角色 B）。
+struct CharacterInterruptionState {
+    consecutive_ignores: u32,
+    consecutive_responses: u32,
+    interruption_count: u32,
+    interruption_window_start: f64,
+    force_silent_until: f64,
+    interruption_history: VecDeque<(f64, bool)>,
+    last_interruption_time: f64,
+    interaction_outcomes: VecDeque<bool>,
+}
+
+impl CharacterInterruptionState {
+    fn new(now: f64) -> Self {
+        Self {
+            consecutive_ignores: 0,
+            consecutive_responses: 0,
+            interruption_count: 0,
+            interruption_window_start: now,
+            force_silent_until: 0.0,
+            interruption_history: VecDeque::with_capacity(20),
+            last_interruption_time: 0.0,
+            interaction_outcomes: VecDeque::with_capacity(50),
+        }
+    }
+}
+
 /// 打扰控制器状态（受 Mutex 保护）。
 struct ControllerState {
     /// 上次用户活动时间（单调时钟，秒）
@@ -167,6 +194,8 @@ struct ControllerState {
     interaction_outcomes: VecDeque<bool>,
     /// 上次用户互动时间戳（用于破冰判定）
     last_user_interaction_time: f64,
+    /// 按角色 ID 隔离的打扰冷却、频率与静默状态
+    per_char: HashMap<String, CharacterInterruptionState>,
 }
 
 impl ControllerState {
@@ -190,6 +219,7 @@ impl ControllerState {
             total_schedule_samples: 0,
             interaction_outcomes: VecDeque::with_capacity(50),
             last_user_interaction_time: now,
+            per_char: HashMap::new(),
         }
     }
 }
@@ -330,6 +360,174 @@ impl InterruptionController {
             allowed: true,
             reason: "ok".to_string(),
         }
+    }
+
+    /// 按角色隔离的打扰判定：用户物理活跃度与全局静默共享，但每个角色的冷却、每小时打扰次数与
+    /// 单角色静默彼此独立，角色 A 触发冷却或达到上限不会阻塞角色 B 的定时提醒或主动行为。
+    pub fn should_interrupt_for(
+        &self,
+        char_id: &str,
+        priority: InterruptPriority,
+    ) -> InterruptionDecision {
+        if char_id.trim().is_empty() {
+            return self.should_interrupt(priority);
+        }
+        let now = now_ts();
+        let mut state = self.inner.lock();
+
+        if now < state.force_silent_until {
+            return InterruptionDecision {
+                allowed: false,
+                reason: format!(
+                    "force_silent: {:.0}s remaining",
+                    state.force_silent_until - now
+                ),
+            };
+        }
+
+        let idle_seconds = state.last_activity_monotonic.elapsed().as_secs();
+        let activity_level = state.activity_level;
+        let schedule_blocked = state.schedule_confidence > 0.3
+            && state
+                .schedule_slots
+                .get(&Self::current_schedule_slot())
+                .copied()
+                .unwrap_or(0)
+                == 0;
+
+        let entry = state
+            .per_char
+            .entry(char_id.to_string())
+            .or_insert_with(|| CharacterInterruptionState::new(now));
+
+        if now < entry.force_silent_until {
+            return InterruptionDecision {
+                allowed: false,
+                reason: format!(
+                    "char_force_silent:{}:{:.0}s remaining",
+                    char_id,
+                    entry.force_silent_until - now
+                ),
+            };
+        }
+
+        if priority == InterruptPriority::Urgent {
+            if idle_seconds > 900 {
+                return InterruptionDecision {
+                    allowed: true,
+                    reason: "urgent_idle_break".to_string(),
+                };
+            }
+            if now - entry.last_interruption_time >= Self::COOLDOWN_BASE as f64 {
+                return InterruptionDecision {
+                    allowed: true,
+                    reason: "urgent_priority_ok".to_string(),
+                };
+            }
+            let remaining = Self::COOLDOWN_BASE as f64 - (now - entry.last_interruption_time);
+            return InterruptionDecision {
+                allowed: false,
+                reason: format!("urgent_cooldown:{:.0}s", remaining),
+            };
+        }
+
+        if priority != InterruptPriority::High
+            && matches!(
+                activity_level,
+                UserActivityLevel::VeryActive | UserActivityLevel::Active
+            )
+        {
+            return InterruptionDecision {
+                allowed: false,
+                reason: format!("user_active:{}", activity_level.as_str()),
+            };
+        }
+
+        if now - entry.last_interruption_time < Self::COOLDOWN_BASE as f64 {
+            let remaining = Self::COOLDOWN_BASE as f64 - (now - entry.last_interruption_time);
+            return InterruptionDecision {
+                allowed: false,
+                reason: format!("cooldown:{:.0}s", remaining),
+            };
+        }
+
+        if now - entry.interruption_window_start > 3600.0 {
+            entry.interruption_count = 0;
+            entry.interruption_window_start = now;
+        }
+        if entry.interruption_count >= Self::MAX_INTERRUPTIONS_PER_HOUR {
+            return InterruptionDecision {
+                allowed: false,
+                reason: "max_interruptions_reached".to_string(),
+            };
+        }
+
+        if schedule_blocked {
+            return InterruptionDecision {
+                allowed: false,
+                reason: "user_typically_inactive_now".to_string(),
+            };
+        }
+
+        InterruptionDecision {
+            allowed: true,
+            reason: "ok".to_string(),
+        }
+    }
+
+    /// 记录指定角色的一次打扰（不影响其他角色的冷却与配额）。
+    pub fn record_interruption_for(&self, char_id: &str) {
+        if char_id.trim().is_empty() {
+            self.record_interruption();
+            return;
+        }
+        let now = now_ts();
+        let mut state = self.inner.lock();
+        let entry = state
+            .per_char
+            .entry(char_id.to_string())
+            .or_insert_with(|| CharacterInterruptionState::new(now));
+        entry.last_interruption_time = now;
+        entry.interruption_count += 1;
+        entry.interruption_history.push_back((now, false));
+        if entry.interruption_history.len() > 20 {
+            entry.interruption_history.pop_front();
+        }
+    }
+
+    /// 记录用户对指定角色的正面回应。
+    pub fn record_user_response_for(&self, char_id: &str) {
+        if char_id.trim().is_empty() {
+            self.record_user_response();
+            return;
+        }
+        let now = now_ts();
+        let mut state = self.inner.lock();
+        let entry = state
+            .per_char
+            .entry(char_id.to_string())
+            .or_insert_with(|| CharacterInterruptionState::new(now));
+        entry.consecutive_responses += 1;
+        entry.consecutive_ignores = 0;
+        if entry.interaction_outcomes.len() >= 50 {
+            entry.interaction_outcomes.pop_front();
+        }
+        entry.interaction_outcomes.push_back(true);
+    }
+
+    /// 为单个角色设置静默期（仅屏蔽该角色，不影响其他角色）。
+    pub fn set_silent_mode_for(&self, char_id: &str, duration_seconds: u64) {
+        if char_id.trim().is_empty() {
+            self.set_silent_mode(duration_seconds);
+            return;
+        }
+        let now = now_ts();
+        let mut state = self.inner.lock();
+        let entry = state
+            .per_char
+            .entry(char_id.to_string())
+            .or_insert_with(|| CharacterInterruptionState::new(now));
+        entry.force_silent_until = now + duration_seconds as f64;
     }
 
     /// 记录一次打扰。
@@ -522,5 +720,22 @@ mod tests {
         ctrl.record_user_activity(); // 重置 last_user_interaction_time
         let level = ctrl.get_icebreaker_level();
         assert_eq!(level, IceBreakerLevel::None);
+    }
+
+    #[test]
+    fn test_per_character_interruption_cooldown_and_silent_mode_are_isolated() {
+        let ctrl = InterruptionController::new();
+        ctrl.record_interruption_for("vivian");
+        let v_dec = ctrl.should_interrupt_for("vivian", InterruptPriority::Normal);
+        let n_dec = ctrl.should_interrupt_for("nana", InterruptPriority::Normal);
+        assert!(!v_dec.allowed);
+        assert!(v_dec.reason.starts_with("cooldown"));
+        assert!(n_dec.allowed, "Vivian 的打扰冷却不得阻塞 Nana");
+
+        ctrl.set_silent_mode_for("vivian", 120);
+        let v_silent = ctrl.should_interrupt_for("vivian", InterruptPriority::Urgent);
+        let n_urgent = ctrl.should_interrupt_for("nana", InterruptPriority::Urgent);
+        assert!(!v_silent.allowed);
+        assert!(n_urgent.allowed, "Vivian 的单角色静默不得阻塞 Nana");
     }
 }
