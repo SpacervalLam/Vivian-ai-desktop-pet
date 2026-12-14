@@ -1,0 +1,20 @@
+/* 按钮外观由角色包的 presentation.accent 驱动，缺省时沿用中性暖色兜底。 */
+.pet-clipboard {
+  --clip-accent: #a58236;
+  --clip-bg: color-mix(in srgb, var(--clip-accent) 14%, rgba(255,253,249,.97));
+  --clip-ink: color-mix(in srgb, var(--clip-accent) 72%, #241d17);
+  --clip-line: color-mix(in srgb, var(--clip-accent) 28%, transparent);
+  --clip-shadow: #28213d20;
+  --clip-shadow-hover: #28213d28;
+  position: absolute; right: 16px; top: 28%; z-index: 50; pointer-events: auto; width: max-content; max-width: calc(100% - 32px);
+}
+.pet-clipboard-send { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 1px solid var(--clip-line); background: var(--clip-bg); color: var(--clip-ink); box-shadow: 0 4px 14px var(--clip-shadow), inset 0 1px 0 #ffffffcc; cursor: pointer; transition: transform .16s, box-shadow .16s; }
+.pet-clipboard-send:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 6px 18px var(--clip-shadow-hover); }
+.pet-clipboard-send:active:not(:disabled) { transform: scale(.96); }
+.pet-clipboard-send:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.pet-clipboard-send:disabled { opacity: .7; cursor: wait; }
+.pet-clipboard-error { position: absolute; top: calc(100% + 6px); right: 0; width: max-content; max-width: 220px; padding: 7px 9px; border-radius: 10px; background: #fff9f5; color: #a34936; font: 12px/1.4 system-ui; overflow-wrap: anywhere; }
+.pet-clipboard-spinner { animation: clipboard-spin 1s linear infinite; }
+.pet-clipboard-send svg { flex-shrink: 0; }
+@keyframes clipboard-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pet-clipboard-send { transition: none; } .pet-clipboard-spinner { animation: none; } }

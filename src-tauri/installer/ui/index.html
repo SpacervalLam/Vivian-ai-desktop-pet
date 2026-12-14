@@ -1,0 +1,2874 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Vivian Setup</title>
+<style>
+  :root {
+    --paper: #faf7f2;
+    --card: #fffdf9;
+    --well: #f2ece3;
+    --line: #e4dbcf;
+    --line-strong: #c8bcb0;
+    --ink: #2b2621;
+    --soft: #5c544b;
+    --muted: #6f665c;
+    --accent: #475d70;
+    --ok: #3c6b50;
+    --warn: #8c5a1f;
+    --danger: #a8423c;
+    --focus: #475d70;
+    --sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Yu Gothic UI", sans-serif;
+    --serif: "Noto Serif SC", "Songti SC", "STSong", "Yu Mincho", Georgia, serif;
+    --mono: "Cascadia Mono", Consolas, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .selectable,
+  .selectable * {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+  }
+
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--paper);
+    border: 1px solid var(--line);
+  }
+
+  .shell.rounded-frame {
+    border-color: transparent;
+  }
+
+  /* Titlebar */
+  .titlebar {
+    height: 40px;
+    padding: 0 8px 0 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    min-width: 0;
+  }
+
+  .brand img {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .brand-ver {
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+
+  .brand-ver:empty {
+    display: none;
+  }
+
+  .preview-badge {
+    font-size: 10.5px;
+    letter-spacing: 0.3px;
+    color: var(--warn);
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-weight: 500;
+  }
+
+  .preview-badge[hidden] {
+    display: none;
+  }
+
+  .titlebar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ghost-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--soft);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.2px;
+    padding: 0 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s, border-color 0.14s;
+  }
+
+  .ghost-mini:hover {
+    background: var(--well);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+
+  .ghost-mini:focus-visible,
+  .win-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--focus);
+  }
+
+  .win-controls {
+    display: flex;
+    gap: 3px;
+  }
+
+  .win-btn {
+    width: 34px;
+    height: 28px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--soft);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+  }
+
+  .win-btn:hover {
+    background: var(--well);
+    color: var(--ink);
+  }
+
+  .win-btn.close:hover {
+    background: #c94c46;
+    color: #fff;
+  }
+
+  .win-btn:disabled {
+    opacity: 0.32;
+    pointer-events: none;
+  }
+
+  /* Views */
+  .view {
+    flex: 1;
+    min-height: 0;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+    animation: fadeIn 0.18s ease;
+  }
+
+  .view.active {
+    display: flex;
+  }
+
+  .view-inner {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 4px 26px 16px;
+  }
+
+  .setup-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .pack-list::-webkit-scrollbar,
+  .error-detail::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .pack-list::-webkit-scrollbar-thumb,
+  .error-detail::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  /* Heading & toolbar */
+  .head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    flex-shrink: 0;
+  }
+
+  .heading {
+    font-family: var(--serif);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: var(--ink);
+    outline: none;
+    white-space: nowrap;
+  }
+
+  /* Dynamic character pack panel */
+  .pack-panel {
+    flex: 1;
+    min-height: 118px;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: rgba(255, 253, 249, 0.55);
+    overflow: hidden;
+  }
+
+  .pack-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--well);
+    font-size: 11px;
+    color: var(--soft);
+    flex-shrink: 0;
+  }
+
+  .pack-status[hidden] {
+    display: none;
+  }
+
+  .pack-status.warn {
+    color: var(--warn);
+    background: rgba(140, 90, 31, 0.08);
+  }
+
+  .pack-status-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .pack-status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pack-status-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .inline-link {
+    border: none;
+    background: none;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 1px 4px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .inline-link:hover {
+    text-decoration: underline;
+    color: var(--ink);
+  }
+
+  .inline-link:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus);
+  }
+
+  .mini-spinner {
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    border: 1.5px solid var(--line-strong);
+    border-top-color: var(--accent);
+    animation: spin 0.75s linear infinite;
+    flex-shrink: 0;
+  }
+
+  .pack-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .pack-row {
+    display: flex;
+    align-items: stretch;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    transition: border-color 0.14s, background 0.14s;
+    flex-shrink: 0;
+  }
+
+  .pack-row:hover {
+    border-color: var(--line-strong);
+  }
+
+  .pack-row.selected {
+    border-color: var(--ink);
+    background: #fffdf9;
+  }
+
+  .pack-add {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--soft);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: border-color 0.14s, color 0.14s, background 0.14s;
+  }
+
+  .pack-add:hover:not(:disabled) {
+    border-color: var(--ink);
+    color: var(--ink);
+    background: var(--card);
+  }
+
+  .pack-add:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+
+  .pack-add:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .pack-item {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    color: inherit;
+  }
+
+  .pack-item:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+
+  .pack-check {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--card);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    transition: background 0.14s, border-color 0.14s;
+  }
+
+  .pack-check svg {
+    width: 10px;
+    height: 10px;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+
+  .pack-row.selected .pack-check {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: #fffdf9;
+  }
+
+  .pack-row.selected .pack-check svg {
+    opacity: 1;
+  }
+
+  .pack-avatar {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: var(--pack-accent, var(--well));
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    font-family: var(--serif);
+    font-size: 15px;
+    font-weight: 700;
+    color: #241f1b;
+  }
+
+  .pack-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .pack-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .pack-top {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .pack-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pack-ver {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .pack-file {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pack-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .pack-badge {
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .pack-badge.local {
+    color: var(--ok);
+    background: rgba(60, 107, 80, 0.11);
+  }
+
+  .pack-badge.remote {
+    color: var(--accent);
+    background: rgba(71, 93, 112, 0.11);
+  }
+
+  .pack-size {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    min-width: 54px;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .pack-remove {
+    border: none;
+    border-left: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 11px;
+    padding: 0 9px;
+    border-radius: 0 7px 7px 0;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: color 0.14s, background 0.14s;
+  }
+
+  .pack-remove:hover:not(:disabled) {
+    color: var(--danger);
+    background: rgba(168, 66, 60, 0.08);
+  }
+
+  .pack-remove:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+
+  .pack-empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 6px;
+    padding: 16px;
+    color: var(--soft);
+  }
+
+  .pack-empty-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .pack-empty-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    max-width: 380px;
+    line-height: 1.5;
+  }
+
+  /* Options & path (unified 2-column grid) */
+  .meta-rows {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 9px;
+    align-items: start;
+    padding-top: 10px;
+    margin-top: 10px;
+    border-top: 1px dashed var(--line);
+    flex-shrink: 0;
+  }
+
+  .row-label {
+    font-size: 12px;
+    color: var(--soft);
+    white-space: nowrap;
+    line-height: 1.4;
+  }
+
+  .row-label.res-label {
+    padding-top: 6px;
+  }
+
+  .row-label.dir-label {
+    padding-top: 5px;
+  }
+
+  .res-list {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .res-row {
+    display: flex;
+    align-items: stretch;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    transition: border-color 0.14s, background 0.14s;
+  }
+
+  .res-row:hover {
+    border-color: var(--line-strong);
+  }
+
+  .res-row.selected {
+    border-color: var(--ink);
+  }
+
+  .res-row.missing {
+    background: transparent;
+    border-style: dashed;
+  }
+
+  .res-item {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 10px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    color: inherit;
+  }
+
+  .res-item:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+
+  .res-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    border: 1.5px solid var(--line-strong);
+    flex-shrink: 0;
+    transition: all 0.14s;
+  }
+
+  .res-row.selected .res-dot {
+    border-color: var(--ink);
+    background: var(--ink);
+  }
+
+  .res-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .res-name {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .res-desc {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .res-size {
+    font-size: 10.5px;
+    font-family: var(--mono);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .res-state {
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .res-row.selected .res-state {
+    color: var(--ok);
+    font-weight: 500;
+  }
+
+  .res-replace {
+    border: none;
+    border-left: 1px solid var(--line);
+    background: transparent;
+    color: var(--soft);
+    font-family: inherit;
+    font-size: 11px;
+    padding: 0 10px;
+    border-radius: 0 7px 7px 0;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: color 0.14s, background 0.14s;
+  }
+
+  .res-replace:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--well);
+  }
+
+  .res-replace:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+
+  .res-replace:disabled,
+  .link-btn:disabled,
+  .pack-remove:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .dir-field {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .path-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .path-text {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink);
+    padding: 5px 10px;
+    border-radius: 7px;
+    background: var(--well);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .link-btn {
+    border: none;
+    background: none;
+    color: var(--soft);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 6px;
+    transition: color 0.14s, background 0.14s;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .link-btn:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--well);
+  }
+
+  .link-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus);
+  }
+
+  .dir-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+
+  .dir-seg {
+    color: var(--muted);
+  }
+
+  .dir-seg.warn {
+    color: var(--warn);
+    font-weight: 500;
+  }
+
+  .dir-seg.danger {
+    color: var(--danger);
+    font-weight: 500;
+  }
+
+  /* Footer */
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 11px;
+    margin-top: 8px;
+    border-top: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+
+  .summary {
+    font-size: 12px;
+    color: var(--soft);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .summary.warn {
+    color: var(--warn);
+    font-weight: 500;
+  }
+
+  .summary.danger {
+    color: var(--danger);
+    font-weight: 500;
+  }
+
+  .primary-btn {
+    height: 34px;
+    padding: 0 24px;
+    border: none;
+    border-radius: 999px;
+    background: var(--ink);
+    color: #fffdf9;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    letter-spacing: 0.4px;
+    cursor: pointer;
+    transition: opacity 0.14s, transform 0.14s;
+    flex-shrink: 0;
+  }
+
+  .primary-btn:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  .primary-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
+  .primary-btn:focus-visible,
+  .ghost-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--focus);
+  }
+
+  .ghost-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 18px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--soft);
+    font-size: 12.5px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.14s, color 0.14s, background 0.14s;
+    flex-shrink: 0;
+  }
+
+  .ghost-btn:hover:not(:disabled) {
+    border-color: var(--ink);
+    color: var(--ink);
+    background: var(--card);
+  }
+
+  .ghost-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .ghost-btn[hidden] {
+    display: none;
+  }
+
+  /* Cover */
+  .cover-icon {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+    margin-bottom: 18px;
+    box-shadow: 0 6px 20px rgba(43, 38, 33, 0.12), 0 1px 3px rgba(43, 38, 33, 0.08);
+    flex-shrink: 0;
+  }
+
+  .cover-title {
+    font-family: var(--serif);
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--ink);
+    outline: none;
+  }
+
+  .cover-ver {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 5px;
+  }
+
+  .cover-tagline {
+    margin-top: 14px;
+    font-size: 13px;
+    letter-spacing: 0.3px;
+    color: var(--soft);
+  }
+
+  .cover-tags {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin: 16px 0 26px;
+  }
+
+  .cover-tag {
+    padding: 3px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--card);
+    font-size: 11px;
+    letter-spacing: 0.2px;
+    color: var(--soft);
+  }
+
+  /* Installing / Complete / Error */
+  .center-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 0 24px;
+    overflow-y: auto;
+  }
+
+  .stage-heading {
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    outline: none;
+  }
+
+  .stage-desc {
+    font-size: 12.5px;
+    color: var(--soft);
+    margin-bottom: 16px;
+    max-width: 460px;
+    line-height: 1.6;
+    overflow-wrap: break-word;
+  }
+
+  .progress-wrap {
+    width: 100%;
+    max-width: 380px;
+  }
+
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--soft);
+    margin-bottom: 7px;
+  }
+
+  .progress-meta span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .progress-pct {
+    font-family: var(--mono);
+    color: var(--ink);
+    flex-shrink: 0;
+  }
+
+  .progress-track {
+    position: relative;
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--well);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--ink);
+    transition: width 0.25s ease;
+  }
+
+  .progress-track.indeterminate .progress-fill {
+    width: 32%;
+    transition: none;
+    animation: sweep 1.15s ease-in-out infinite;
+  }
+
+  @keyframes sweep {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(330%); }
+  }
+
+  .install-note {
+    margin: 12px 0 16px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .stamp {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ok);
+    color: var(--ok);
+    display: grid;
+    place-items: center;
+    margin-bottom: 14px;
+    flex-shrink: 0;
+  }
+
+  .stamp.err {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+
+  .error-detail {
+    width: 100%;
+    max-width: 480px;
+    max-height: 104px;
+    overflow: auto;
+    margin-bottom: 16px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--well);
+    border: 1px solid var(--line);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--soft);
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .error-detail[hidden] {
+    display: none;
+  }
+
+  .btn-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  /* Drag overlay */
+  .drop-overlay {
+    position: absolute;
+    inset: 40px 0 0 0;
+    background: rgba(250, 247, 242, 0.88);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 30;
+    padding: 14px 20px 20px;
+  }
+
+  .drop-overlay.active {
+    display: flex;
+  }
+
+  .drop-box {
+    width: 100%;
+    height: 100%;
+    border: 1.5px dashed var(--accent);
+    border-radius: 12px;
+    background: rgba(255, 253, 249, 0.72);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--ink);
+  }
+
+  .drop-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    background: var(--well);
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+  }
+
+  .drop-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .drop-sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Toast */
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 62px;
+    transform: translate(-50%, 8px);
+    padding: 8px 15px;
+    border-radius: 999px;
+    background: var(--ink);
+    color: #fffdf9;
+    font-size: 12px;
+    line-height: 1.4;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    z-index: 40;
+    max-width: min(460px, calc(100% - 48px));
+    text-align: center;
+    box-shadow: 0 6px 20px rgba(43, 38, 33, 0.18);
+  }
+
+  .toast.show {
+    opacity: 1;
+    pointer-events: auto;
+    cursor: pointer;
+    transform: translate(-50%, 0);
+  }
+
+  .toast.low {
+    bottom: 20px;
+  }
+
+  .toast.warn {
+    background: var(--danger);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .view { animation: none; }
+    .progress-track.indeterminate .progress-fill { animation-duration: 2.6s; }
+    .mini-spinner { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <div class="titlebar" id="titlebar">
+    <div class="brand">
+      <img src="/assets/icon.png" alt="Vivian" />
+      <span class="brand-name">Vivian</span>
+      <span class="brand-ver" id="versionBadge"></span>
+      <span class="preview-badge" id="previewBadge" hidden data-i18n="previewBadge"></span>
+    </div>
+    <div class="titlebar-right">
+      <button class="ghost-mini" id="btnLang" type="button" data-i18n-aria="switchLang" aria-label="Switch language">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/>
+        </svg>
+        <span id="langBadgeText"></span>
+      </button>
+      <div class="win-controls">
+        <button class="win-btn" id="btnMin" type="button" data-i18n-title="minimize" data-i18n-aria="minimize" aria-label="minimize">
+          <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="5.5" width="9" height="1.2" rx="0.6" fill="currentColor"/></svg>
+        </button>
+        <button class="win-btn close" id="btnClose" type="button" data-i18n-title="close" data-i18n-aria="close" aria-label="close">
+          <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 2.2L9.8 9.8M9.8 2.2L2.2 9.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cover -->
+  <div class="view active" id="viewCover">
+    <div class="center-stage">
+      <img class="cover-icon" src="/assets/icon.png" alt="Vivian" />
+      <div class="cover-title" id="coverHeading" tabindex="-1">Vivian</div>
+      <div class="cover-ver" id="coverVersion"></div>
+      <div class="cover-tagline" data-i18n="coverTagline"></div>
+      <div class="cover-tags">
+        <span class="cover-tag" data-i18n="coverTagChat"></span>
+        <span class="cover-tag" data-i18n="coverTagMemory"></span>
+        <span class="cover-tag" data-i18n="coverTagReminder"></span>
+        <span class="cover-tag" data-i18n="coverTagWork"></span>
+      </div>
+      <button class="primary-btn" id="btnStart" type="button" data-i18n="coverStart"></button>
+    </div>
+  </div>
+
+  <!-- Setup -->
+  <div class="view" id="viewSetup">
+    <div class="view-inner">
+      <div class="setup-body">
+        <div class="head-row">
+          <div class="heading" id="setupHeading" tabindex="-1" data-i18n="setupHeading"></div>
+        </div>
+
+        <div class="pack-panel">
+          <div class="pack-status" id="packStatus" hidden>
+            <div class="pack-status-left">
+              <span class="mini-spinner" id="packSpinner" hidden></span>
+              <span class="pack-status-text" id="packStatusText"></span>
+            </div>
+            <div class="pack-status-actions" id="packStatusActions"></div>
+          </div>
+          <div class="pack-list" id="packList"></div>
+        </div>
+
+        <div class="meta-rows">
+          <span class="row-label res-label" data-i18n="resourcesLabel"></span>
+          <div class="res-list" id="resList"></div>
+
+          <span class="row-label dir-label" data-i18n="locationLabel"></span>
+          <div class="dir-field">
+            <div class="path-row">
+              <span class="path-text" id="installDirText"></span>
+              <button class="link-btn" id="btnBrowseDir" type="button" data-i18n="changeDir" data-i18n-title="dirAutoCreate"></button>
+            </div>
+            <div class="dir-status" id="dirStatus"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer">
+        <div class="summary" id="summaryText"></div>
+        <button class="primary-btn" id="btnInstall" type="button" disabled data-i18n="install"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Installing -->
+  <div class="view" id="viewInstalling">
+    <div class="center-stage">
+      <div class="stage-heading" id="installingHeading" tabindex="-1" data-i18n="installingHeading"></div>
+      <div class="stage-desc" data-i18n="installingDesc"></div>
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span id="stageText" aria-live="polite"></span>
+          <span class="progress-pct" id="progressPct"></span>
+        </div>
+        <div class="progress-track" id="progressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+      <div class="install-note" id="installNote"></div>
+      <button class="ghost-btn" id="btnCancel" type="button" data-i18n="cancel"></button>
+    </div>
+  </div>
+
+  <!-- Complete -->
+  <div class="view" id="viewComplete">
+    <div class="center-stage">
+      <div class="stamp" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      </div>
+      <div class="stage-heading" id="completeHeading" tabindex="-1" data-i18n="completeHeading"></div>
+      <div class="btn-row">
+        <button class="ghost-btn" id="btnOpenDir" type="button" data-i18n="openDir"></button>
+        <button class="primary-btn" id="btnFinish" type="button" data-i18n="finish"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Error -->
+  <div class="view" id="viewError">
+    <div class="center-stage">
+      <div class="stamp err" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </div>
+      <div class="stage-heading" id="errorHeading" tabindex="-1" data-i18n="errorHeading"></div>
+      <div class="stage-desc selectable" id="errorText"></div>
+      <pre class="error-detail selectable" id="errorDetail" hidden></pre>
+      <div class="btn-row">
+        <button class="ghost-btn" id="btnCopy" type="button">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span data-i18n="copy"></span>
+        </button>
+        <button class="ghost-btn" id="btnErrClose" type="button" data-i18n="exit"></button>
+        <button class="primary-btn" id="btnRetry" type="button" data-i18n="back"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+    <div class="drop-box">
+      <div class="drop-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      </div>
+      <div class="drop-title" data-i18n="dropHint"></div>
+      <div class="drop-sub" data-i18n="dropSub"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+const I18N = {
+  "zh-CN": {
+    coverTagline: "Windows 上的 AI 桌宠",
+    coverTagChat: "聊天",
+    coverTagMemory: "记忆",
+    coverTagReminder: "提醒",
+    coverTagWork: "工作台",
+    coverStart: "开始安装",
+    setupHeading: "选择桌宠",
+    addLocal: "选择本地角色包",
+    scanningGithub: "正在扫描 GitHub Releases 中的可用角色包…",
+    githubFailed: "无法连接 GitHub 获取在线角色包，可直接选择或拖入本地 ZIP",
+    githubEmpty: "GitHub Releases 暂无可用角色包，可选择或拖入本地 ZIP",
+    retryScan: "重试",
+    openReleases: "打开 GitHub",
+    emptyScanningTitle: "正在扫描 GitHub 可用角色包…",
+    emptyScanningSub: "也可以点击列表下方的「选择本地角色包」或直接把角色包 ZIP 拖入窗口",
+    emptyTitle: "尚未发现可用桌宠角色包",
+    emptySub: "点击列表下方的「选择本地角色包」，或直接拖入本地任意可用的 Vivian 角色包 ZIP",
+    badgeLocal: "本地",
+    badgeGithub: "GitHub",
+    packRemove: "移除",
+    packRemoveAria: "移除本地角色包 {{name}}",
+    packAria: "{{name}} 角色包（{{filename}}）",
+    resourcesLabel: "可选资源",
+    locationLabel: "安装位置",
+    changeDir: "更改",
+    resPicked: "已选择",
+    resUnpicked: "未选择",
+    resPick: "选择 ZIP",
+    resReplace: "更换",
+    resReplaceAria: "更换 {{name}} 的 ZIP 文件",
+    dirExisting: "该目录已有 Vivian，将覆盖安装",
+    dirSpace: "需要约 {{need}} · 本盘可用 {{free}}",
+    dirInsufficient: "空间不足：需要 {{need}}，可用 {{free}}",
+    dirAutoCreate: "更改目录时会自动创建 Vivian 子文件夹",
+    summaryNone: "请至少选择 1 个桌宠角色包",
+    summaryDiskFull: "目标磁盘空间不足，请更换安装位置或减少选择",
+    summaryChars: "已选 {{chars}} 个角色包",
+    summaryRemoteCount: "含 {{count}} 个在线下载",
+    summaryRes: "{{res}} 项资源",
+    install: "安装",
+    installingHeading: "正在安装",
+    installingDesc: "正在准备所选桌宠角色包并将程序写入磁盘。",
+    stage_downloading: "正在下载角色包",
+    stage_extracting: "正在解压安装包",
+    stage_installing: "正在写入程序文件…",
+    stage_finalizing: "正在完成最后配置…",
+    installNote: "请勿关闭窗口 · 已用 {{time}}",
+    elapsedSec: "{{sec}} 秒",
+    elapsedMinSec: "{{min}} 分 {{sec}} 秒",
+    cancel: "取消安装",
+    canceling: "正在取消…",
+    canceled: "已取消安装，部分文件可能已写入",
+    completeHeading: "安装完成",
+    openDir: "打开安装目录",
+    finish: "完成",
+    previewBadge: "预览模式",
+    errorHeading: "安装失败",
+    copy: "复制错误信息",
+    copied: "错误信息已复制",
+    exit: "退出",
+    back: "返回",
+    dropHint: "松开以导入 ZIP",
+    dropSub: "支持任意可用的桌宠角色包与手写字体包",
+    switchLang: "切换界面语言（当前：中文，点击切换为 English）",
+    minimize: "最小化",
+    close: "关闭",
+    err_no_character: "没有选择任何桌宠角色包。",
+    err_invalid_character: "角色包标识无效：{{id}}",
+    err_missing_file: "找不到文件：{{path}}",
+    err_download_failed: "下载角色包 {{name}} 失败，请检查网络或改用本地 ZIP。",
+    err_stage_characters_failed: "复制角色包到安装目录失败。",
+    err_nsis_exit: "安装引擎返回错误（代码 {{code}}）。请确认目标目录可写、Vivian 未在运行，且角色包与当前版本匹配。",
+    err_extract_failed: "解压安装包失败。",
+    err_engine_start: "无法启动安装引擎。",
+    err_disk_full: "磁盘空间不足：需要约 {{required}}，可用 {{free}}。",
+    err_app_running: "Vivian 正在运行，请先从系统托盘退出后再安装。",
+    err_unknown: "安装失败，请重试。",
+    toast_dropped: "已导入 {{count}} 个 ZIP",
+    toast_local_added: "已添加 {{count}} 个本地角色包",
+    toast_invalid_char: "不是有效的 Vivian 角色包：{{name}}",
+    toast_invalid_char_many: "已忽略 {{count}} 个无效或无法识别的 ZIP 文件",
+    toast_unmatched: "无法识别文件：{{name}}",
+    toast_unmatched_many: "已忽略 {{count}} 个无法识别的文件",
+    toast_wrong_archive: "请选择 {{expected}}",
+    toast_dir_missing: "安装目录尚未创建或不存在",
+  },
+  en: {
+    coverTagline: "An AI desktop pet for Windows",
+    coverTagChat: "Chat",
+    coverTagMemory: "Memory",
+    coverTagReminder: "Reminders",
+    coverTagWork: "Workbench",
+    coverStart: "Start setup",
+    setupHeading: "Choose desktop pets",
+    addLocal: "Add local ZIP",
+    scanningGithub: "Scanning GitHub Releases for available character packs…",
+    githubFailed: "Could not reach GitHub Releases; add or drop local character ZIPs instead",
+    githubEmpty: "No character packs found on GitHub Releases; add or drop local ZIPs",
+    retryScan: "Retry",
+    openReleases: "Open GitHub",
+    emptyScanningTitle: "Scanning GitHub for character packs…",
+    emptyScanningSub: "You can also click \"Add local ZIP\" below the list or drop character pack ZIPs here anytime",
+    emptyTitle: "No character packs found yet",
+    emptySub: "Click \"Add local ZIP\" below the list, or drop any valid local Vivian character pack ZIP",
+    badgeLocal: "Local",
+    badgeGithub: "GitHub",
+    packRemove: "Remove",
+    packRemoveAria: "Remove local pack {{name}}",
+    packAria: "{{name}} character pack ({{filename}})",
+    resourcesLabel: "Optional",
+    locationLabel: "Location",
+    changeDir: "Change",
+    resPicked: "Selected",
+    resUnpicked: "Not selected",
+    resPick: "Choose ZIP",
+    resReplace: "Replace",
+    resReplaceAria: "Replace ZIP for {{name}}",
+    dirExisting: "Existing Vivian install will be overwritten",
+    dirSpace: "Needs ~{{need}} · {{free}} free",
+    dirInsufficient: "Not enough space: need {{need}}, {{free}} free",
+    dirAutoCreate: "Changing the folder automatically creates a Vivian subfolder",
+    summaryNone: "Select at least one character pack",
+    summaryDiskFull: "Not enough free disk space; pick another folder or fewer packs",
+    summaryChars: "{{chars}} pack(s) selected",
+    summaryRemoteCount: "{{count}} to download",
+    summaryRes: "{{res}} optional",
+    install: "Install",
+    installingHeading: "Installing",
+    installingDesc: "Preparing selected character packs and writing program files to disk.",
+    stage_downloading: "Downloading character pack",
+    stage_extracting: "Preparing the installer payload",
+    stage_installing: "Writing program files…",
+    stage_finalizing: "Finishing configuration…",
+    installNote: "Keep this window open · {{time}} elapsed",
+    elapsedSec: "{{sec}}s",
+    elapsedMinSec: "{{min}}m {{sec}}s",
+    cancel: "Cancel install",
+    canceling: "Canceling…",
+    canceled: "Install canceled; some files may already have been written",
+    completeHeading: "Installation complete",
+    openDir: "Open folder",
+    finish: "Done",
+    previewBadge: "Preview",
+    errorHeading: "Installation failed",
+    copy: "Copy details",
+    copied: "Error details copied",
+    exit: "Quit",
+    back: "Back",
+    dropHint: "Release to import ZIPs",
+    dropSub: "Supports any valid character pack or handwriting font ZIP",
+    switchLang: "Switch language (Current: English, click for 日本語)",
+    minimize: "Minimize",
+    close: "Close",
+    err_no_character: "No character pack was selected.",
+    err_invalid_character: "Invalid character pack ID: {{id}}",
+    err_missing_file: "File not found: {{path}}",
+    err_download_failed: "Failed to download character pack {{name}}. Check your connection or use a local ZIP.",
+    err_stage_characters_failed: "Could not copy character packs into the install folder.",
+    err_nsis_exit: "The installer engine failed (code {{code}}). Check that the target folder is writable, Vivian is not running, and the packs match this version.",
+    err_extract_failed: "Could not extract the installer payload.",
+    err_engine_start: "Could not start the installer engine.",
+    err_disk_full: "Not enough disk space: need ~{{required}}, {{free}} free.",
+    err_app_running: "Vivian is running. Quit it from the system tray and try again.",
+    err_unknown: "Installation failed. Please try again.",
+    toast_dropped: "Imported {{count}} ZIP file(s)",
+    toast_local_added: "Added {{count}} local character pack(s)",
+    toast_invalid_char: "Not a valid Vivian character pack: {{name}}",
+    toast_invalid_char_many: "Ignored {{count}} invalid or unrecognized ZIP files",
+    toast_unmatched: "Unrecognized file: {{name}}",
+    toast_unmatched_many: "Ignored {{count}} unrecognized files",
+    toast_wrong_archive: "Please choose {{expected}}",
+    toast_dir_missing: "Install folder does not exist yet",
+  },
+  ja: {
+    coverTagline: "Windows の AI デスクトップペット",
+    coverTagChat: "チャット",
+    coverTagMemory: "メモリ",
+    coverTagReminder: "リマインダー",
+    coverTagWork: "ワークベンチ",
+    coverStart: "インストールを開始",
+    setupHeading: "デスクトップペットを選択",
+    addLocal: "ローカル ZIP を追加",
+    scanningGithub: "GitHub Releases から利用可能なキャラクターパックを検索中…",
+    githubFailed: "GitHub に接続できませんでした。ローカルの ZIP を追加またはドロップしてください",
+    githubEmpty: "GitHub Releases にパックが見つかりません。ローカルの ZIP を追加してください",
+    retryScan: "再試行",
+    openReleases: "GitHub を開く",
+    emptyScanningTitle: "GitHub のキャラクターパックを検索中…",
+    emptyScanningSub: "リスト下部の「ローカル ZIP を追加」またはドラッグ＆ドロップでも追加できます",
+    emptyTitle: "利用可能なキャラクターパックがありません",
+    emptySub: "リスト下部の「ローカル ZIP を追加」を押すか、Vivian キャラクターパック ZIP をドラッグしてください",
+    badgeLocal: "ローカル",
+    badgeGithub: "GitHub",
+    packRemove: "削除",
+    packRemoveAria: "ローカルパック {{name}} を削除",
+    packAria: "{{name}} キャラクターパック（{{filename}}）",
+    resourcesLabel: "オプション",
+    locationLabel: "インストール先",
+    changeDir: "変更",
+    resPicked: "選択済み",
+    resUnpicked: "未選択",
+    resPick: "ZIP を選択",
+    resReplace: "変更",
+    resReplaceAria: "{{name}} の ZIP を変更",
+    dirExisting: "既存の Vivian に上書きインストール",
+    dirSpace: "必要 約 {{need}} · 空き {{free}}",
+    dirInsufficient: "空き容量不足：必要 {{need}} / 空き {{free}}",
+    dirAutoCreate: "フォルダ変更時は Vivian サブフォルダを自動作成します",
+    summaryNone: "キャラクターパックを 1 件以上選択してください",
+    summaryDiskFull: "空き容量が不足しています。インストール先か選択内容を変更してください",
+    summaryChars: "{{chars}} 件を選択",
+    summaryRemoteCount: "オンライン取得 {{count}} 件",
+    summaryRes: "オプション {{res}} 件",
+    install: "インストール",
+    installingHeading: "インストール中",
+    installingDesc: "選択したキャラクターパックとプログラムファイルを準備して書き込んでいます。",
+    stage_downloading: "キャラクターパックをダウンロード中",
+    stage_extracting: "インストーラーを展開しています",
+    stage_installing: "プログラムファイルを書き込み中…",
+    stage_finalizing: "最終設定を適用しています…",
+    installNote: "ウィンドウを閉じないでください · 経過 {{time}}",
+    elapsedSec: "{{sec}} 秒",
+    elapsedMinSec: "{{min}} 分 {{sec}} 秒",
+    cancel: "インストールを中止",
+    canceling: "中止しています…",
+    canceled: "インストールを中止しました（一部ファイルが書き込み済みの可能性があります）",
+    completeHeading: "インストール完了",
+    openDir: "フォルダを開く",
+    finish: "完了",
+    previewBadge: "プレビュー",
+    errorHeading: "インストールに失敗しました",
+    copy: "詳細をコピー",
+    copied: "エラー詳細をコピーしました",
+    exit: "終了",
+    back: "戻る",
+    dropHint: "離して ZIP を読み込む",
+    dropSub: "利用可能なキャラクター・手書きフォントの ZIP に対応",
+    switchLang: "表示言語を切り替え（現在：日本語、クリックで中文）",
+    minimize: "最小化",
+    close: "閉じる",
+    err_no_character: "キャラクターパックが選択されていません。",
+    err_invalid_character: "無効なキャラクターパック ID：{{id}}",
+    err_missing_file: "ファイルが見つかりません：{{path}}",
+    err_download_failed: "キャラクターパック {{name}} のダウンロードに失敗しました。ネットワークを確認するかローカル ZIP をお使いください。",
+    err_stage_characters_failed: "キャラクターパックのコピーに失敗しました。",
+    err_nsis_exit: "インストーラーがエラーを返しました（コード {{code}}）。書き込み権限、Vivian が起動していないこと、パックのバージョンを確認してください。",
+    err_extract_failed: "インストーラーの展開に失敗しました。",
+    err_engine_start: "インストーラーを起動できませんでした。",
+    err_disk_full: "ディスクの空き容量が不足しています：必要 約 {{required}} / 空き {{free}}。",
+    err_app_running: "Vivian が起動中です。タスクトレイから終了してから再実行してください。",
+    err_unknown: "インストールに失敗しました。もう一度お試しください。",
+    toast_dropped: "ZIP を {{count}} 件読み込みました",
+    toast_local_added: "ローカルパックを {{count}} 件追加しました",
+    toast_invalid_char: "有効な Vivian キャラクターパックではありません：{{name}}",
+    toast_invalid_char_many: "無効または未対応の ZIP を {{count}} 件無視しました",
+    toast_unmatched: "認識できないファイル：{{name}}",
+    toast_unmatched_many: "認識できないファイル {{count}} 件を無視しました",
+    toast_wrong_archive: "{{expected}} を選択してください",
+    toast_dir_missing: "インストール先フォルダがまだ存在しません",
+  },
+};
+
+const RESOURCE_I18N = {
+  fonts: {
+    "zh-CN": { label: "手写字体包", description: "Ma Shan Zheng" },
+    en: { label: "Handwriting Fonts", description: "Ma Shan Zheng" },
+    ja: { label: "手書きフォント", description: "Ma Shan Zheng" },
+  },
+};
+
+const FALLBACK_ACCENTS = ["#7ec8d9", "#e8a5bd", "#88cf9f", "#e8ad82", "#8cb6e8", "#c5a7e2"];
+
+const LANG_ORDER = ["zh-CN", "en", "ja"];
+const LANG_BADGE = { "zh-CN": "中", en: "EN", ja: "日" };
+
+const state = {
+  version: "",
+  githubRepo: "",
+  language: "zh-CN",
+  installDir: "",
+  freeBytes: null,
+  existingInstall: false,
+  payloadBytes: 0,
+  previewMode: false,
+  roundedFrame: false,
+  installing: false,
+  canceling: false,
+  dialogOpen: false,
+  activeView: "viewCover",
+  currentStage: "extracting",
+  currentStageDetail: "",
+  githubScan: { loading: true, error: null, count: 0 },
+  characters: [], // unified list: { id, name, version, filename, sizeBytes, checked, source: 'local'|'github', path, downloadUrl, sha256, accent, avatarDataUrl, remoteBackup }
+  resources: [],
+  lastInstall: null,
+  lastError: null,
+  focusTarget: null,
+};
+
+function t(key, params) {
+  const dict = I18N[state.language] || I18N["zh-CN"];
+  let text = dict[key] ?? I18N["zh-CN"][key] ?? key;
+  if (params) {
+    for (const [name, value] of Object.entries(params)) {
+      text = text.split("{{" + name + "}}").join(String(value));
+    }
+  }
+  return text;
+}
+
+function accentForId(id, explicit) {
+  if (explicit && /^#[0-9a-fA-F]{3,8}$/.test(explicit.trim())) return explicit.trim();
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return FALLBACK_ACCENTS[hash % FALLBACK_ACCENTS.length];
+}
+
+function localizedResource(res) {
+  const table = RESOURCE_I18N[(res.id || "").toLowerCase()];
+  if (table) {
+    const entry = table[state.language] || table["zh-CN"];
+    if (entry) return entry;
+  }
+  return { label: res.label || res.id, description: res.description || "" };
+}
+
+function fmtBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 MB";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const digits = value >= 100 || unit <= 1 ? 0 : 1;
+  return value.toFixed(digits) + " " + units[unit];
+}
+
+function fmtElapsed(totalSeconds) {
+  const sec = Math.max(0, Math.round(totalSeconds));
+  if (sec < 60) return t("elapsedSec", { sec });
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return t("elapsedMinSec", { min, sec: rem });
+}
+
+function post(payload) {
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(JSON.stringify(payload));
+  }
+}
+
+/* ----------------------------------------------------- character merging */
+
+function mergeLocalPacks(packs, autoCheck) {
+  for (const p of packs || []) {
+    const existing = state.characters.find((c) => c.id === p.id);
+    if (existing) {
+      if (existing.source === "github" && !existing.remoteBackup) {
+        existing.remoteBackup = {
+          name: existing.name,
+          version: existing.version,
+          filename: existing.filename,
+          sizeBytes: existing.sizeBytes,
+          downloadUrl: existing.downloadUrl,
+          sha256: existing.sha256,
+        };
+      }
+      existing.name = p.name || existing.name;
+      existing.version = p.version || existing.version;
+      existing.filename = p.filename || existing.filename;
+      existing.sizeBytes = p.sizeBytes || 0;
+      existing.source = "local";
+      existing.path = p.path;
+      existing.accent = p.accent || existing.accent;
+      existing.avatarDataUrl = p.avatarDataUrl || existing.avatarDataUrl;
+      if (autoCheck) existing.checked = true;
+    } else {
+      state.characters.push({
+        id: p.id,
+        name: p.name || p.id,
+        version: p.version || "",
+        filename: p.filename || "",
+        sizeBytes: p.sizeBytes || 0,
+        checked: Boolean(autoCheck),
+        source: "local",
+        path: p.path,
+        downloadUrl: null,
+        sha256: null,
+        accent: p.accent || null,
+        avatarDataUrl: p.avatarDataUrl || null,
+        remoteBackup: null,
+      });
+    }
+  }
+  sortCharacters();
+}
+
+function mergeGithubPacks(packs) {
+  for (const p of packs || []) {
+    const existing = state.characters.find((c) => c.id === p.id);
+    if (existing) {
+      if (existing.source === "local") {
+        existing.remoteBackup = {
+          name: p.name,
+          version: p.version,
+          filename: p.filename,
+          sizeBytes: p.sizeBytes,
+          downloadUrl: p.downloadUrl,
+          sha256: p.sha256 || null,
+        };
+      } else {
+        existing.name = p.name || existing.name;
+        existing.version = p.version || existing.version;
+        existing.filename = p.filename || existing.filename;
+        existing.sizeBytes = p.sizeBytes || 0;
+        existing.downloadUrl = p.downloadUrl;
+        existing.sha256 = p.sha256 || null;
+      }
+    } else {
+      state.characters.push({
+        id: p.id,
+        name: p.name || p.id,
+        version: p.version || "",
+        filename: p.filename || "",
+        sizeBytes: p.sizeBytes || 0,
+        checked: false,
+        source: "github",
+        path: null,
+        downloadUrl: p.downloadUrl,
+        sha256: p.sha256 || null,
+        accent: null,
+        avatarDataUrl: null,
+        remoteBackup: null,
+      });
+    }
+  }
+  sortCharacters();
+}
+
+function sortCharacters() {
+  state.characters.sort((a, b) => {
+    if (a.source !== b.source) return a.source === "local" ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function removeLocalPack(id) {
+  const idx = state.characters.findIndex((c) => c.id === id);
+  if (idx < 0) return;
+  const item = state.characters[idx];
+  if (item.remoteBackup) {
+    const rb = item.remoteBackup;
+    item.source = "github";
+    item.path = null;
+    item.avatarDataUrl = null;
+    item.name = rb.name;
+    item.version = rb.version;
+    item.filename = rb.filename;
+    item.sizeBytes = rb.sizeBytes;
+    item.downloadUrl = rb.downloadUrl;
+    item.sha256 = rb.sha256;
+    item.remoteBackup = null;
+    item.checked = false;
+  } else {
+    state.characters.splice(idx, 1);
+  }
+  sortCharacters();
+  render();
+}
+
+/* ---------------------------------------------------------------- toast */
+
+const toastQueue = [];
+let toastTimer = null;
+let toastClearTimer = null;
+let toastActive = false;
+
+function showToast(message, kind) {
+  if (!message) return;
+  toastQueue.push({ message, kind: kind || "" });
+  if (!toastActive) pumpToast();
+}
+
+function dismissToast() {
+  clearTimeout(toastTimer);
+  clearTimeout(toastClearTimer);
+  const el = document.getElementById("toast");
+  el.classList.remove("show");
+  toastClearTimer = setTimeout(pumpToast, 180);
+}
+
+function clearToasts() {
+  toastQueue.length = 0;
+  clearTimeout(toastTimer);
+  clearTimeout(toastClearTimer);
+  toastActive = false;
+  const el = document.getElementById("toast");
+  el.className = "toast" + (state.activeView === "viewSetup" ? "" : " low");
+}
+
+function pumpToast() {
+  const el = document.getElementById("toast");
+  const posCls = state.activeView === "viewSetup" ? "" : " low";
+  const next = toastQueue.shift();
+  if (!next) {
+    toastActive = false;
+    el.className = "toast" + posCls;
+    return;
+  }
+  toastActive = true;
+  el.textContent = next.message;
+  el.className = "toast show" + posCls + (next.kind ? " " + next.kind : "");
+  clearTimeout(toastTimer);
+  clearTimeout(toastClearTimer);
+  toastTimer = setTimeout(() => {
+    el.className = "toast" + posCls + (next.kind ? " " + next.kind : "");
+    toastClearTimer = setTimeout(pumpToast, 180);
+  }, 2600);
+}
+
+/* --------------------------------------------------------------- layout */
+
+function showView(id, moveFocus) {
+  const changed = state.activeView !== id;
+  state.activeView = id;
+  if (changed) clearToasts();
+  for (const el of document.querySelectorAll(".view")) {
+    el.classList.toggle("active", el.id === id);
+  }
+  const busy = id === "viewInstalling";
+  state.installing = busy;
+  if (id !== "viewSetup") {
+    document.getElementById("dropOverlay").classList.remove("active");
+  }
+  syncTitlebarControls();
+
+  if (moveFocus) {
+    const focusMap = {
+      viewCover: "btnStart",
+      viewSetup: "setupHeading",
+      viewInstalling: "installingHeading",
+      viewComplete: "btnFinish",
+      viewError: "btnRetry",
+    };
+    const target = document.getElementById(focusMap[id]);
+    if (target) target.focus({ preventScroll: true });
+  }
+}
+
+function syncTitlebarControls() {
+  document.getElementById("btnClose").disabled = state.installing || state.dialogOpen;
+}
+
+const measureCtx = document.createElement("canvas").getContext("2d");
+
+function fitPath(el, text) {
+  el.textContent = text;
+  el.title = text;
+  if (!text) return;
+  const style = getComputedStyle(el);
+  const available =
+    el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  if (!available || available <= 0) return;
+  measureCtx.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+  if (measureCtx.measureText(text).width <= available) return;
+
+  const sep = text.includes("\\") ? "\\" : "/";
+  const parts = text.split(sep);
+  let tail = parts[parts.length - 1] || "";
+  if (parts.length > 1) {
+    let acc = sep + tail;
+    for (let i = parts.length - 2; i >= 1; i -= 1) {
+      const next = sep + parts[i] + acc;
+      if (measureCtx.measureText("…" + next).width <= available * 0.58) {
+        acc = next;
+      } else {
+        break;
+      }
+    }
+    tail = acc;
+  }
+
+  if (measureCtx.measureText("…" + tail).width > available) {
+    let lo = 1;
+    let hi = tail.length;
+    let bestTail = tail.slice(-1);
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const cand = "…" + tail.slice(-mid);
+      if (measureCtx.measureText(cand).width <= available) {
+        bestTail = tail.slice(-mid);
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    el.textContent = "…" + bestTail;
+    return;
+  }
+
+  const maxPrefixLen = Math.max(0, text.length - tail.length);
+  let lo = 0;
+  let hi = maxPrefixLen;
+  let best = "";
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = (mid > 0 ? text.slice(0, mid) : "") + "…" + tail;
+    if (measureCtx.measureText(candidate).width <= available) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  el.textContent = best || "…" + tail;
+}
+
+/* ---------------------------------------------------------------- render */
+
+function requiredBytes() {
+  let base = state.payloadBytes || 0;
+  for (const ch of state.characters) if (ch.checked) base += ch.sizeBytes || 0;
+  for (const res of state.resources) if (res.checked && res.path) base += res.sizeBytes || 0;
+  return base + Math.floor(base / 5) + 32 * 1024 * 1024;
+}
+
+function hasInsufficientDiskSpace() {
+  return state.freeBytes != null && state.freeBytes < requiredBytes();
+}
+
+function applyLanguage() {
+  document.documentElement.lang = state.language;
+  document.getElementById("langBadgeText").textContent = LANG_BADGE[state.language];
+  const btnLang = document.getElementById("btnLang");
+  btnLang.title = t("switchLang");
+  btnLang.setAttribute("aria-label", t("switchLang"));
+
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    el.textContent = t(el.dataset.i18n);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-title]")) {
+    el.title = t(el.dataset.i18nTitle);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+    el.setAttribute("aria-label", t(el.dataset.i18nAria));
+  }
+
+  render();
+  renderInstallingDynamic();
+  renderErrorDynamic();
+}
+
+function render() {
+  document.getElementById("shell").classList.toggle("rounded-frame", Boolean(state.roundedFrame));
+  document.getElementById("versionBadge").textContent = state.version;
+  document.getElementById("coverVersion").textContent = state.version ? "v" + state.version : "";
+  document.getElementById("previewBadge").hidden = !state.previewMode;
+  document.getElementById("btnBrowseDir").disabled = state.installing || state.dialogOpen;
+  fitPath(document.getElementById("installDirText"), state.installDir);
+
+  renderPackStatus();
+  renderCharacters();
+  renderResources();
+  renderDirStatus();
+  renderSummary();
+  syncTitlebarControls();
+  restoreFocusTarget();
+}
+
+function renderPackStatus() {
+  const bar = document.getElementById("packStatus");
+  const spinner = document.getElementById("packSpinner");
+  const text = document.getElementById("packStatusText");
+  const actions = document.getElementById("packStatusActions");
+  actions.innerHTML = "";
+
+  if (state.githubScan.loading && state.characters.length > 0) {
+    bar.hidden = false;
+    bar.className = "pack-status";
+    spinner.hidden = false;
+    text.textContent = t("scanningGithub");
+    return;
+  }
+
+  if (state.githubScan.error) {
+    bar.hidden = false;
+    bar.className = "pack-status warn";
+    spinner.hidden = true;
+    text.textContent = t("githubFailed");
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "inline-link";
+    retry.textContent = t("retryScan");
+    retry.addEventListener("click", triggerGithubScan);
+    actions.appendChild(retry);
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "inline-link";
+    open.textContent = t("openReleases");
+    open.addEventListener("click", () => post({ cmd: "openGithubReleases" }));
+    actions.appendChild(open);
+    return;
+  }
+
+  if (!state.githubScan.loading && state.githubScan.count === 0 && state.characters.length > 0) {
+    bar.hidden = false;
+    bar.className = "pack-status";
+    spinner.hidden = true;
+    text.textContent = t("githubEmpty");
+    return;
+  }
+
+  bar.hidden = true;
+}
+
+function renderCharacters() {
+  const list = document.getElementById("packList");
+  list.innerHTML = "";
+
+  if (state.characters.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "pack-empty";
+
+    if (state.githubScan.loading) {
+      const spin = document.createElement("span");
+      spin.className = "mini-spinner";
+      empty.appendChild(spin);
+      const title = document.createElement("div");
+      title.className = "pack-empty-title";
+      title.textContent = t("emptyScanningTitle");
+      empty.appendChild(title);
+      const sub = document.createElement("div");
+      sub.className = "pack-empty-sub";
+      sub.textContent = t("emptyScanningSub");
+      empty.appendChild(sub);
+    } else {
+      const title = document.createElement("div");
+      title.className = "pack-empty-title";
+      title.textContent = t("emptyTitle");
+      empty.appendChild(title);
+      const sub = document.createElement("div");
+      sub.className = "pack-empty-sub";
+      sub.textContent = t("emptySub");
+      empty.appendChild(sub);
+    }
+
+    list.appendChild(empty);
+  }
+
+  for (const ch of state.characters) {
+    const selected = Boolean(ch.checked);
+    const isLocal = ch.source === "local";
+
+    const row = document.createElement("div");
+    row.className = "pack-row" + (selected ? " selected" : "");
+
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "pack-item";
+    item.dataset.focusKind = "char";
+    item.dataset.focusId = ch.id;
+    item.setAttribute("role", "checkbox");
+    item.setAttribute("aria-checked", selected ? "true" : "false");
+    item.setAttribute("aria-label", t("packAria", { name: ch.name, filename: ch.filename }));
+    item.title = isLocal ? ch.path : ch.filename;
+
+    const check = document.createElement("span");
+    check.className = "pack-check";
+    check.setAttribute("aria-hidden", "true");
+    check.innerHTML =
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 8.5 6.5 12 13 4.5"/></svg>';
+    item.appendChild(check);
+
+    const avatar = document.createElement("span");
+    avatar.className = "pack-avatar";
+    avatar.style.setProperty("--pack-accent", accentForId(ch.id, ch.accent));
+    if (ch.avatarDataUrl) {
+      const img = document.createElement("img");
+      img.src = ch.avatarDataUrl;
+      img.alt = "";
+      img.addEventListener("error", () => {
+        img.remove();
+        avatar.textContent = (ch.name || ch.id || "?").trim().slice(0, 1).toUpperCase();
+      });
+      avatar.appendChild(img);
+    } else {
+      avatar.textContent = (ch.name || ch.id || "?").trim().slice(0, 1).toUpperCase();
+    }
+    item.appendChild(avatar);
+
+    const info = document.createElement("span");
+    info.className = "pack-info";
+    const top = document.createElement("span");
+    top.className = "pack-top";
+    const nameEl = document.createElement("span");
+    nameEl.className = "pack-name";
+    nameEl.textContent = ch.name;
+    top.appendChild(nameEl);
+    if (ch.version) {
+      const verEl = document.createElement("span");
+      verEl.className = "pack-ver";
+      verEl.textContent = "v" + ch.version;
+      top.appendChild(verEl);
+    }
+    info.appendChild(top);
+
+    const fileEl = document.createElement("span");
+    fileEl.className = "pack-file";
+    fileEl.textContent = ch.filename || ch.id;
+    info.appendChild(fileEl);
+    item.appendChild(info);
+
+    const meta = document.createElement("span");
+    meta.className = "pack-meta";
+    const badge = document.createElement("span");
+    badge.className = "pack-badge " + (isLocal ? "local" : "remote");
+    badge.textContent = t(isLocal ? "badgeLocal" : "badgeGithub");
+    meta.appendChild(badge);
+    if (ch.sizeBytes > 0) {
+      const sizeEl = document.createElement("span");
+      sizeEl.className = "pack-size";
+      sizeEl.textContent = fmtBytes(ch.sizeBytes);
+      meta.appendChild(sizeEl);
+    }
+    item.appendChild(meta);
+
+    item.addEventListener("click", () => {
+      state.focusTarget = { kind: "char", id: ch.id };
+      ch.checked = !ch.checked;
+      render();
+    });
+
+    row.appendChild(item);
+
+    if (isLocal) {
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "pack-remove";
+      rmBtn.dataset.focusKind = "charRemove";
+      rmBtn.dataset.focusId = ch.id;
+      rmBtn.textContent = t("packRemove");
+      rmBtn.disabled = state.installing || state.dialogOpen;
+      rmBtn.setAttribute("aria-label", t("packRemoveAria", { name: ch.name }));
+      rmBtn.addEventListener("click", () => removeLocalPack(ch.id));
+      row.appendChild(rmBtn);
+    }
+
+    list.appendChild(row);
+  }
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "pack-add";
+  addBtn.textContent = "+ " + t("addLocal");
+  addBtn.disabled = state.installing || state.dialogOpen;
+  addBtn.addEventListener("click", () => {
+    if (!state.installing && !state.dialogOpen) post({ cmd: "browseLocalCharacters" });
+  });
+  list.appendChild(addBtn);
+}
+
+function renderResources() {
+  const list = document.getElementById("resList");
+  list.innerHTML = "";
+
+  for (const res of state.resources) {
+    const hasFile = Boolean(res.path);
+    const selected = Boolean(res.checked && hasFile);
+    const loc = localizedResource(res);
+
+    const row = document.createElement("div");
+    row.className = "res-row" + (selected ? " selected" : "") + (hasFile ? "" : " missing");
+
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "res-item";
+    item.dataset.focusKind = "res";
+    item.dataset.focusId = res.id;
+    item.setAttribute("role", "checkbox");
+    item.setAttribute("aria-checked", selected ? "true" : "false");
+    item.title = hasFile ? res.path : res.filename;
+
+    item.innerHTML =
+      '<span class="res-dot" aria-hidden="true"></span>' +
+      '<span class="res-text"><span class="res-name"></span><span class="res-desc"></span></span>' +
+      '<span class="res-size" hidden></span>' +
+      '<span class="res-state"></span>';
+
+    item.querySelector(".res-name").textContent = loc.label;
+    item.querySelector(".res-desc").textContent = loc.description;
+
+    const sizeEl = item.querySelector(".res-size");
+    if (hasFile && res.sizeBytes > 0) {
+      sizeEl.textContent = fmtBytes(res.sizeBytes);
+      sizeEl.hidden = false;
+    }
+
+    item.querySelector(".res-state").textContent = hasFile
+      ? t(selected ? "resPicked" : "resUnpicked")
+      : t("resPick");
+
+    item.addEventListener("click", () => {
+      state.focusTarget = { kind: "res", id: res.id };
+      if (!hasFile) {
+        if (!state.installing && !state.dialogOpen) {
+          post({ cmd: "browseResource", id: res.id });
+        }
+        return;
+      }
+      res.checked = !res.checked;
+      render();
+    });
+
+    row.appendChild(item);
+
+    if (hasFile) {
+      const replaceBtn = document.createElement("button");
+      replaceBtn.type = "button";
+      replaceBtn.className = "res-replace";
+      replaceBtn.dataset.focusKind = "resReplace";
+      replaceBtn.dataset.focusId = res.id;
+      replaceBtn.textContent = t("resReplace");
+      replaceBtn.disabled = state.installing || state.dialogOpen;
+      replaceBtn.setAttribute("aria-label", t("resReplaceAria", { name: loc.label }));
+      replaceBtn.addEventListener("click", () => {
+        if (state.installing || state.dialogOpen) return;
+        state.focusTarget = { kind: "resReplace", id: res.id };
+        post({ cmd: "browseResource", id: res.id });
+      });
+      row.appendChild(replaceBtn);
+    }
+
+    list.appendChild(row);
+  }
+}
+
+function renderDirStatus() {
+  const status = document.getElementById("dirStatus");
+  status.innerHTML = "";
+  const tooltipParts = [];
+
+  const addSeg = (text, cls) => {
+    const span = document.createElement("span");
+    span.className = "dir-seg" + (cls ? " " + cls : "");
+    span.textContent = text;
+    status.appendChild(span);
+    tooltipParts.push(text);
+  };
+
+  if (state.freeBytes != null) {
+    const need = requiredBytes();
+    if (state.freeBytes < need) {
+      addSeg(
+        t("dirInsufficient", { need: fmtBytes(need), free: fmtBytes(state.freeBytes) }),
+        "danger"
+      );
+    } else {
+      addSeg(t("dirSpace", { need: fmtBytes(need), free: fmtBytes(state.freeBytes) }), "");
+    }
+  }
+
+  if (state.existingInstall) {
+    addSeg(t("dirExisting"), "warn");
+  }
+
+  tooltipParts.push(t("dirAutoCreate"));
+  status.title = tooltipParts.join("\n");
+}
+
+function renderSummary() {
+  const chosenChars = state.characters.filter((ch) => ch.checked);
+  const remoteChosen = chosenChars.filter((ch) => ch.source === "github");
+  const chosenRes = state.resources.filter((res) => res.checked && res.path);
+  const summary = document.getElementById("summaryText");
+  const btnInstall = document.getElementById("btnInstall");
+  const diskFull = hasInsufficientDiskSpace();
+
+  if (chosenChars.length === 0) {
+    summary.textContent = t("summaryNone");
+    summary.className = "summary warn";
+    btnInstall.disabled = true;
+    return;
+  }
+
+  if (diskFull) {
+    summary.textContent = t("summaryDiskFull");
+    summary.className = "summary danger";
+    btnInstall.disabled = true;
+    return;
+  }
+
+  const parts = [t("summaryChars", { chars: chosenChars.length })];
+  if (remoteChosen.length > 0) {
+    parts.push(t("summaryRemoteCount", { count: remoteChosen.length }));
+  }
+  if (chosenRes.length > 0) {
+    parts.push(t("summaryRes", { res: chosenRes.length }));
+  }
+  summary.textContent = parts.join(" · ");
+  summary.className = "summary";
+  btnInstall.disabled = state.installing || state.dialogOpen;
+}
+
+function restoreFocusTarget() {
+  if (!state.focusTarget || state.activeView !== "viewSetup") return;
+  const { kind, id } = state.focusTarget;
+  state.focusTarget = null;
+  const selector =
+    '[data-focus-kind="' + cssEscape(kind) + '"][data-focus-id="' + cssEscape(id) + '"]';
+  const el = document.querySelector(selector);
+  if (el) el.focus({ preventScroll: true });
+}
+
+function cssEscape(value) {
+  return String(value).replace(/["\\]/g, "\\$&");
+}
+
+function triggerGithubScan() {
+  if (state.installing || state.githubScan.loading) return;
+  state.githubScan = { loading: true, error: null, count: state.githubScan.count };
+  render();
+  post({ cmd: "scanGithubCharacters" });
+}
+
+/* ------------------------------------------------------------- install UI */
+
+let installTimer = null;
+let installStartedAt = 0;
+
+function startInstallTimer() {
+  stopInstallTimer();
+  installStartedAt = Date.now();
+  updateInstallNote();
+  installTimer = setInterval(updateInstallNote, 1000);
+}
+
+function stopInstallTimer() {
+  if (installTimer) clearInterval(installTimer);
+  installTimer = null;
+}
+
+function updateInstallNote() {
+  const seconds = Math.max(0, Math.round((Date.now() - installStartedAt) / 1000));
+  document.getElementById("installNote").textContent = t("installNote", {
+    time: fmtElapsed(seconds),
+  });
+}
+
+function formatStageLabel(stage, detail) {
+  const base = t("stage_" + (stage || "extracting"));
+  if (!detail) return base;
+  return base + (state.language === "en" ? ": " : "：") + detail;
+}
+
+function renderInstallingDynamic() {
+  if (state.activeView !== "viewInstalling") return;
+  const btn = document.getElementById("btnCancel");
+  if (state.canceling) {
+    btn.disabled = true;
+    btn.textContent = t("canceling");
+    document.getElementById("stageText").textContent = t("canceling");
+  } else {
+    btn.disabled = false;
+    btn.textContent = t("cancel");
+    document.getElementById("stageText").textContent = formatStageLabel(
+      state.currentStage,
+      state.currentStageDetail
+    );
+  }
+  updateInstallNote();
+}
+
+function setProgress(data) {
+  const pct = document.getElementById("progressPct");
+  const fill = document.getElementById("progressFill");
+  const track = document.getElementById("progressTrack");
+
+  if (data.indeterminate) {
+    track.classList.add("indeterminate");
+    track.removeAttribute("aria-valuenow");
+    fill.style.width = "";
+    pct.textContent = "";
+  } else {
+    track.classList.remove("indeterminate");
+    const value = Math.max(0, Math.min(100, Number(data.percent || 0)));
+    track.setAttribute("aria-valuenow", String(value));
+    fill.style.width = value + "%";
+    pct.textContent = value + "%";
+  }
+
+  if (data.stage) {
+    state.currentStage = data.stage;
+    state.currentStageDetail = data.stageDetail || "";
+    if (!state.canceling) {
+      document.getElementById("stageText").textContent = formatStageLabel(
+        state.currentStage,
+        state.currentStageDetail
+      );
+    }
+  }
+}
+
+function renderErrorDynamic() {
+  if (!state.lastError) return;
+  document.getElementById("errorText").textContent = describeError(state.lastError);
+  const detail = document.getElementById("errorDetail");
+  detail.textContent = state.lastError.detail || "";
+  detail.hidden = !state.lastError.detail;
+}
+
+/* ---------------------------------------------------------------- events */
+
+function describeError(data) {
+  const key = "err_" + (data.key || "unknown");
+  const dict = I18N[state.language] || I18N["zh-CN"];
+  const params = Object.assign({}, data.params || {});
+  if (data.key === "disk_full") {
+    params.required = fmtBytes(params.required);
+    params.free = fmtBytes(params.free);
+  }
+  return dict[key] ? t(key, params) : t("err_unknown");
+}
+
+function resolveToastMessage(key, params) {
+  const dict = I18N[state.language] || I18N["zh-CN"];
+  if (dict[key] || I18N["zh-CN"][key]) return t(key, params);
+  const prefixed = "toast_" + key;
+  if (dict[prefixed] || I18N["zh-CN"][prefixed]) return t(prefixed, params);
+  return t(key, params);
+}
+
+window.__onInstallerEvent = function (event) {
+  const { type, data } = event || {};
+  if (!type) return;
+
+  if (type === "init") {
+    state.version = data.version || "";
+    state.githubRepo = data.githubRepo || "";
+    state.installDir = data.installDir || "";
+    state.freeBytes = data.freeBytes ?? null;
+    state.existingInstall = Boolean(data.existingInstall);
+    state.payloadBytes = data.payloadBytes || 0;
+    state.previewMode = Boolean(data.previewMode);
+    state.roundedFrame = Boolean(data.roundedFrame);
+    state.resources = data.resources || [];
+    state.githubScan = { loading: true, error: null, count: 0 };
+    applyLanguage();
+    return;
+  }
+
+  if (type === "dialogState") {
+    state.dialogOpen = Boolean(data && data.open);
+    render();
+    return;
+  }
+
+  if (type === "localCharactersScanned") {
+    mergeLocalPacks(data.characters || [], true);
+    render();
+    return;
+  }
+
+  if (type === "githubCharacters") {
+    if (data && data.ok) {
+      const packs = data.characters || [];
+      state.githubScan = { loading: false, error: null, count: packs.length };
+      mergeGithubPacks(packs);
+    } else {
+      state.githubScan = {
+        loading: false,
+        error: (data && data.error) || "failed",
+        count: 0,
+      };
+    }
+    render();
+    return;
+  }
+
+  if (type === "localCharactersAdded") {
+    const valid = data.characters || [];
+    const invalid = data.invalid || [];
+    if (valid.length > 0) {
+      mergeLocalPacks(valid, true);
+      state.focusTarget = { kind: "char", id: valid[0].id };
+      render();
+      showToast(t("toast_local_added", { count: valid.length }));
+    }
+    if (invalid.length === 1) {
+      showToast(t("toast_invalid_char", { name: invalid[0] }), "warn");
+    } else if (invalid.length > 1) {
+      showToast(t("toast_invalid_char_many", { count: invalid.length }), "warn");
+    }
+    return;
+  }
+
+  if (type === "resourceSelected") {
+    const res = state.resources.find((r) => r.id === data.id);
+    if (res) {
+      res.path = data.path;
+      res.sizeBytes = data.sizeBytes || 0;
+      res.checked = true;
+      state.focusTarget = { kind: "res", id: res.id };
+      render();
+    }
+    return;
+  }
+
+  if (type === "installDirSelected") {
+    state.installDir = data.installDir;
+    state.freeBytes = data.freeBytes ?? null;
+    state.existingInstall = Boolean(data.existingInstall);
+    render();
+    return;
+  }
+
+  if (type === "dragHover") {
+    const canDrop = state.activeView === "viewSetup" && !state.installing && !state.dialogOpen;
+    document
+      .getElementById("dropOverlay")
+      .classList.toggle("active", Boolean(canDrop && data.active));
+    return;
+  }
+
+  if (type === "filesDropped") {
+    if (state.activeView !== "viewSetup" || state.installing || state.dialogOpen) return;
+    const droppedChars = data.characters || [];
+    const droppedRes = data.resources || [];
+    if (droppedChars.length > 0) mergeLocalPacks(droppedChars, true);
+    let resCount = 0;
+    for (const item of droppedRes) {
+      const res = state.resources.find((r) => r.id === item.id);
+      if (res) {
+        res.path = item.path;
+        res.sizeBytes = item.sizeBytes || 0;
+        res.checked = true;
+        resCount += 1;
+      }
+    }
+    render();
+    const total = droppedChars.length + resCount;
+    if (total > 0) showToast(t("toast_dropped", { count: total }));
+    const unmatched = data.unmatched || [];
+    if (unmatched.length === 1) {
+      showToast(t("toast_unmatched", { name: unmatched[0] }), "warn");
+    } else if (unmatched.length > 1) {
+      showToast(t("toast_unmatched_many", { count: unmatched.length }), "warn");
+    }
+    return;
+  }
+
+  if (type === "installProgress") {
+    setProgress(data);
+    return;
+  }
+
+  if (type === "installComplete") {
+    stopInstallTimer();
+    state.canceling = false;
+    resetCancelButton();
+    const chosenChars = state.characters.filter((ch) => ch.checked);
+    const chosenRes = state.resources.filter((res) => res.checked && res.path);
+    state.lastInstall = {
+      dir: data.installDir,
+      previewMode: Boolean(data.previewMode),
+      chars: chosenChars.map((ch) => ch.name),
+      resIds: chosenRes.map((res) => res.id),
+    };
+    document.getElementById("btnOpenDir").hidden = Boolean(data.previewMode);
+    showView("viewComplete", true);
+    return;
+  }
+
+  if (type === "installCanceled") {
+    stopInstallTimer();
+    state.canceling = false;
+    resetCancelButton();
+    state.installing = false;
+    if (data && "freeBytes" in data) state.freeBytes = data.freeBytes ?? null;
+    if (data && "existingInstall" in data) state.existingInstall = Boolean(data.existingInstall);
+    showView("viewSetup", true);
+    render();
+    showToast(t("canceled"), "warn");
+    return;
+  }
+
+  if (type === "installError") {
+    stopInstallTimer();
+    state.canceling = false;
+    resetCancelButton();
+    state.installing = false;
+    if (data && "freeBytes" in data) state.freeBytes = data.freeBytes ?? null;
+    if (data && "existingInstall" in data) state.existingInstall = Boolean(data.existingInstall);
+    state.lastError = data || { key: "unknown" };
+    renderErrorDynamic();
+    showView("viewError", true);
+    return;
+  }
+
+  if (type === "toast") {
+    showToast(resolveToastMessage(data.key, data.params || {}), data.kind === "warn" ? "warn" : "");
+  }
+};
+
+/* ------------------------------------------------------------- controls */
+
+function resetCancelButton() {
+  const btn = document.getElementById("btnCancel");
+  btn.disabled = false;
+  btn.textContent = t("cancel");
+}
+
+document.getElementById("titlebar").addEventListener("mousedown", (event) => {
+  if (event.button !== 0 || event.target.closest(".win-controls, .ghost-mini")) return;
+  post({ cmd: "drag" });
+});
+
+document.getElementById("toast").addEventListener("click", dismissToast);
+document.getElementById("btnMin").addEventListener("click", () => post({ cmd: "minimize" }));
+document.getElementById("btnClose").addEventListener("click", () => {
+  if (!state.installing && !state.dialogOpen) post({ cmd: "close" });
+});
+document.getElementById("btnStart").addEventListener("click", () => {
+  showView("viewSetup", true);
+});
+document.getElementById("btnBrowseDir").addEventListener("click", () => {
+  if (state.installing || state.dialogOpen) return;
+  post({ cmd: "browseInstallDir", current: state.installDir });
+});
+document.getElementById("btnLang").addEventListener("click", () => {
+  const index = LANG_ORDER.indexOf(state.language);
+  state.language = LANG_ORDER[(index + 1) % LANG_ORDER.length];
+  try {
+    localStorage.setItem("vivian-setup-lang", state.language);
+  } catch (_) {
+    /* ignore */
+  }
+  post({ cmd: "setLanguage", language: state.language });
+  applyLanguage();
+});
+
+document.getElementById("btnInstall").addEventListener("click", () => {
+  if (state.installing || state.dialogOpen || hasInsufficientDiskSpace()) return;
+  const chosenChars = state.characters.filter((ch) => ch.checked);
+  const chosenRes = state.resources.filter((res) => res.checked && res.path);
+  if (chosenChars.length === 0) return;
+
+  const hasRemote = chosenChars.some((c) => c.source === "github");
+  state.currentStage = hasRemote ? "downloading" : "extracting";
+  state.currentStageDetail = "";
+  const track = document.getElementById("progressTrack");
+  track.classList.remove("indeterminate");
+  track.setAttribute("aria-valuenow", "0");
+  document.getElementById("progressFill").style.width = "0%";
+  document.getElementById("progressPct").textContent = "";
+  document.getElementById("stageText").textContent = formatStageLabel(state.currentStage, "");
+  resetCancelButton();
+  showView("viewInstalling", true);
+  startInstallTimer();
+
+  post({
+    cmd: "startInstall",
+    installDir: state.installDir,
+    characters: chosenChars.map((ch) => ({
+      id: ch.id,
+      name: ch.name,
+      path: ch.source === "local" ? ch.path : null,
+      downloadUrl: ch.source === "github" ? ch.downloadUrl : null,
+      filename: ch.filename,
+      sizeBytes: ch.sizeBytes || 0,
+      sha256: ch.sha256 || null,
+    })),
+    resources: chosenRes.map((res) => ({ id: res.id, path: res.path })),
+  });
+});
+
+document.getElementById("btnCancel").addEventListener("click", () => {
+  if (state.canceling) return;
+  state.canceling = true;
+  const btn = document.getElementById("btnCancel");
+  btn.disabled = true;
+  btn.textContent = t("canceling");
+  document.getElementById("stageText").textContent = t("canceling");
+  post({ cmd: "cancelInstall" });
+});
+
+document.getElementById("btnFinish").addEventListener("click", () => {
+  post({ cmd: "close" });
+});
+
+document.getElementById("btnOpenDir").addEventListener("click", () => {
+  post({ cmd: "openInstallDir", installDir: state.installDir });
+});
+
+document.getElementById("btnRetry").addEventListener("click", () => {
+  state.installing = false;
+  showView("viewSetup", true);
+  render();
+});
+document.getElementById("btnErrClose").addEventListener("click", () => post({ cmd: "close" }));
+
+document.getElementById("btnCopy").addEventListener("click", async () => {
+  const text =
+    document.getElementById("errorText").textContent +
+    (document.getElementById("errorDetail").hidden
+      ? ""
+      : "\n" + document.getElementById("errorDetail").textContent);
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(t("copied"));
+  } catch (_) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    try {
+      document.execCommand("copy");
+      showToast(t("copied"));
+    } catch (_) {
+      /* ignore */
+    }
+    area.remove();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (state.installing || state.dialogOpen) return;
+  const toast = document.getElementById("toast");
+  if (toast.classList.contains("show")) {
+    event.preventDefault();
+    dismissToast();
+    return;
+  }
+  if (state.activeView === "viewError") {
+    event.preventDefault();
+    state.installing = false;
+    showView("viewSetup", true);
+    render();
+  } else if (state.activeView === "viewComplete") {
+    event.preventDefault();
+    post({ cmd: "close" });
+  }
+});
+
+const pathEl = document.getElementById("installDirText");
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => {
+    if (state.installDir) fitPath(pathEl, state.installDir);
+  }).observe(pathEl);
+}
+window.addEventListener("resize", () => {
+  if (state.installDir) fitPath(pathEl, state.installDir);
+});
+
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+
+(function initLanguage() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem("vivian-setup-lang");
+  } catch (_) {
+    saved = null;
+  }
+  if (saved && LANG_ORDER.includes(saved)) {
+    state.language = saved;
+  } else {
+    const tag = (navigator.language || "zh-CN").toLowerCase();
+    state.language = tag.startsWith("en") ? "en" : tag.startsWith("ja") ? "ja" : "zh-CN";
+  }
+  applyLanguage();
+  post({ cmd: "ready", language: state.language });
+})();
+</script>
+</body>
+</html>

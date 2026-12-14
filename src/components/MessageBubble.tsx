@@ -1,0 +1,167 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { stripActions } from '../utils/ActionText';
+import { computeDuration } from '../utils/bubbleText';
+import { STICKER_BUBBLE_SIZE } from '../utils/bubbleContent';
+import StickerImage from './stickers/StickerImage';
+import type { StickerRef } from '../types';
+import { characterVisuals } from '../characterPackages';
+
+export type BubblePosition = 'top' | 'bottom' | 'left' | 'right';
+
+export interface MessageBubbleProps {
+  text: string;
+  sticker?: StickerRef;
+  duration?: number;
+  onClose?: () => void;
+  position?: BubblePosition;
+  maxWidth?: number;
+  /** Tail tip coordinate along the bubble edge, in logical pixels. */
+  tailOffset?: number;
+  /** 角色 ID：决定气泡配色。角色包可提供专属主题，未收录角色回退默认深色 */
+  characterId?: string;
+  /** 仅明确指定了另一位桌宠时显示称呼。 */
+  crossCharacter?: boolean;
+  /** 跨角色对话的收听人名称（显示在气泡角落） */
+  listenerName?: string;
+}
+
+interface BubbleTheme {
+  background: string;
+  textColor: string;
+  tailColor: string;
+  /** 外光晕 + inset 描边：边框写进 box-shadow 里，不会占布局空间 */
+  shadow: string;
+}
+
+const DEFAULT_THEME: BubbleTheme = {
+  background: 'var(--bg-overlay)',
+  textColor: 'var(--text-primary)',
+  tailColor: 'rgba(30, 30, 40, 0.95)',
+  shadow: '0 6px 20px rgba(0, 0, 0, 0.15)',
+};
+
+const getBubbleTheme = (charId?: string): BubbleTheme => {
+  if (charId && characterVisuals(charId).bubbleTheme) return characterVisuals(charId).bubbleTheme!;
+  return DEFAULT_THEME;
+};
+
+// 入场动画初始位移（与主题无关，提取为模块级常量避免每次渲染重建）
+const INITIAL_TRANSFORM: Record<BubblePosition, string> = {
+  top: 'translateY(8px) scale(0.9)',
+  bottom: 'translateY(-8px) scale(0.9)',
+  left: 'translateX(8px) scale(0.9)',
+  right: 'translateX(-8px) scale(0.9)',
+};
+
+const TRANSFORM_ORIGIN: Record<BubblePosition, string> = {
+  top: 'bottom center',
+  bottom: 'top center',
+  left: 'right center',
+  right: 'left center',
+};
+
+// 收信人标签静态样式（与主题无关）
+const LISTENER_TAG_STYLE: React.CSSProperties = {
+  display: 'block',
+  marginTop: 4,
+  fontSize: 11,
+  lineHeight: 1.3,
+  opacity: 0.82,
+};
+
+const MessageBubble: React.FC<MessageBubbleProps> = ({
+  text,
+  sticker,
+  duration,
+  onClose,
+  position = 'top',
+  maxWidth = 300,
+  tailOffset,
+  characterId,
+  crossCharacter,
+  listenerName,
+}) => {
+  const [visible, setVisible] = useState(false);
+  const closedRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const dwell = duration ?? computeDuration(stripActions(text));
+  const theme = getBubbleTheme(characterId);
+  const { t } = useTranslation();
+
+  useEffect(() => {
+    closedRef.current = false;
+    setVisible(true);
+    if (dwell <= 0) return;
+    const hideTimer = window.setTimeout(() => setVisible(false), dwell);
+    const closeTimer = window.setTimeout(() => {
+      if (!closedRef.current) {
+        closedRef.current = true;
+        onCloseRef.current?.();
+      }
+    }, dwell + 250);
+    return () => {
+      window.clearTimeout(hideTimer);
+      window.clearTimeout(closeTimer);
+    };
+  }, [dwell, text, sticker?.id, sticker?.version]);
+
+  // tailStyles 依赖 theme.tailColor，按 position 构建一份即可
+  const tailStyle: React.CSSProperties = (() => {
+    const base = { width: 0, height: 0 } as React.CSSProperties;
+    const offset = tailOffset === undefined ? 'calc(50% - 8px)' : tailOffset - 8;
+    switch (position) {
+      case 'top':
+        return { ...base, bottom: -6, left: offset, borderTop: `8px solid ${theme.tailColor}`, borderLeft: '8px solid transparent', borderRight: '8px solid transparent' };
+      case 'bottom':
+        return { ...base, top: -6, left: offset, borderBottom: `8px solid ${theme.tailColor}`, borderLeft: '8px solid transparent', borderRight: '8px solid transparent' };
+      case 'left':
+        return { ...base, right: -6, top: offset, borderLeft: `8px solid ${theme.tailColor}`, borderTop: '8px solid transparent', borderBottom: '8px solid transparent' };
+      case 'right':
+        return { ...base, left: -6, top: offset, borderRight: `8px solid ${theme.tailColor}`, borderTop: '8px solid transparent', borderBottom: '8px solid transparent' };
+      default:
+        return base;
+    }
+  })();
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        maxWidth,
+        opacity: visible ? 1 : 0,
+        transform: visible ? 'translate(0, 0) scale(1)' : INITIAL_TRANSFORM[position],
+        transformOrigin: TRANSFORM_ORIGIN[position],
+        transition:
+          'opacity 0.22s ease, transform 0.34s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1))',
+        background: theme.background,
+        color: theme.textColor,
+        borderRadius: 12,
+        padding: sticker ? 3 : '10px 14px',
+        ...(sticker ? { width: STICKER_BUBBLE_SIZE, height: STICKER_BUBBLE_SIZE, boxSizing: 'border-box' as const, flexShrink: 0 } : {}),
+        boxShadow: theme.shadow,
+        backdropFilter: 'blur(10px)',
+        WebkitBackdropFilter: 'blur(10px)',
+        fontFamily: 'inherit',
+        fontSize: 14,
+        lineHeight: 1.55,
+        wordBreak: 'break-word',
+        whiteSpace: 'pre-wrap',
+        pointerEvents: 'auto',
+      }}
+    >
+      <span style={{ position: 'absolute', ...tailStyle }} />
+      {sticker ? <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%' }} title={crossCharacter && listenerName ? `${listenerName}: ${sticker.meaning}` : sticker.meaning}>
+        <StickerImage sticker={sticker} size={STICKER_BUBBLE_SIZE - 6} />
+      </div> : <span style={{ display: 'block' }}>{stripActions(text)}</span>}
+      {crossCharacter && listenerName && !sticker && <span style={LISTENER_TAG_STYLE}>
+        {t('chat.cross_character_to', { name: listenerName })}
+      </span>}
+    </div>
+  );
+};
+
+// React.memo：settled 气泡在 active 气泡流式更新时无需重渲染
+// （settled 气泡 text/duration/position/characterId 均稳定，onClose 未传）
+export default React.memo(MessageBubble);

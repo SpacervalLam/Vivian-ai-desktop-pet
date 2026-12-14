@@ -1,0 +1,823 @@
+/* ==========================================================================
+   iOS Smart Stack Widget (Weather / Reminders) & In-Phone Reminders Page
+   ========================================================================== */
+
+.phone-smart-stack {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 27px;
+  overflow: hidden;
+  clip-path: inset(0 round 27px);
+  color: #fff;
+  cursor: pointer;
+  background: transparent;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.36),
+    0 6px 18px rgba(10, 16, 34, 0.24);
+  transition: transform 220ms cubic-bezier(.22, 1, .36, 1), box-shadow 220ms ease;
+}
+
+.phone-smart-stack:hover {
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.48),
+    0 8px 22px rgba(10, 16, 34, 0.30);
+}
+
+.phone-smart-stack.is-nudge-top {
+  transform: translateY(3px) scale(0.985);
+}
+
+.phone-smart-stack.is-nudge-bottom {
+  transform: translateY(-3px) scale(0.985);
+}
+
+.phone-smart-stack-track {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 200%;
+  transform: translateY(0%);
+  transition: transform 420ms cubic-bezier(.22, 1, .36, 1);
+  will-change: transform;
+}
+
+.phone-smart-stack.is-reminders .phone-smart-stack-track {
+  transform: translateY(-50%);
+}
+
+.phone-smart-stack-slide {
+  position: relative;
+  flex: 0 0 50%;
+  width: 100%;
+  height: 50%;
+  border-radius: 27px;
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: transform 420ms cubic-bezier(.22, 1, .36, 1), opacity 300ms ease;
+}
+
+.phone-smart-stack.is-weather .phone-smart-stack-slide:last-child,
+.phone-smart-stack.is-reminders .phone-smart-stack-slide:first-child {
+  transform: scale(0.94);
+  opacity: 0.72;
+}
+
+/* Weather slide inside the Smart Stack: rich sky-toned translucent glass */
+.phone-smart-stack .phone-weather-widget {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(160deg, rgba(84, 146, 214, 0.88), rgba(45, 92, 152, 0.90));
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+}
+
+.phone-smart-stack .phone-weather-widget.is-night {
+  background: linear-gradient(160deg, rgba(38, 56, 98, 0.90), rgba(16, 26, 52, 0.94));
+}
+
+.phone-smart-stack .phone-weather-widget.is-cloudy {
+  background: linear-gradient(160deg, rgba(108, 126, 146, 0.86), rgba(66, 82, 102, 0.90));
+}
+
+.phone-smart-stack .phone-weather-widget.is-rain {
+  background: linear-gradient(160deg, rgba(78, 102, 126, 0.88), rgba(42, 62, 82, 0.92));
+}
+
+.phone-smart-stack .phone-weather-widget.is-snow {
+  background: linear-gradient(160deg, rgba(146, 174, 198, 0.88), rgba(92, 118, 142, 0.90));
+}
+
+.phone-smart-stack .phone-weather-widget.is-storm {
+  background: linear-gradient(160deg, rgba(64, 78, 104, 0.90), rgba(26, 36, 54, 0.94));
+}
+
+/* Reminders slide inside the Smart Stack: frosted iOS Liquid Glass card */
+.phone-reminders-widget {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  padding: 11px 12px 10px 10px;
+  color: #16161c;
+  background:
+    radial-gradient(125% 110% at 24% 0%, rgba(255, 255, 255, 0.90), rgba(255, 255, 255, 0.62) 56%, rgba(242, 244, 252, 0.78) 100%);
+  backdrop-filter: blur(22px) saturate(1.85);
+  -webkit-backdrop-filter: blur(22px) saturate(1.85);
+}
+
+.phone-reminders-widget.has-alert {
+  background:
+    radial-gradient(125% 110% at 20% 0%, rgba(255, 247, 237, 0.95), rgba(255, 236, 224, 0.82) 60%, rgba(252, 226, 214, 0.88) 100%);
+}
+
+:root[data-theme=dark] .phone-reminders-widget {
+  color: #f5f5f7;
+  background:
+    radial-gradient(125% 110% at 24% 0%, rgba(56, 58, 68, 0.84), rgba(28, 30, 38, 0.88) 65%, rgba(20, 22, 28, 0.92) 100%);
+}
+
+:root[data-theme=dark] .phone-reminders-widget.has-alert {
+  background:
+    radial-gradient(130% 110% at 18% 0%, rgba(120, 52, 32, 0.84), rgba(46, 24, 24, 0.90) 64%, rgba(28, 18, 20, 0.94) 100%);
+}
+
+.phone-reminders-widget-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.phone-reminders-widget-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #007aff;
+  min-width: 0;
+}
+
+.phone-reminders-widget.has-alert .phone-reminders-widget-title {
+  color: #d9481f;
+}
+
+:root[data-theme=dark] .phone-reminders-widget-title {
+  color: #5ac8fa;
+}
+
+:root[data-theme=dark] .phone-reminders-widget.has-alert .phone-reminders-widget-title {
+  color: #ff9f5a;
+}
+
+.phone-reminders-widget-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-reminders-widget-head > strong {
+  font-size: 20px;
+  line-height: 1;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+}
+
+.phone-reminders-widget-head > strong.is-alert {
+  color: #e03e2d;
+}
+
+:root[data-theme=dark] .phone-reminders-widget-head > strong.is-alert {
+  color: #ff6961;
+}
+
+.phone-reminders-widget-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.phone-reminders-widget-list li {
+  display: flex;
+  align-items: center;
+  gap: 4.5px;
+  min-width: 0;
+  padding: 3.5px 0;
+  border-bottom: 0.5px solid rgba(60, 60, 67, 0.14);
+}
+
+:root[data-theme=dark] .phone-reminders-widget-list li {
+  border-bottom-color: rgba(255, 255, 255, 0.10);
+}
+
+.phone-reminders-widget-list li:last-child {
+  border-bottom: 0;
+}
+
+.phone-reminders-widget-list li > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #007aff;
+}
+
+.phone-reminders-widget-list li.is-alert > i {
+  background: #ff453a;
+  box-shadow: 0 0 0 2px rgba(255, 69, 58, 0.24);
+}
+
+.phone-reminders-widget-list li.is-notice > i {
+  background: #ff9500;
+}
+
+.phone-reminders-widget-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.phone-reminders-widget-meta {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 650;
+  padding: 1.5px 4.5px;
+  border-radius: 999px;
+  color: rgba(20, 20, 26, 0.62);
+  background: rgba(120, 120, 128, 0.12);
+}
+
+.phone-reminders-widget-list li.is-alert .phone-reminders-widget-meta {
+  color: #c72c1c;
+  background: rgba(255, 69, 58, 0.16);
+}
+
+:root[data-theme=dark] .phone-reminders-widget-meta {
+  color: rgba(245, 245, 247, 0.72);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme=dark] .phone-reminders-widget-list li.is-alert .phone-reminders-widget-meta {
+  color: #ffb199;
+  background: rgba(255, 69, 58, 0.26);
+}
+
+.phone-reminders-widget-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  text-align: center;
+  color: rgba(24, 24, 30, 0.64);
+}
+
+:root[data-theme=dark] .phone-reminders-widget-empty {
+  color: rgba(245, 245, 247, 0.72);
+}
+
+.phone-reminders-widget-empty svg {
+  color: #34c759;
+  margin-bottom: 2px;
+}
+
+.phone-reminders-widget-empty span {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.phone-reminders-widget-empty small {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+/* iOS Smart Stack vertical right-edge pager pill */
+.phone-smart-stack-dots {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3.5px;
+  padding: 3.5px 2px;
+  border-radius: 999px;
+  background: rgba(18, 22, 34, 0.24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0.68;
+  transition: opacity 180ms ease, background 180ms ease;
+}
+
+.phone-smart-stack:is(:hover, :focus-visible, .has-api-alert) .phone-smart-stack-dots {
+  opacity: 1;
+  background: rgba(18, 22, 34, 0.36);
+}
+
+.phone-smart-stack-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.48);
+  transition: height 220ms cubic-bezier(.22, 1, .36, 1), background 200ms ease;
+}
+
+.phone-smart-stack-dots i.is-active {
+  height: 11px;
+  background: #ffffff;
+}
+
+.phone-smart-stack-dots i.is-alert {
+  background: #ff6961;
+  box-shadow: 0 0 6px rgba(255, 105, 97, 0.85);
+}
+
+.phone-smart-stack-alert-dot {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff453a;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 2px 6px rgba(255, 69, 58, 0.6);
+}
+
+.phone-smart-stack-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.phone-smart-stack-caption-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ff453a;
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-shadow: none;
+  box-shadow: 0 1px 4px rgba(255, 69, 58, 0.45);
+}
+
+/* ==========================================================================
+   In-Phone Fullscreen Reminders Page
+   ========================================================================== */
+.phone-app-page.phone-reminders-page {
+  background: var(--ios-content, #f2f2f7);
+  color: var(--ios-label, #141418);
+}
+
+.phone-app-page.phone-reminders-page .phone-app-page-title {
+  color: var(--ios-label, #141418);
+}
+
+.chat-device-screen:is(.is-phone-home, .is-lock-screen):has(.phone-reminders-page) .chat-phone-status,
+.chat-device-screen:has(.phone-reminders-page) .chat-phone-status {
+  background: var(--ios-content) !important;
+  --wx-battery-knockout: var(--ios-content);
+}
+
+.chat-device-screen:is(.is-phone-home, .is-lock-screen):has(.phone-reminders-page) .chat-phone-status :is(span, div, button),
+.chat-device-screen:has(.phone-reminders-page) .chat-phone-status :is(span, div, button) {
+  color: var(--ios-label) !important;
+}
+
+.chat-device-screen:is(.is-phone-home, .is-lock-screen):has(.phone-reminders-page) .chat-home-indicator,
+.chat-device-screen:has(.phone-reminders-page) .chat-home-indicator {
+  background: var(--ios-content);
+}
+
+.chat-device-screen:is(.is-phone-home, .is-lock-screen):has(.phone-reminders-page) .chat-home-indicator span,
+.chat-device-screen:has(.phone-reminders-page) .chat-home-indicator span {
+  background: var(--ios-label);
+}
+
+.phone-reminders-page .phone-app-back {
+  color: var(--ios-label);
+  background: var(--ios-glass-bg-elevated, rgba(255, 255, 255, 0.65));
+  border-color: var(--ios-glass-rim-stroke, rgba(15, 23, 42, 0.1));
+}
+
+.phone-reminders-page .phone-app-back svg.is-spinning {
+  animation: phone-gallery-spin 700ms linear infinite;
+}
+
+.phone-reminders-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  scrollbar-width: thin;
+}
+
+.phone-reminders-error {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: rgba(255, 69, 58, 0.14);
+  color: #d92d20;
+  font-size: 12px;
+}
+
+.phone-reminders-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.phone-reminders-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.phone-reminders-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.phone-reminders-section-title h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ios-secondary);
+  letter-spacing: 0.01em;
+}
+
+.phone-reminders-section-title .is-alert-icon { color: #ff453a; }
+.phone-reminders-section-title .is-ok-icon { color: #34c759; }
+.phone-reminders-section-title .is-notice-icon { color: #ff9500; }
+.phone-reminders-section-title .is-schedule-icon { color: #5856d6; }
+.phone-reminders-section-title .is-todo-icon { color: #007aff; }
+
+.phone-reminders-clear-btn {
+  border: 0;
+  background: transparent;
+  color: var(--wx-accent, #007aff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 8px;
+}
+
+.phone-reminders-clear-btn:hover {
+  background: rgba(0, 122, 255, 0.1);
+}
+
+.phone-reminders-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phone-reminders-alert-card {
+  padding: 13px 14px;
+  border-radius: 20px;
+  background: var(--ios-surface);
+  border: 1px solid rgba(255, 69, 58, 0.24);
+  box-shadow: 0 4px 14px rgba(255, 69, 58, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.phone-reminders-alert-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.phone-reminders-alert-identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.phone-reminders-alert-identity strong {
+  font-size: 14.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-reminders-alert-identity small {
+  font-size: 11px;
+  color: var(--ios-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-reminders-alert-pill {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #c82b1d;
+  background: rgba(255, 69, 58, 0.14);
+}
+
+:root[data-theme=dark] .phone-reminders-alert-pill {
+  color: #ffb199;
+  background: rgba(255, 69, 58, 0.25);
+}
+
+.phone-reminders-alert-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ios-label);
+}
+
+.phone-reminders-alert-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--ios-secondary);
+}
+
+.phone-reminders-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.phone-reminders-alert-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--ios-fill);
+  color: var(--ios-label);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.phone-reminders-alert-actions button.is-primary {
+  background: #ff453a;
+  color: #fff;
+}
+
+.phone-reminders-alert-actions button.is-dismiss {
+  margin-left: auto;
+  color: var(--ios-secondary);
+}
+
+.phone-reminders-ok-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--ios-surface);
+  color: var(--ios-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.phone-reminders-ok-card svg {
+  color: #34c759;
+  flex-shrink: 0;
+}
+
+.phone-reminders-card-group {
+  border-radius: 20px;
+  background: var(--ios-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.phone-reminders-notice-card {
+  padding: 12px 14px;
+  border-bottom: 0.5px solid var(--wx-border-light);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.phone-reminders-notice-card:last-child {
+  border-bottom: 0;
+}
+
+.phone-reminders-notice-copy small {
+  display: block;
+  font-size: 11px;
+  color: var(--ios-secondary);
+  margin-bottom: 2px;
+}
+
+.phone-reminders-notice-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.phone-reminders-notice-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.phone-reminders-notice-actions button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--ios-fill);
+  color: var(--ios-label);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.phone-reminders-notice-actions button.is-primary {
+  background: var(--wx-accent, #007aff);
+  color: #fff;
+}
+
+.phone-reminders-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 0.5px solid var(--wx-border-light);
+}
+
+.phone-reminders-row:last-child {
+  border-bottom: 0;
+}
+
+.phone-reminders-row-icon {
+  color: #5856d6;
+  flex-shrink: 0;
+}
+
+.phone-reminders-row-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phone-reminders-row-copy > span {
+  font-size: 13.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.phone-reminders-row-copy > small {
+  font-size: 11px;
+  color: var(--ios-secondary);
+}
+
+.phone-reminders-check {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--wx-accent, #007aff);
+  background: transparent;
+  color: transparent;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.phone-reminders-check:hover {
+  background: var(--wx-accent, #007aff);
+  color: #fff;
+}
+
+.phone-reminders-row-delete {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ios-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.phone-reminders-row-delete:hover {
+  background: rgba(255, 69, 58, 0.12);
+  color: #ff453a;
+}
+
+.phone-reminders-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 14px;
+  border-radius: 18px;
+  background: var(--ios-surface);
+}
+
+.phone-reminders-add input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ios-label);
+  font-size: 13px;
+  user-select: text;
+}
+
+.phone-reminders-add input::placeholder {
+  color: var(--ios-secondary);
+}
+
+.phone-reminders-add button {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--wx-accent, #007aff);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.phone-reminders-add button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.phone-reminders-muted {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--ios-surface);
+  color: var(--ios-secondary);
+  font-size: 12.5px;
+}
+
+@container (max-height: 670px) {
+  .phone-reminders-widget { padding: 9px 15px 9px 10px; }
+  .phone-reminders-widget-head { margin-bottom: 4px; }
+  .phone-reminders-widget-head > strong { font-size: 17px; }
+  .phone-reminders-widget-list { gap: 3px; }
+  .phone-reminders-widget-list li { padding: 2px 0; }
+  .phone-reminders-widget-text { font-size: 10.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-smart-stack,
+  .phone-smart-stack-track,
+  .phone-smart-stack-slide,
+  .phone-smart-stack-dots,
+  .phone-smart-stack-dots i {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .phone-reminders-widget {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: #f7f7fb;
+  }
+  :root[data-theme=dark] .phone-reminders-widget {
+    background: #1c1c20;
+  }
+}

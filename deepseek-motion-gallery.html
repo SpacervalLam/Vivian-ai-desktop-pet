@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeepSeek 桌宠 · 全动作动态预览</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d1016; --card:#171b24; --edge:#272d3a; --text:#e7eaf1; --muted:#98a1b5; --accent:#4D6BFE; --native:#4ade80; --sheet:#fbbf24; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px 28px 56px; background:var(--bg); color:var(--text); font:14px/1.5 "Segoe UI",system-ui,sans-serif; }
+  h1 { font-size:22px; margin:0 0 4px; letter-spacing:.3px; }
+  .sub { color:var(--muted); margin:0 0 18px; font-size:13px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:20px; }
+  button { background:var(--card); color:var(--text); border:1px solid var(--edge); border-radius:8px; padding:6px 13px; cursor:pointer; font:inherit; transition:border-color .15s, background .15s; }
+  button:hover { border-color:var(--accent); }
+  button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .sep { width:1px; height:22px; background:var(--edge); margin:0 4px; }
+  .legend { margin-left:auto; display:flex; gap:14px; color:var(--muted); font-size:12px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; }
+  main { display:grid; grid-template-columns:repeat(auto-fill,minmax(205px,1fr)); gap:14px; }
+  article { background:var(--card); border:1px solid var(--edge); border-radius:12px; padding:12px 10px 10px; text-align:center; cursor:pointer; transition:border-color .15s, transform .12s; }
+  article:hover { border-color:var(--accent); transform:translateY(-1px); }
+  .stage { width:100%; aspect-ratio:1; max-height:185px; margin:0 auto 8px; border-radius:10px; overflow:hidden; display:grid; place-items:center; }
+  body.bg-check .stage {
+    background:linear-gradient(45deg,#232936 25%,transparent 25%,transparent 75%,#232936 75%),
+               linear-gradient(45deg,#232936 25%,#1b202b 25%,#1b202b 75%,#232936 75%);
+    background-size:20px 20px; background-position:0 0,10px 10px;
+  }
+  body.bg-dark .stage { background:#14161e; }
+  body.bg-light .stage { background:#edf1f7; }
+  .stage img, .sprite { width:100%; height:100%; object-fit:contain; background-repeat:no-repeat; }
+  .title { font-size:14px; font-weight:600; }
+  .code { color:var(--muted); font-size:11px; font-family:ui-monospace,Consolas,monospace; }
+  .meta { color:var(--muted); font-size:11px; margin-top:2px; }
+  .badges { display:flex; gap:5px; justify-content:center; margin-top:6px; flex-wrap:wrap; }
+  .badge { display:inline-block; font-size:10px; padding:1px 6px; border-radius:999px; border:1px solid currentColor; }
+  .native { color:var(--native); } .sheet { color:var(--sheet); } .loop-tag { color:#93c5fd; } .once-tag { color:#c4b5fd; }
+  .err { color:#f87171; font-size:11px; margin-top:4px; }
+</style>
+</head>
+<body class="bg-dark">
+  <h1>DeepSeek 桌宠 · 全动作动态预览</h1>
+  <p class="sub" id="sub"></p>
+  <div class="bar">
+    <button data-filter="all" class="on">全部</button>
+    <button data-filter="native">原生动图 WebP</button>
+    <button data-filter="sheet">雪碧图</button>
+    <span class="sep"></span>
+    <button data-bg="dark" class="on">深色底</button>
+    <button data-bg="light">浅色底</button>
+    <button data-bg="check">棋盘格</button>
+    <span class="sep"></span>
+    <button id="slow">0.5× 慢放（雪碧图）</button>
+    <button id="restart">↻ 全部从头播放</button>
+    <div class="legend"><span><i class="dot" style="background:var(--native)"></i>原生动图（点击卡片重播）</span><span><i class="dot" style="background:var(--sheet)"></i>雪碧图逐帧</span></div>
+  </div>
+  <main id="grid"></main>
+<script>
+const MOTIONS = [{"name": "angry", "label": "生气", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-angry-animated.webp", "frames": 24, "durationMs": 1008, "loop": false}, {"name": "busy-loop", "label": "忙碌-看手机", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-busy-loop-animated.webp", "frames": 20, "durationMs": 840, "loop": true}, {"name": "busy-out", "label": "忙碌-收起手机", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-busy-out-animated.webp", "frames": 20, "durationMs": 840, "loop": false}, {"name": "drag", "label": "拎起", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-drag-animated.webp", "frames": 80, "durationMs": 3335, "loop": true}, {"name": "float", "label": "悬浮", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-float-animated.webp", "frames": 108, "durationMs": 4500, "loop": true}, {"name": "happy", "label": "开心", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-happy-animated.webp", "frames": 120, "durationMs": 2520, "loop": false}, {"name": "idle", "label": "idle", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-idle-animated.webp", "frames": 96, "durationMs": 4000, "loop": true}, {"name": "land", "label": "落地", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-land-animated.webp", "frames": 23, "durationMs": 958, "loop": false}, {"name": "listen", "label": "聆听", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-listen-animated.webp", "frames": 23, "durationMs": 958, "loop": true}, {"name": "look", "label": "四处张望", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-look-animated.webp", "frames": 16, "durationMs": 2460, "loop": true}, {"name": "remind", "label": "温和提醒", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-remind-animated.webp", "frames": 41, "durationMs": 1709, "loop": false}, {"name": "sleep", "label": "睡着", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-sleep-animated.webp", "frames": 16, "durationMs": 1008, "loop": false}, {"name": "smug", "label": "得意", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-smug-animated.webp", "frames": 28, "durationMs": 1176, "loop": false}, {"name": "sulk", "label": "闹别扭", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-sulk-animated.webp", "frames": 24, "durationMs": 1008, "loop": false}, {"name": "talk", "label": "说话", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-talk-animated.webp", "frames": 8, "durationMs": 332, "loop": true}, {"name": "tap", "label": "被戳", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-tap-animated.webp", "frames": 12, "durationMs": 499, "loop": false}, {"name": "think", "label": "思考", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-think-animated.webp", "frames": 36, "durationMs": 1512, "loop": false}, {"name": "thinking", "label": "思考中", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-thinking-animated.webp", "frames": 36, "durationMs": 1512, "loop": true}, {"name": "tired", "label": "累了", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-tired-animated.webp", "frames": 24, "durationMs": 1248, "loop": false}, {"name": "wake", "label": "醒来", "kind": "native", "src": "character-packs/deepseek/assets/chibi/deepseek-wake-animated.webp", "frames": 24, "durationMs": 1104, "loop": false}, {"name": "busy-in", "label": "忙碌-掏出手机", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-busy-in-sheet.webp", "cols": 4, "rows": 5, "frames": 20, "durations": [42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42], "durationMs": 840, "loop": false}, {"name": "cast", "label": "施法", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-cast-sheet.webp", "cols": 4, "rows": 6, "frames": 24, "durations": [42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42], "durationMs": 1008, "loop": false}, {"name": "edge", "label": "贴边", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-edge-sheet.webp", "cols": 4, "rows": 4, "frames": 16, "durations": [70, 70, 80, 80, 90, 90, 90, 90, 110, 110, 120, 120, 150, 150, 200, 200], "durationMs": 1820, "loop": false}, {"name": "lean-left", "label": "倚靠 · 左", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-lean-left-sheet.webp", "cols": 4, "rows": 4, "frames": 16, "durations": [70, 70, 80, 80, 90, 90, 90, 90, 110, 110, 120, 120, 150, 150, 200, 200], "durationMs": 1820, "loop": false}, {"name": "lean-right", "label": "倚靠 · 右", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-lean-right-sheet.webp", "cols": 4, "rows": 4, "frames": 16, "durations": [70, 70, 80, 80, 90, 90, 90, 90, 110, 110, 120, 120, 150, 150, 200, 200], "durationMs": 1820, "loop": false}, {"name": "spin", "label": "原地转圈", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-turn-left-sheet.webp", "cols": 4, "rows": 5, "frames": 20, "durations": [42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42], "durationMs": 840, "loop": false}, {"name": "turn", "label": "转身", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-turn-front-sheet.webp", "cols": 4, "rows": 2, "frames": 8, "durations": [36, 34, 34, 34, 34, 34, 32, 32], "durationMs": 270, "loop": false}, {"name": "walk", "label": "走动", "kind": "sheet", "src": "character-packs/deepseek/assets/chibi/deepseek-walk-left-sheet.webp", "cols": 4, "rows": 5, "frames": 20, "durations": [42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42], "durationMs": 840, "loop": true}];
+const grid = document.getElementById('grid');
+let currentFilter = 'all';
+let slowMode = false;
+let timers = [];
+
+const counts = MOTIONS.reduce((a, m) => (a[m.kind] = (a[m.kind] || 0) + 1, a), {});
+document.getElementById('sub').textContent =
+  `${MOTIONS.length} 个动作 · 原生动图 ${counts.native || 0} · 雪碧图 ${counts.sheet || 0} · 点击任意卡片可单独重播`;
+
+function clearTimers() {
+  timers.forEach(t => clearTimeout(t));
+  timers = [];
+}
+
+function playSheet(sprite, item) {
+  let frame = 0;
+  const tick = () => {
+    const col = frame % item.cols;
+    const row = Math.floor(frame / item.cols) % item.rows;
+    const x = item.cols > 1 ? (col / (item.cols - 1)) * 100 : 0;
+    const y = item.rows > 1 ? (row / (item.rows - 1)) * 100 : 0;
+    sprite.style.backgroundPosition = `${x}% ${y}%`;
+    const baseDelay = item.durations[frame] ?? 42;
+    const delay = slowMode ? baseDelay * 2 : baseDelay;
+    frame++;
+    let pause = 0;
+    if (frame >= item.frames) {
+      frame = 0;
+      if (!item.loop) pause = 750;
+    }
+    const id = setTimeout(tick, delay + pause);
+    timers.push(id);
+    sprite._timer = id;
+  };
+  tick();
+}
+
+function render() {
+  clearTimers();
+  grid.innerHTML = '';
+  const bust = Date.now();
+  for (const item of MOTIONS) {
+    if (currentFilter !== 'all' && item.kind !== currentFilter) continue;
+    const card = document.createElement('article');
+    const stage = document.createElement('div');
+    stage.className = 'stage';
+
+    if (item.kind === 'native') {
+      const img = document.createElement('img');
+      img.src = `${item.src}?t=${bust}`;
+      img.alt = item.label;
+      img.onerror = () => {
+        const e = document.createElement('div');
+        e.className = 'err';
+        e.textContent = '加载失败: ' + item.src;
+        card.appendChild(e);
+      };
+      stage.appendChild(img);
+      card.onclick = () => { img.src = `${item.src}?t=${Date.now()}`; };
+    } else {
+      const sprite = document.createElement('div');
+      sprite.className = 'sprite';
+      sprite.style.backgroundImage = `url("${item.src}?t=${bust}")`;
+      sprite.style.backgroundSize = `${item.cols * 100}% ${item.rows * 100}%`;
+      playSheet(sprite, item);
+      stage.appendChild(sprite);
+      card.onclick = () => { clearTimeout(sprite._timer); playSheet(sprite, item); };
+    }
+
+    const title = document.createElement('div');
+    title.className = 'title';
+    title.textContent = item.label;
+    const code = document.createElement('div');
+    code.className = 'code';
+    code.textContent = item.name;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = `${item.frames} 帧 · ${(item.durationMs / 1000).toFixed(2)}s` + (item.cols ? ` · ${item.cols}×${item.rows}` : '');
+    const badges = document.createElement('div');
+    badges.className = 'badges';
+    const b1 = document.createElement('span');
+    b1.className = `badge ${item.kind}`;
+    b1.textContent = item.kind === 'native' ? '动态 WebP' : '雪碧图';
+    const b2 = document.createElement('span');
+    b2.className = `badge ${item.loop ? 'loop-tag' : 'once-tag'}`;
+    b2.textContent = item.loop ? '循环' : '单次';
+    badges.append(b1, b2);
+
+    card.append(stage, title, code, meta, badges);
+    grid.appendChild(card);
+  }
+}
+
+render();
+
+document.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-filter]').forEach(x => x.classList.toggle('on', x === b));
+  currentFilter = b.dataset.filter;
+  render();
+});
+document.querySelectorAll('[data-bg]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-bg]').forEach(x => x.classList.toggle('on', x === b));
+  document.body.className = 'bg-' + b.dataset.bg;
+});
+document.getElementById('slow').onclick = (e) => {
+  slowMode = !slowMode;
+  e.currentTarget.classList.toggle('on', slowMode);
+  render();
+};
+document.getElementById('restart').onclick = () => render();
+</script>
+</body>
+</html>

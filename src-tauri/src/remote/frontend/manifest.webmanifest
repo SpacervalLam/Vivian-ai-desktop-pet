@@ -1,0 +1,11 @@
+{
+  "name": "Vivian",
+  "short_name": "Vivian",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7F7FC",
+  "theme_color": "#F7F7FC",
+  "icons": [
+    { "src": "/app-icon.webp", "sizes": "512x512", "type": "image/webp" }
+  ]
+}
