@@ -46,7 +46,10 @@ pub fn report() -> serde_json::Value { LEDGER.lock().report() }
 pub struct ChatTiming { id: String, start: u64 }
 tokio::task_local! { static CHAT_TIMING: ChatTiming; }
 pub async fn scope_chat<F: std::future::Future>(id: String, work: F) -> F::Output {
-    CHAT_TIMING.scope(ChatTiming { id, start: now_ms() }, work).await
+    scope_chat_since(id, now_ms(), work).await
+}
+pub(crate) async fn scope_chat_since<F: std::future::Future>(id: String, start: u64, work: F) -> F::Output {
+    CHAT_TIMING.scope(ChatTiming { id, start }, work).await
 }
 pub fn capture_chat() -> Option<ChatTiming> { CHAT_TIMING.try_with(Clone::clone).ok() }
 pub fn mark_chat(stage: &str) { if let Some(timing) = capture_chat() { timing.mark(stage); } }

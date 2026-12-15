@@ -936,7 +936,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         && presenceModeRef.current !== 'rest' && presenceModeRef.current !== 'offline');
     }, [startBusy]);
 
-    /** 倚靠帧按手掌标记对齐墙面；退出时倒放起身。 */
+    /** 倚靠逐帧对齐可见轮廓，退出时倒放起身。 */
     const beginLean = useCallback((holdMs = leanHoldMs(), wall?: ChibiDirection,
       onHold?: () => void, onLeave?: () => void) => {
       const spec = resolveMotion('lean', characterId);
@@ -965,14 +965,14 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             unlisten = await win.onMoved(({ payload }) => { leftWall ||= payload.x !== position.x; });
 
             const source = sheetUrl(spec, characterId, direction);
-            if (!await sheetLoader.load(source) || (await win.outerPosition()).x !== position.x || interrupted()) return false;
+            if (!await sheetLoader.load(source, true) || (await win.outerPosition()).x !== position.x || interrupted()) return false;
             const stageWidth = stageRef.current?.getBoundingClientRect().width;
             if (!stageWidth) return false;
             const windowWidth = size.width / monitor.scaleFactor;
             const stageLeft = (windowWidth - stageWidth) / 2;
             const edge = direction === 'left' ? 0 : windowWidth;
             const target = (edge - stageLeft) * 100 / stageWidth;
-            const offsets = wallLeanOffsets(spec, characterId, direction, target);
+            const offsets = wallLeanOffsets(spec, characterId, direction, target, sheetLoader.image(source));
             if (!offsets) return false;
             leanOffsetRef.current = { token, offsets };
           }

@@ -43,7 +43,7 @@ try {
       path === 'react/jsx-runtime' ? `export const jsx=(type,props)=>({type,props}),jsxs=jsx;` :
       path.endsWith('characterContext') ? `export const getCharacterId=()=> 'nana';` :
       path.endsWith('useAppStore') ? `export const useAppStore=s=>s(globalThis.__roamPet.store);useAppStore.getState=()=>globalThis.__roamPet.store;` :
-      path.endsWith('sheetLoader') ? `export class SheetLoader {load(){return Promise.resolve(true)} isReady(){return true} clear(){} }` :
+      path.endsWith('sheetLoader') ? `export class SheetLoader {image(){} load(){return Promise.resolve(true)} isReady(){return true} clear(){} }` :
       path.endsWith('useDesktopPhysics') ? `export const useDesktopPhysics=()=>({airborne:false,error:false});` :
       path.endsWith('slideTrack') ? `export const runSlide=async o=>{if(o.shouldAbort())return false;await o.apply(o.toX,o.toY);globalThis.__roamPet.afterSlideWrite?.();return !o.shouldAbort()};` :
       path.endsWith('/event') ? `export const listen=async(name,handler)=>{const listeners=globalThis.__roamPet.listeners;listeners.set(name,handler);return()=>listeners.delete(name)};` :

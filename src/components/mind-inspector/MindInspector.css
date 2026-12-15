@@ -664,22 +664,17 @@
 .mind-inspector-root :is(select, optgroup) { font-family: inherit; }
 
 .mind-inspector-root .workbench-root button:focus-visible,
-.mind-inspector-root .workbench-root [role="button"]:focus-visible,
-.mind-inspector-root .workbench-root textarea:focus-visible,
-.mind-inspector-root .workbench-root input:focus-visible {
+.mind-inspector-root .workbench-root [role="button"]:focus-visible {
   outline: 2px solid var(--codex-accent);
   outline-offset: 2px;
 }
 
-/* 例外：工作页里「装在一张纸卡片里的输入框」不画这圈 accent 描边。
-   它们本身就是卡片的一块内里，焦点提示已经由更合适的东西承担——
-   `.codex-composer` 有 `:focus-within`（描边 + 阴影），
-   `.codex-pinned-input` / `-select` 有 `:focus { border-color }`。
-   再加一圈 2px accent 就像卡片里凭空多出一个蓝框（手账主题的 accent 是印章青蓝，
-   看着尤其像浏览器默认焦点框）。选择器要压过上面那条（0,3,1），故多带一层类。 */
-.mind-inspector-root .workbench-root .codex-composer-textarea:focus-visible,
-.mind-inspector-root .workbench-root .codex-pinned-input:focus-visible,
-.mind-inspector-root .workbench-root .codex-pinned-select:focus-visible {
+.mind-inspector-root .workbench-root textarea:focus,
+.mind-inspector-root .workbench-root textarea:focus-visible,
+.mind-inspector-root .workbench-root input:focus,
+.mind-inspector-root .workbench-root input:focus-visible,
+.mind-inspector-root .workbench-root select:focus,
+.mind-inspector-root .workbench-root select:focus-visible {
   outline: none;
 }
 

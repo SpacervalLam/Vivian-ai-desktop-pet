@@ -26,7 +26,7 @@
 /* 页面顶部只保留操作控件（搜索 / 分段 / 刷新），不再渲染大标题与标语。 */
 .record-planner .record-planner-modes { align-self: flex-start; flex-shrink: 0; margin-bottom: 14px; }
 .record-memory .memory-page-actions { justify-content: flex-end; margin-bottom: 14px; }
-.record-page :is(button, input, select, textarea):focus-visible {
+.record-page button:focus-visible {
   outline: 2px solid var(--claude-clay);
   outline-offset: 2px;
 }

@@ -7,6 +7,7 @@ import InputDialog from './InputDialog';
 interface InputConfig { character_id: string; broadcast: boolean; auto_voice: boolean }
 
 const BLUR_CLOSE_DELAY_MS = 120;
+const FOCUS_SETTLE_MS = 300;
 
 let inputFreezeTimer: number | null = null;
 let inputBlurTimer: number | null = null;
@@ -45,40 +46,34 @@ export default function QuickInputWindow() {
   }, []);
   useEffect(() => {
     let disposed = false;
+    let canDismiss = false;
+    // First open configures before show, reuse can focus before configure.
+    // Require a stable foreground window before treating blur as dismissal.
+    const checkFocus = (activating: boolean) => {
+      const seq = ++inputSessionSeq;
+      cancelInputBlur();
+      if (activating) canDismiss = false;
+      inputBlurTimer = window.setTimeout(async () => {
+        inputBlurTimer = null;
+        const active = await invoke<boolean>('is_quick_input_foreground').catch(() => null);
+        if (disposed || seq !== inputSessionSeq || active === null) return;
+        if (activating) canDismiss = active;
+        else if (!active) close();
+      }, activating ? FOCUS_SETTLE_MS : BLUR_CLOSE_DELAY_MS);
+    };
     const cleanups: Array<() => void> = [];
     void (async () => {
       const configured = await listen<InputConfig>('quick_input:configure', event => {
-        inputSessionSeq += 1;
-        cancelInputBlur();
+        if (disposed) return;
+        checkFocus(true);
         cancelInputFreeze();
-        if (!disposed) setConfig(event.payload);
+        setConfig(event.payload);
       });
       if (disposed) { configured(); return; }
       cleanups.push(configured);
       const focused = await getCurrentWindow().onFocusChanged(({ payload }) => {
         if (disposed) return;
-        if (payload) {
-          cancelInputBlur();
-          return;
-        }
-        // Global-hotkey activation on Windows can emit a transient blur while
-        // foreground focus settles. Debounce briefly and confirm with the OS
-        // foreground window before dismissing.
-        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-          cancelInputBlur();
-          const seq = inputSessionSeq;
-          inputBlurTimer = window.setTimeout(() => {
-            inputBlurTimer = null;
-            if (disposed || inputSessionSeq !== seq) return;
-            void invoke<boolean>('is_quick_input_foreground')
-              .catch(() => false)
-              .then(isForeground => {
-                if (!disposed && inputSessionSeq === seq && !isForeground) close();
-              });
-          }, BLUR_CLOSE_DELAY_MS);
-        } else {
-          close();
-        }
+        if (payload || canDismiss) checkFocus(payload);
       });
       if (disposed) { focused(); return; }
       cleanups.push(focused);

@@ -30,7 +30,11 @@ export class SheetLoader {
     return this.images.has(source);
   }
 
-  load(source: string): Promise<boolean> {
+  image(source: string): HTMLImageElement | undefined {
+    return this.images.get(source);
+  }
+
+  load(source: string, readable = false): Promise<boolean> {
     if (!source) return Promise.resolve(false);
     if (this.failed.has(source)) return Promise.resolve(false);
     const cached = this.images.get(source);
@@ -42,6 +46,7 @@ export class SheetLoader {
     const pending = this.pending.get(source);
     if (pending) return pending.promise;
     const image = new Image();
+    if (readable) image.crossOrigin = 'anonymous';
     let settle!: (ready: boolean) => void;
     const promise = new Promise<boolean>((resolve) => { settle = resolve; });
     let settled = false;

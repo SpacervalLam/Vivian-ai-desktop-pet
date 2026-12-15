@@ -5,7 +5,8 @@
 .embedded-browser button { cursor: pointer; border: 1px solid var(--browser-line); border-radius: 7px; background: var(--browser-surface); padding: 6px 9px; transition: background .15s, color .15s; }
 .embedded-browser button:disabled { opacity: .32; cursor: default; }
 .embedded-browser button:hover:not(:disabled) { background: var(--browser-hover); }
-.embedded-browser button:focus-visible, .embedded-browser input:focus-visible { outline: 2px solid var(--codex-accent, #ab8058); outline-offset: 2px; }
+.embedded-browser button:focus-visible { outline: 2px solid var(--codex-accent, #ab8058); outline-offset: 2px; }
+.embedded-browser input:focus, .embedded-browser input:focus-visible { outline: none; border-color: var(--codex-accent, #ab8058); }
 .embedded-browser svg { flex-shrink: 0; }
 .embedded-browser kbd { font: inherit; font-size: 10px; color: var(--browser-muted); white-space: nowrap; }
 .embedded-browser-tabs { display: flex; overflow-x: auto; gap: 4px; flex: 0 0 32px; height: 32px; }

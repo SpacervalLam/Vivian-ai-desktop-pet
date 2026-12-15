@@ -431,12 +431,11 @@ fn present_listeners(state: &AppState) -> Vec<String> {
     ids
 }
 
-async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str, visual_evidence: Option<&str>) -> crate::spoken_turn::Plan {
+async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str, visual_evidence: Option<&str>, utterance_id: &str, plain_text: bool) -> crate::spoken_turn::Plan {
     use crate::providers::base::{LLMRequest, ProviderCallOptions, RequestBudget};
     use crate::spoken_turn::Plan;
     use crate::types::response::ChatMessage;
 
-    let Some(router) = state.model_router.read().clone() else { return Plan::fallback(listeners, None); };
     let (roster, room): (Vec<_>, Vec<_>) = {
         let characters = state.characters.read();
         let mut roster = Vec::new();
@@ -447,6 +446,16 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
             if present { room.push(pet.brain.clone()); }
         }
         (roster, room)
+    };
+    if plain_text {
+        if let Some(plan) = Plan::direct_chat(message, &roster) {
+            tracing::info!(utterance_id, ?listeners, "[SpokenTurn] direct chat");
+            return plan;
+        }
+    }
+    let Some(router) = state.model_router.read().clone() else {
+        tracing::warn!(utterance_id, ?listeners, reason = "no_router", "[SpokenTurn] assignment fallback");
+        return Plan::fallback(listeners, None);
     };
     let history = room.iter().map(|brain| {
         brain.dialogue.get_history_filtered_by_channel(Some("broadcast"))
@@ -492,13 +501,23 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
     let result = tokio::time::timeout_at(budget.deadline(), router.scope_call_options(
         ProviderCallOptions { request_budget: Some(budget), ..Default::default() }, router.generate(request)
     )).await;
-    let plan = result.ok().and_then(Result::ok)
-        .and_then(|text| crate::brain::json_parser::JsonParser::parse_single(&text).ok())
-        .and_then(|value| Plan::from_judgment(&value, listeners, previous_speaker.as_deref()));
-    if plan.is_none() {
-        tracing::warn!("[SpokenTurn] assignment unavailable, allowing one conversational reply");
-    }
-    plan.unwrap_or_else(|| Plan::fallback(listeners, previous_speaker.as_deref()))
+    let plan = result.map_err(|_| "timeout")
+        .and_then(|response| response.map_err(|_| "provider_error"))
+        .and_then(|text| crate::brain::json_parser::JsonParser::parse_single(&text).map_err(|_| "invalid_json"))
+        .and_then(|value| {
+            let plan = Plan::from_judgment(&value, listeners, previous_speaker.as_deref())
+                .ok_or("invalid_plan")?;
+            // Keep task text and conversation content out of routing diagnostics.
+            let actors: Vec<_> = value["assignments"].as_array().into_iter().flatten()
+                .map(|assignment| assignment["actor"].as_str()).collect();
+            tracing::info!(utterance_id, ?listeners, ?previous_speaker, mode = %value["mode"],
+                speakers = %value["speakers"], ?actors, "[SpokenTurn] model judgment");
+            Ok(plan)
+        });
+    plan.unwrap_or_else(|reason| {
+        tracing::warn!(utterance_id, ?listeners, ?previous_speaker, reason, "[SpokenTurn] assignment fallback");
+        Plan::fallback(listeners, previous_speaker.as_deref())
+    })
 }
 
 fn remember_public_input(state: &AppState, id: &str, user_id: &str, message: &str,
@@ -528,6 +547,7 @@ pub(crate) async fn send_spoken_turn(
         let _ = app.emit("chat:config_error", json!({"reason":"no_main_api","channel":"broadcast"}));
         return Err("主 LLM API 未配置".into());
     }
+    let received_ms = crate::voice_diagnostics::now_ms();
     let listeners = present_listeners(state);
     if listeners.is_empty() { return Err("当前没有在场角色，可以通过微信留言".into()); }
     if visual_evidence.is_none() {
@@ -542,8 +562,23 @@ pub(crate) async fn send_spoken_turn(
     for id in &listeners {
         let _ = app.emit("chat:user_message", json!({"content":message,"timestamp":timestamp_text,"character_id":id,"channel":"broadcast"}));
     }
-    let plan = plan_spoken_turn(state, &listeners, &message, visual_evidence).await;
+    use crate::pipeline::steps::fast_semantic_step::{SpokenAnalysis, SPOKEN_ANALYSIS};
+    let started = std::time::Instant::now();
+    let plain_text = file_metadata.is_none() && visual_evidence.is_none();
+    // Never speculate across different embedding configurations or send to extra providers.
+    let analysis = plain_text.then(|| {
+        let characters = state.characters.read();
+        let shared = characters.get(&listeners[0])?.brain.fast_semantic.clone()?;
+        for id in &listeners[1..] {
+            if !Arc::ptr_eq(&shared, characters.get(id)?.brain.fast_semantic.as_ref()?) {
+                return None;
+            }
+        }
+        Some(shared)
+    }).flatten().and_then(|shared| SpokenAnalysis::start(shared, &message));
+    let plan = plan_spoken_turn(state, &listeners, &message, visual_evidence, &user_id, plain_text).await;
     tracing::info!(utterance_id = user_id, responders = ?listeners.iter().filter(|id| plan.responds(id)).collect::<Vec<_>>(),
+        assignment_ms = started.elapsed().as_millis() as u64, semantic_started = analysis.is_some(),
         conversation = matches!(plan, crate::spoken_turn::Plan::Conversation { .. }), "[SpokenTurn] dispatched");
     for id in &listeners {
         if !plan.responds(id) {
@@ -551,7 +586,7 @@ pub(crate) async fn send_spoken_turn(
         }
     }
     let heard_replies = parking_lot::Mutex::new(Vec::new());
-    let results = crate::spoken_turn::dispatch(plan, |id, required, role| {
+    let dispatch = crate::spoken_turn::dispatch(plan, |id, required, role| {
         let context = crate::spoken_turn::Context::new(user_id.clone(), id.clone(),
             uuid::Uuid::new_v4().to_string(), required, heard_replies.lock().clone(), role)
             .with_input(timestamp.timestamp_millis(), file_metadata.clone()).with_room(listeners.clone());
@@ -563,8 +598,9 @@ pub(crate) async fn send_spoken_turn(
             let sid = context.reply_id.clone();
             let user_id = context.user_id.clone();
             let _ = app.emit("chat:start", json!({"message":message,"stream_id":sid,"character_id":id,"channel":"broadcast","source":"spoken"}));
+            tracing::info!(utterance_id = %user_id, stream_id = %sid, character = %id, "[SpokenTurn] response started");
             let result = crate::spoken_turn::CURRENT.scope(context,
-                crate::voice_diagnostics::scope_chat(sid.clone(), Box::pin(send_message_stream_impl(
+                crate::voice_diagnostics::scope_chat_since(sid.clone(), received_ms, Box::pin(send_message_stream_impl(
                     state, message.clone(), sid.clone(), Some(id.clone()), Some("broadcast".into()), None, metadata.clone(), app.clone(), visual_evidence)))
             ).await;
             if let Err(error) = &result {
@@ -578,7 +614,8 @@ pub(crate) async fn send_spoken_turn(
             }
             (sid, result)
         }
-    }, |(_, result)| matches!(result, Ok(Some(response)) if !response.text.trim().is_empty())).await;
+    }, |(_, result)| matches!(result, Ok(Some(response)) if !response.text.trim().is_empty()));
+    let results = SPOKEN_ANALYSIS.scope(analysis, dispatch).await;
 
     let mut replies = Vec::new();
     let mut last_error = None;

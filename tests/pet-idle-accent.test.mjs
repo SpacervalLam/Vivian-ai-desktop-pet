@@ -37,7 +37,7 @@ try{
    path.endsWith('characterContext')?`export const getCharacterId=()=>globalThis.__idlePet.id??"nana";`:
    path.endsWith('useAppStore')?`export const useAppStore=selector=>selector(globalThis.__idlePet.store);useAppStore.getState=()=>globalThis.__idlePet.store;`:
    path.endsWith('useDesktopPhysics')?`export const useDesktopPhysics=()=>({airborne:false,error:false});`:
-   path.endsWith('sheetLoader')?`export class SheetLoader{load(){return Promise.resolve(true)}isReady(){return true}clear(){}}`:
+   path.endsWith('sheetLoader')?`export class SheetLoader{image(){}load(){return Promise.resolve(true)}isReady(){return true}clear(){}}`:
    path.endsWith('/event')?`export const listen=(...args)=>globalThis.__idlePet.listen(...args);`:
    path.endsWith('/window')?`export const currentMonitor=async()=>({scaleFactor:1,position:{x:0,y:0},size:{width:1920,height:1080},workArea:{position:{x:0,y:0},size:{width:1920,height:1080}}}),getCurrentWindow=()=>({outerPosition:async()=>globalThis.__idlePet.position,outerSize:async()=>({width:300,height:300}),onMoved:async()=>()=>{}}),getAllWindows=async()=>[];`:
    `export const convertFileSrc=p=>p;export const invoke=async(command,args)=>{if(command==="character_package_status")return ${packageStatus};globalThis.__idlePet.calls.push({command,args});if(command==="set_pet_dock_position"||command==="set_window_position")globalThis.__idlePet.position={x:args.x,y:args.y};return null};`

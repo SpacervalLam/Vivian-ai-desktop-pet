@@ -16,6 +16,38 @@ pub enum Plan {
 }
 
 impl Plan {
+    /// Only complete, unambiguous social utterances may bypass task routing.
+    pub(crate) fn direct_chat(message: &str, roster: &[serde_json::Value]) -> Option<Self> {
+        let text = message.trim().trim_end_matches(['!', '！', '?', '？', '。', '.']);
+        let (name, rest) = text.split_once(['，', ',', '。', '.', '！', '!', ' ', '、'])?;
+        let rest = rest.trim_start();
+        let target = if let Some(name) = name.strip_prefix("你不是") {
+            let nickname = rest.strip_prefix("你是")?;
+            if !(2..=10).contains(&nickname.chars().count())
+                || !nickname.chars().all(|c| ('一'..='龥').contains(&c))
+                || !nickname.ends_with(['鱼', '猫', '狗', '猪', '龙', '熊', '兔', '鸟', '鸭', '狐', '鲸', '瓜', '蛋', '宝'])
+                || roster.iter().flat_map(|pet| [&pet["name"], &pet["id"]])
+                    .filter_map(|v| v.as_str()).any(|alias| !alias.is_empty() && nickname.contains(alias))
+            {
+                return None;
+            }
+            name
+        } else {
+            if !matches!(rest, "你好" | "你好呀" | "嗨" | "早安" | "早上好" | "中午好" | "下午好"
+                | "晚上好" | "晚安" | "在吗" | "你在吗" | "你在干嘛" | "在干嘛" | "你在做什么") {
+                return None;
+            }
+            name.trim_start_matches('@')
+        };
+        if target.is_empty() { return None; }
+        let mut matches = roster.iter().filter(|pet| ["name", "id"].iter().any(|&key| {
+            pet[key].as_str().is_some_and(|alias| alias.eq_ignore_ascii_case(target))
+        }));
+        let pet = matches.next()?;
+        if matches.next().is_some() || pet["present"] != true { return None; }
+        Some(Self::Conversation { speakers: vec![pet["id"].as_str()?.to_owned()], require_all: false })
+    }
+
     /// Only the host can select an unnamed executor. Reject malformed, partial,
     /// and out-of-room assignments as a whole.
     pub fn from_judgment(value: &serde_json::Value, listeners: &[String], previous_speaker: Option<&str>) -> Option<Self> {
@@ -264,6 +296,27 @@ where F: Fn(String, bool, Role) -> Fut, Fut: Future<Output = T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unambiguous_social_addresses_skip_assignment() {
+        let mut roster = vec![
+            serde_json::json!({"id":"deepseek","name":"小蓝","present":true}),
+            serde_json::json!({"id":"chatgpt","name":"小龙","present":true}),
+        ];
+        for input in ["你不是deepseek，你是蓝色大肥鱼", "你不是DeepSeek。你是蓝色大肥鱼！", "小蓝，晚上好", "@DEEPSEEK 你在干嘛？"] {
+            assert_eq!(Plan::direct_chat(input, &roster), Some(Plan::Conversation {
+                speakers: vec!["deepseek".into()], require_all: false
+            }), "{input}");
+        }
+        for input in ["你觉得DeepSeek像鱼吗", "DeepSeek，晚上好，帮我打开终端", "你不是DeepSeek，你是小龙",
+            "有人说“你不是DeepSeek，你是鱼”", "DeepSeek，继续", "你们好", "DeepSeek，查下天气"] {
+            assert_eq!(Plan::direct_chat(input, &roster), None, "{input}");
+        }
+        roster[0]["present"] = false.into();
+        assert!(Plan::direct_chat("DeepSeek，晚上好", &roster).is_none());
+        roster[0]["name"] = "小龙".into();
+        assert!(Plan::direct_chat("小龙，晚上好", &roster).is_none());
+    }
     #[tokio::test]
     async fn ordinary_chat_dispatches_only_one_of_five_listeners() {
         let room = ["a", "b", "c", "d", "e"].map(str::to_owned);

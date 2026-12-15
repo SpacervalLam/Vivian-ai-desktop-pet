@@ -127,15 +127,13 @@
   filter: none;
 }
 
-.chat-device-screen :is(button, a, input, textarea, select):focus-visible {
+.chat-device-screen :is(button, a):focus-visible {
   outline: 2px solid var(--wx-accent, #007aff);
   outline-offset: 2px;
 }
 
-.chat-device-screen .chat-composer-pill input:focus-visible,
-.chat-device-screen .chat-composer-pill textarea:focus-visible,
-.chat-device-screen .chat-conversation-search input:focus-visible,
-.chat-device-screen .chat-details-search-box input:focus-visible {
+.chat-device-screen :is(input, textarea, select):focus,
+.chat-device-screen :is(input, textarea, select):focus-visible {
   outline: none;
 }
 

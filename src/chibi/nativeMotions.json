@@ -70,8 +70,8 @@
       "frames": 107,
       "durationMs": 4482,
       "loop": false,
-      "bytes": 6148644,
-      "sha256": "7ace2f96ca207038f879e261c48252bf66dba6f6619801b13891d98adddd7f85"
+      "bytes": 7123528,
+      "sha256": "99f85b19b186e42d2035a9d4b325cfe56858709d4dd0414b9883002971378cb7"
     },
     {
       "character": "chatgpt",
@@ -926,6 +926,20 @@
       "loop": false,
       "bytes": 818502,
       "sha256": "cf3e6f4cda8273524110f06efffef9767030e2076e0413cede6e34b3fd874876"
+    },
+    {
+      "character": "deepseek",
+      "motion": "dizzy",
+      "direction": null,
+      "role": null,
+      "path": "/chibi/deepseek-dizzy-animated.webp",
+      "cell": 512,
+      "pad": 0,
+      "frames": 31,
+      "durationMs": 1291,
+      "loop": true,
+      "bytes": 1240264,
+      "sha256": "853eb4f2aaaa68bbb6358b36e74e651265fc0768090d450ead343b54c5b8f14a"
     },
     {
       "character": "deepseek",

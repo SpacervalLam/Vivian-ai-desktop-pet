@@ -18,6 +18,38 @@ use crate::emotion::FastSemanticAnalyzer;
 use crate::error::VivianResult;
 use crate::pipeline::base::{Runnable, RunnableConfig};
 use crate::pipeline::state::PipelineState;
+use crate::emotion::FastPerceptionResult;
+use futures::future::{BoxFuture, FutureExt, Shared};
+
+type Analysis = Result<FastPerceptionResult, String>;
+
+fn start_analysis(analyzer: Arc<FastSemanticAnalyzer>, text: String) -> impl std::future::Future<Output = Analysis> + Send {
+    // Submit immediately, even if the consumer won't poll until after assignment.
+    let job = tokio::task::spawn_blocking(move || analyzer.analyze(&text));
+    async move { job.await.unwrap_or_else(|error| Err(format!("语义分类任务失败: {error}"))) }
+}
+
+pub(crate) struct SpokenAnalysis {
+    analyzer: Arc<FastSemanticAnalyzer>,
+    text: String,
+    result: Shared<BoxFuture<'static, Analysis>>,
+}
+
+tokio::task_local! {
+    pub(crate) static SPOKEN_ANALYSIS: Option<SpokenAnalysis>;
+}
+
+impl SpokenAnalysis {
+    pub(crate) fn start(analyzer: Arc<FastSemanticAnalyzer>, message: &str) -> Option<Self> {
+        let text = message.trim();
+        if text.is_empty() || text.starts_with(['/', '[']) || text.len() > 4096
+            || crate::pipeline::injection_guard::guard_user_content(text).1.is_injected() {
+            return None;
+        }
+        let result = start_analysis(analyzer.clone(), text.into()).boxed().shared();
+        Some(Self { analyzer, text: text.into(), result })
+    }
+}
 
 /// 快速语义分析步骤。
 pub struct FastSemanticStep {
@@ -63,9 +95,20 @@ impl Runnable for FastSemanticStep {
         }
         // Embedding providers expose a synchronous API (including remote HTTP).
         // Move it off the async worker so join! can actually poll its other branches.
-        let analyzer = self.analyzer.clone();
-        let analysis = tokio::task::spawn_blocking(move || analyzer.analyze(&analyze_text)).await;
-        let analysis = analysis.unwrap_or_else(|error| Err(format!("语义分类任务失败: {error}")));
+        let pending = SPOKEN_ANALYSIS.try_with(|slot| {
+            slot.as_ref().filter(|job| job.text == analyze_text && Arc::ptr_eq(&job.analyzer, &self.analyzer))
+                .map(|job| job.result.clone())
+        }).ok().flatten();
+        let analysis = match pending {
+            Some(result) => {
+                let started = std::time::Instant::now();
+                let analysis = result.await;
+                tracing::info!(character = %self.char_id, wait_ms = started.elapsed().as_millis() as u64,
+                    success = analysis.is_ok(), "[SpokenTurn] shared semantic analysis");
+                analysis
+            }
+            None => start_analysis(self.analyzer.clone(), analyze_text).await,
+        };
         match analysis {
             Ok(mut perception) => {
                 // 复用同一份嵌入分类结果（表情判定用的就是 emotion 维度），

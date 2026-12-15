@@ -22,7 +22,8 @@
 .reasoning-actions button { width: 100%; min-height: 38px; padding: 8px 12px; border: 1px solid var(--panel-border); border-radius: 8px; background: var(--panel-surface); color: var(--panel-text); font: inherit; cursor: pointer; }
 .reasoning-actions .reasoning-apply { background: var(--panel-accent); color: var(--panel-selected-text); border-color: var(--panel-accent); }
 .reasoning-actions button:disabled { opacity: .5; cursor: default; }
-.reasoning-config :is(select, textarea, button, summary):focus-visible { outline: 2px solid var(--panel-accent); outline-offset: 2px; }
+.reasoning-config :is(button, summary):focus-visible { outline: 2px solid var(--panel-accent); outline-offset: 2px; }
+.reasoning-config :is(select, textarea):focus, .reasoning-config :is(select, textarea):focus-visible { outline: none; border-color: var(--panel-accent); box-shadow: 0 0 0 3px var(--panel-accent-muted); }
 .reasoning-adapter { display: grid; gap: 5px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--panel-border); font-size: 11px; color: var(--panel-text-secondary); overflow-wrap: anywhere; }
 .reasoning-adapter strong { color: var(--panel-text); }
 .reasoning-adapter a { color: var(--panel-accent); }

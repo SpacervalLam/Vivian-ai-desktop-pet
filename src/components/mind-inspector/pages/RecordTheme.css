@@ -304,6 +304,12 @@
   outline: none;
 }
 .rec-search input::placeholder { color: var(--rec-faint); }
+.record-scope :is(.rec-search, .memory-search, .profile-add-row) input:focus,
+.record-scope :is(.rec-search, .memory-search, .profile-add-row) input:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
 
 /* ---- 区块标题：小号文字 + 陶土标记 + 一条发丝线延到右端 ----
    替代旧版「印章 + 楷体标题 + 虚线」。 */

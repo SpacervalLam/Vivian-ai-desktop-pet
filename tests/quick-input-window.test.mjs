@@ -29,6 +29,12 @@ try {
   assert.ok(fixture.callbacks['quick_input:configure']);
   assert.ok(fixture.calls.includes('quick_input_ready'));
   const configure = config => fixture.callbacks['quick_input:configure']({ payload: config });
+  const timers = new Map();
+  let timerId = 0;
+  globalThis.window = {
+    setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+  };
   configure({ character_id: 'nana', broadcast: false, auto_voice: false });
   const publicInput = Window();
   assert.equal(publicInput.props.characterId, 'nana');
@@ -42,19 +48,6 @@ try {
   assert.equal(Window().props.broadcast, true);
   assert.equal(Window().key, publicInput.key, 'switching former targets retains the same public draft');
 
-  // Simulate browser timers for transient blur / foreground confirmation tests.
-  const timers = new Map();
-  let nextTimerId = 1;
-  globalThis.window = {
-    setTimeout(fn) {
-      const id = nextTimerId++;
-      timers.set(id, fn);
-      return id;
-    },
-    clearTimeout(id) {
-      timers.delete(id);
-    },
-  };
   const flushTimers = async () => {
     const pending = Array.from(timers.values());
     timers.clear();
@@ -62,10 +55,21 @@ try {
     await new Promise(resolve => setImmediate(resolve));
   };
 
-  // 1) Transient blur followed by focus(true) must NOT dismiss the dialog.
+  fixture.callbacks.focus({ payload: true });
+  fixture.callbacks.focus({ payload: false });
+  await flushTimers();
+  assert.notEqual(fixture.state, null, 'initial activation failed, keep the composer available');
+
+  // 1) Refocus while the previous foreground query is still pending.
+  fixture.foreground = true;
+  fixture.callbacks.focus({ payload: true });
+  await flushTimers();
   fixture.foreground = false;
   fixture.callbacks.focus({ payload: false });
+  const pendingBlur = flushTimers();
   fixture.callbacks.focus({ payload: true });
+  fixture.foreground = true;
+  await pendingBlur;
   await flushTimers();
   assert.notEqual(fixture.state, null, 'transient blur cancelled by focus(true) keeps input open');
 

@@ -3,7 +3,8 @@
 .work-input-queue .codex-queue-head { position: sticky; top: 0; z-index: 1; background: var(--codex-paper-card); }
 .work-input-queue .codex-queue-btn { border: 0; background: transparent; padding: 0; }
 .work-input-queue .codex-queue-btn:hover:not(:disabled) { background: var(--codex-accent-soft); }
-.work-input-queue button:focus-visible, .work-input-queue textarea:focus-visible { outline: 2px solid var(--codex-accent); outline-offset: 1px; }
+.work-input-queue button:focus-visible { outline: 2px solid var(--codex-accent); outline-offset: 1px; }
+.work-input-queue textarea:focus, .work-input-queue textarea:focus-visible { outline: none; border-color: var(--codex-accent); }
 .work-input-queue button:not(.codex-queue-btn) { border: 1px solid var(--codex-line); border-radius: 5px; background: var(--codex-paper-card); color: var(--codex-ink); padding: 4px 8px; font: inherit; font-size: 12px; cursor: pointer; }
 .work-input-queue button:disabled { opacity: .5; cursor: default; }
 .work-input-queue .codex-queue-head { justify-content: space-between; }

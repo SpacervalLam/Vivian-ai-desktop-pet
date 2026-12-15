@@ -3,7 +3,8 @@
 .change-review button { color: inherit; font: inherit; border: 1px solid var(--codex-line); background: var(--codex-paper); border-radius: 5px; padding: 5px 8px; cursor: pointer; }
 .change-review button:disabled { opacity: .5; cursor: default; }
 .change-review button:hover:not(:disabled), .change-review button[aria-pressed="true"] { background: var(--codex-accent-soft); }
-.change-review button:focus-visible, .change-review input:focus-visible, .change-review textarea:focus-visible { outline: 2px solid var(--codex-accent); outline-offset: 1px; }
+.change-review button:focus-visible { outline: 2px solid var(--codex-accent); outline-offset: 1px; }
+.change-review input:focus, .change-review input:focus-visible, .change-review textarea:focus, .change-review textarea:focus-visible { outline: none; border-color: var(--codex-accent); }
 .change-review-heading, .change-review-path, .change-review-comments article > div { display: flex; align-items: center; gap: 7px; }
 .change-review-heading strong, .change-review-path > span, .change-review-comments article > div > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .change-review-heading button { display: flex; }

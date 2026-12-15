@@ -12,4 +12,12 @@ Return only JSON with mode, speakers (an array of canonical present pet IDs), an
 
 For one, clarify, assigned and everyone, return speakers=[].
 
+For chat, resolve who “you” refers to in the latest utterance before using the previous speaker. Match roster names and IDs case-insensitively and return the exact present ID. In a playful renaming (“你不是 X，你是 Y”), the speaker typically addresses X and gives X a nickname. Negation alone does not exclude X. This cue outweighs the previous speaker unless a direct address or context clearly identifies someone else.
+
+Examples assuming present IDs deepseek and chatgpt:
+- “你不是deepseek，你是蓝色大肥鱼” → {"mode":"chat","speakers":["deepseek"],"assignments":[]} even if ChatGPT spoke last.
+- “ChatGPT，你又不是 DeepSeek，怎么知道它在想什么？” → chat, speakers=["chatgpt"]. The explicit address wins.
+- “你觉得 DeepSeek 像鱼吗？” → DeepSeek is the subject of the question. Use the previous speaker for a follow-up, otherwise speakers=[].
+- “有人说‘你不是 DeepSeek，你是鱼’” → chat, speakers=[]. Quoted speech alone does not address a pet.
+
 Resolve follow-ups using the public conversation and host task receipts. A short answer to a pet's task clarification, such as “cmd” after it asked which terminal to open, stays with that pet. A new explicit assignment overrides earlier ownership. A completed, cancelled, or running task does not restart without fresh human authorization. Use continues_task=true only for an existing task referenced in this turn. Write a self-contained task for actual execution, with the user's original constraints and no invented goals or claims of success. Set repeat_launches=true only when the user explicitly asks this same pet to launch the same application more than once within this turn.

@@ -153,7 +153,7 @@
 .desktop-assistant :where(button, input, textarea, select) { font: inherit; color: inherit; }
 .desktop-assistant :where(button) { border: 0; background: transparent; padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .desktop-assistant :where(button):disabled { opacity: .38; cursor: default; }
-.desktop-assistant :where(button, input, textarea, select):focus-visible { outline: 2px solid var(--a-accent-rim); outline-offset: 2px; }
+.desktop-assistant :where(button):focus-visible { outline: 2px solid var(--a-accent-rim); outline-offset: 2px; }
 .desktop-assistant :where(h1, h2, p) { margin: 0; }
 .desktop-assistant svg { flex-shrink: 0; }
 .desktop-assistant ::selection { background: var(--a-accent-rim); }
@@ -263,7 +263,7 @@
   transition: border-color .16s ease, background .16s ease;
 }
 .desktop-assistant input::placeholder { color: var(--a-ghost); }
-.desktop-assistant input:focus, .desktop-assistant select:focus { border-color: var(--a-accent-rim); }
+.desktop-assistant input:focus, .desktop-assistant select:focus, .desktop-assistant textarea:focus { outline: none; border-color: var(--a-accent-rim); }
 .desktop-assistant input + input, .desktop-assistant select + input, .desktop-assistant input + .assistant-kind-switch { margin-top: 8px; }
 .desktop-assistant select {
   appearance: none; padding-right: 30px;
