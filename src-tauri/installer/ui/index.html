@@ -1848,7 +1848,7 @@ function removeLocalPack(id) {
     const rb = item.remoteBackup;
     item.source = "github";
     item.path = null;
-    item.avatarDataUrl = null;
+    item.avatarDataUrl = rb.avatarDataUrl || null;
     item.name = rb.name;
     item.version = rb.version;
     item.filename = rb.filename;
@@ -2570,6 +2570,32 @@ window.__onInstallerEvent = function (event) {
       };
     }
     render();
+    return;
+  }
+
+  if (type === "characterAvatarLoaded") {
+    const ch = state.characters.find((c) => c.id === data.id);
+    if (ch && data.avatarDataUrl) {
+      if (ch.remoteBackup) ch.remoteBackup.avatarDataUrl = data.avatarDataUrl;
+      if (!ch.avatarDataUrl) {
+        ch.avatarDataUrl = data.avatarDataUrl;
+        const btn = document.querySelector(
+          '.pack-item[data-focus-kind="char"][data-focus-id="' + cssEscape(ch.id) + '"]'
+        );
+        const avatar = btn && btn.querySelector(".pack-avatar");
+        if (avatar) {
+          avatar.textContent = "";
+          const img = document.createElement("img");
+          img.src = data.avatarDataUrl;
+          img.alt = "";
+          img.addEventListener("error", () => {
+            img.remove();
+            avatar.textContent = (ch.name || ch.id || "?").trim().slice(0, 1).toUpperCase();
+          });
+          avatar.appendChild(img);
+        }
+      }
+    }
     return;
   }
 

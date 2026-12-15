@@ -4,8 +4,9 @@ mod catalog;
 mod payload;
 
 use catalog::{
-    download_character_pack, fetch_github_characters, inspect_local_character_zips,
-    is_valid_character_id, scan_nearby_local_characters, stage_starter_characters,
+    download_character_pack, fetch_github_characters, fetch_remote_character_icon,
+    inspect_local_character_zips, is_valid_character_id, scan_nearby_local_characters,
+    stage_starter_characters,
 };
 use payload::{
     archive_matches, available_bytes, current_exe_dir, default_install_dir, extract_nsis_payload,
@@ -375,6 +376,21 @@ fn spawn_github_scan(repo: String, proxy: EventLoopProxy<UserEvent>) {
                 "githubCharacters",
                 serde_json::json!({ "ok": true, "characters": characters }),
             );
+            for pack in characters {
+                let p = proxy.clone();
+                thread::spawn(move || {
+                    if let Some(avatar_data_url) = fetch_remote_character_icon(&pack) {
+                        send_event(
+                            &p,
+                            "characterAvatarLoaded",
+                            serde_json::json!({
+                                "id": pack.id,
+                                "avatarDataUrl": avatar_data_url,
+                            }),
+                        );
+                    }
+                });
+            }
         }
         Err(error) => {
             send_event(

@@ -735,6 +735,287 @@ pub fn stage_starter_characters(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZipIconEntry {
+    pub compression_method: u16,
+    pub compressed_size: u32,
+    pub uncompressed_size: u32,
+    pub name_len: u16,
+    pub local_header_offset: u32,
+    pub mime: &'static str,
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(buf.get(off..off + 2)?.try_into().ok()?))
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(buf.get(off..off + 4)?.try_into().ok()?))
+}
+
+/// Finds End of Central Directory (EOCD) in a ZIP tail buffer, returning `(cd_offset, cd_size)`.
+pub fn find_zip_eocd(tail: &[u8]) -> Option<(u64, u64)> {
+    if tail.len() < 22 {
+        return None;
+    }
+    for pos in (0..=tail.len() - 22).rev() {
+        if tail.get(pos..pos + 4) == Some(b"PK\x05\x06") {
+            let comment_len = read_u16_le(tail, pos + 20)? as usize;
+            if pos + 22 + comment_len == tail.len() {
+                let cd_size = read_u32_le(tail, pos + 12)? as u64;
+                let cd_offset = read_u32_le(tail, pos + 16)? as u64;
+                return Some((cd_offset, cd_size));
+            }
+        }
+    }
+    None
+}
+
+/// Scans a ZIP Central Directory buffer for `assets/icons/<id>.webp` (or `.png`).
+pub fn find_icon_in_central_directory(cd: &[u8], character_id: &str) -> Option<ZipIconEntry> {
+    const MAX_ICON_BYTES: u32 = 512 * 1024;
+    let exact_webp = format!("assets/icons/{}.webp", character_id.to_ascii_lowercase());
+    let exact_png = format!("assets/icons/{}.png", character_id.to_ascii_lowercase());
+
+    let mut pos = 0usize;
+    let mut fallback: Option<ZipIconEntry> = None;
+
+    while pos + 46 <= cd.len() {
+        if cd.get(pos..pos + 4) != Some(b"PK\x01\x02") {
+            break;
+        }
+        let method = read_u16_le(cd, pos + 10)?;
+        let comp_size = read_u32_le(cd, pos + 20)?;
+        let uncomp_size = read_u32_le(cd, pos + 24)?;
+        let name_len = read_u16_le(cd, pos + 28)?;
+        let extra_len = read_u16_le(cd, pos + 30)?;
+        let comment_len = read_u16_le(cd, pos + 32)?;
+        let local_off = read_u32_le(cd, pos + 42)?;
+
+        let name_end = pos + 46 + name_len as usize;
+        let next = name_end + extra_len as usize + comment_len as usize;
+        if next > cd.len() {
+            break;
+        }
+
+        if matches!(method, 0 | 8)
+            && comp_size > 0
+            && comp_size <= MAX_ICON_BYTES
+            && uncomp_size <= MAX_ICON_BYTES
+        {
+            if let Ok(name) = std::str::from_utf8(&cd[pos + 46..name_end]) {
+                let lower = name.to_ascii_lowercase();
+                let entry = ZipIconEntry {
+                    compression_method: method,
+                    compressed_size: comp_size,
+                    uncompressed_size: uncomp_size,
+                    name_len,
+                    local_header_offset: local_off,
+                    mime: if lower.ends_with(".png") {
+                        "image/png"
+                    } else {
+                        "image/webp"
+                    },
+                };
+                if lower == exact_webp {
+                    return Some(entry);
+                }
+                if lower == exact_png {
+                    fallback = Some(entry);
+                } else if fallback.is_none()
+                    && lower.starts_with("assets/icons/")
+                    && (lower.ends_with(".webp") || lower.ends_with(".png"))
+                {
+                    fallback = Some(entry);
+                }
+            }
+        }
+        pos = next;
+    }
+
+    fallback
+}
+
+/// Extracts the compressed (or stored) payload slice from a ZIP Local File Header chunk.
+pub fn extract_local_entry_payload<'a>(
+    lh_chunk: &'a [u8],
+    entry: &ZipIconEntry,
+) -> Option<&'a [u8]> {
+    if lh_chunk.len() < 30 || lh_chunk.get(0..4) != Some(b"PK\x03\x04") {
+        return None;
+    }
+    let lh_name_len = read_u16_le(lh_chunk, 26)? as usize;
+    let lh_extra_len = read_u16_le(lh_chunk, 28)? as usize;
+    let data_start = 30 + lh_name_len + lh_extra_len;
+    let data_end = data_start + entry.compressed_size as usize;
+    lh_chunk.get(data_start..data_end)
+}
+
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn inflate_raw_deflate_to_base64(compressed: &[u8]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let encoded = base64_encode(compressed);
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$raw = [Console]::In.ReadToEnd().Trim()
+$inBytes = [Convert]::FromBase64String($raw)
+$inMs = New-Object System.IO.MemoryStream(,$inBytes)
+$ds = New-Object System.IO.Compression.DeflateStream($inMs, [System.IO.Compression.CompressionMode]::Decompress)
+$outMs = New-Object System.IO.MemoryStream
+try { $ds.CopyTo($outMs) } finally { $ds.Dispose(); $inMs.Dispose() }
+[Console]::Out.Write([Convert]::ToBase64String($outMs.ToArray()))
+$outMs.Dispose()
+"#;
+    let mut child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(encoded.as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!b64.is_empty()).then_some(b64)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn inflate_raw_deflate_to_base64(_compressed: &[u8]) -> Option<String> {
+    None
+}
+
+pub fn decode_zip_icon_data_url(payload: &[u8], entry: &ZipIconEntry) -> Option<String> {
+    let b64 = match entry.compression_method {
+        0 => base64_encode(payload),
+        8 => inflate_raw_deflate_to_base64(payload)?,
+        _ => return None,
+    };
+    Some(format!("data:{};base64,{b64}", entry.mime))
+}
+
+#[cfg(target_os = "windows")]
+fn fetch_http_range(url: &str, start: u64, end: u64, proxy: Option<&str>) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if start > end || !is_trusted_github_download_url(url) {
+        return None;
+    }
+    let range = format!("{start}-{end}");
+    let mut args: Vec<String> = vec![
+        "-sSLf".into(),
+        "--ssl-no-revoke".into(),
+        "--connect-timeout".into(),
+        "10".into(),
+        "--max-time".into(),
+        "15".into(),
+        "-H".into(),
+        "User-Agent: Vivian-Setup".into(),
+        "-r".into(),
+        range,
+    ];
+    if let Some(p) = proxy {
+        args.push("-x".into());
+        args.push(p.to_string());
+    }
+    args.push(url.to_string());
+
+    let out = Command::new("curl.exe")
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    Some(out.stdout)
+}
+
+/// Fetches only the ZIP Central Directory + `assets/icons/<id>.webp` from a remote
+/// GitHub Release `.zip` using HTTP Range requests (typically ~30-60 KB total).
+#[cfg(target_os = "windows")]
+pub fn fetch_remote_character_icon(pack: &RemoteCharacterPack) -> Option<String> {
+    if pack.size_bytes < 64 || !is_trusted_github_download_url(&pack.download_url) {
+        return None;
+    }
+    let proxy = detect_windows_system_proxy();
+    let tail_len = pack.size_bytes.min(65_536);
+    let tail_start = pack.size_bytes - tail_len;
+    let tail = fetch_http_range(
+        &pack.download_url,
+        tail_start,
+        pack.size_bytes - 1,
+        proxy.as_deref(),
+    )?;
+
+    let (cd_offset, cd_size) = find_zip_eocd(&tail)?;
+    if cd_size == 0 || cd_size > 2 * 1024 * 1024 || cd_offset + cd_size > pack.size_bytes {
+        return None;
+    }
+
+    let cd_owned: Vec<u8>;
+    let cd_slice: &[u8] = if cd_offset >= tail_start
+        && (cd_offset - tail_start + cd_size) as usize <= tail.len()
+    {
+        let start = (cd_offset - tail_start) as usize;
+        &tail[start..start + cd_size as usize]
+    } else {
+        cd_owned = fetch_http_range(
+            &pack.download_url,
+            cd_offset,
+            cd_offset + cd_size - 1,
+            proxy.as_deref(),
+        )?;
+        &cd_owned
+    };
+
+    let entry = find_icon_in_central_directory(cd_slice, &pack.id)?;
+    let lh_start = entry.local_header_offset as u64;
+    let lh_end = (lh_start + 30 + entry.name_len as u64 + 256 + entry.compressed_size as u64 - 1)
+        .min(pack.size_bytes - 1);
+    let lh_chunk = fetch_http_range(&pack.download_url, lh_start, lh_end, proxy.as_deref())?;
+    let payload = extract_local_entry_payload(&lh_chunk, &entry)?;
+    decode_zip_icon_data_url(payload, &entry)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn fetch_remote_character_icon(_pack: &RemoteCharacterPack) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +1106,39 @@ mod tests {
             Some("socks5h://127.0.0.1:7898".into())
         );
         assert_eq!(parse_windows_proxy_server("  "), None);
+    }
+
+    #[test]
+    fn extracts_icon_via_zip_range_parsing_from_real_package() {
+        use std::io::{Read, Seek, SeekFrom};
+        let zip_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../release/characters/Vivian-character-deepseek-1.16.1.zip");
+        if !zip_path.is_file() {
+            return;
+        }
+        let mut file = fs::File::open(&zip_path).unwrap();
+        let total = file.metadata().unwrap().len();
+        let tail_len = total.min(65_536);
+        let tail_start = total - tail_len;
+        file.seek(SeekFrom::Start(tail_start)).unwrap();
+        let mut tail = vec![0u8; tail_len as usize];
+        file.read_exact(&mut tail).unwrap();
+
+        let (cd_off, cd_size) = find_zip_eocd(&tail).expect("eocd");
+        assert!(cd_off >= tail_start);
+        let cd = &tail[(cd_off - tail_start) as usize..(cd_off - tail_start + cd_size) as usize];
+        let entry = find_icon_in_central_directory(cd, "deepseek").expect("deepseek icon entry");
+        assert_eq!(entry.mime, "image/webp");
+
+        let lh_start = entry.local_header_offset as u64;
+        let lh_len = (30 + entry.name_len as u64 + 256 + entry.compressed_size as u64)
+            .min(total - lh_start) as usize;
+        file.seek(SeekFrom::Start(lh_start)).unwrap();
+        let mut lh = vec![0u8; lh_len];
+        file.read_exact(&mut lh).unwrap();
+
+        let payload = extract_local_entry_payload(&lh, &entry).expect("local payload");
+        let data_url = decode_zip_icon_data_url(payload, &entry).expect("decoded icon data url");
+        assert!(data_url.starts_with("data:image/webp;base64,UklGR")); // "RIFF" in base64
     }
 }
