@@ -2083,6 +2083,7 @@ function renderPackStatus() {
     bar.className = "pack-status warn";
     spinner.hidden = true;
     text.textContent = t("githubFailed");
+    text.title = String(state.githubScan.error);
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "inline-link";
