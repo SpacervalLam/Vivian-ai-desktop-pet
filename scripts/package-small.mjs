@@ -149,7 +149,8 @@ if (collectOnly) {
     'src-tauri/windows/character-installer.nsh', 'tmp/setup-character-packages.nsh', 'src-tauri/target/release/vivian.exe',
     ...resourcePacks.map(pack => `release/${pack.filename}`),
   ];
-  if (inputs.some(path => statSync(path).mtimeMs > statSync(setupPath).mtimeMs)) throw new Error('Installer is older than current resources; run tauri build/bundle first');
+  // Allow a 2s tolerance because tauri build can finalize vivian.exe and the NSIS output within the same second.
+  if (inputs.some(path => statSync(path).mtimeMs > statSync(setupPath).mtimeMs + 2000)) throw new Error('Installer is older than current resources; run tauri build/bundle first');
 }
 // Build modern WebView2 bootstrapper and wrap the verified NSIS payload into a single exe.
 const bootstrapperPath = buildModernInstaller();

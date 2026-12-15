@@ -268,17 +268,28 @@ fn fetch_url_via_powershell(url: &str) -> Result<String, String> {
 
     let script = r#"
 $ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$u = [Console]::In.ReadToEnd().Trim()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
 $headers = @{ 'Accept' = 'application/vnd.github+json'; 'User-Agent' = 'Vivian-Setup' }
-$resp = Invoke-WebRequest -UseBasicParsing -Uri $args[0] -Headers $headers -TimeoutSec 20
+$resp = Invoke-WebRequest -UseBasicParsing -Uri $u -Headers $headers -TimeoutSec 20
 [Console]::Out.Write($resp.Content)
 "#;
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script, url])
+    let mut child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|e| format!("powershell unavailable: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(url.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("powershell wait failed: {e}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -289,6 +300,133 @@ $resp = Invoke-WebRequest -UseBasicParsing -Uri $args[0] -Headers $headers -Time
             err
         })
     }
+}
+
+/// Zero-dependency FIPS 180-4 streaming SHA-256 so file verification never depends on
+/// PowerShell modules or external binaries.
+fn compute_file_sha256(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[4 * i],
+                block[4 * i + 1],
+                block[4 * i + 2],
+                block[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    let mut file = fs::File::open(path).map_err(|e| format!("open for sha256: {e}"))?;
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut pending = [0u8; 64];
+    let mut pending_len = 0usize;
+    let mut total_bytes: u64 = 0;
+    let mut buf = vec![0u8; 256 * 1024];
+
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("read for sha256: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total_bytes += n as u64;
+        let mut slice = &buf[..n];
+        if pending_len > 0 {
+            let take = (64 - pending_len).min(slice.len());
+            pending[pending_len..pending_len + take].copy_from_slice(&slice[..take]);
+            pending_len += take;
+            slice = &slice[take..];
+            if pending_len == 64 {
+                compress(&mut state, &pending);
+                pending_len = 0;
+            }
+        }
+        while slice.len() >= 64 {
+            let block: &[u8; 64] = slice[..64].try_into().unwrap();
+            compress(&mut state, block);
+            slice = &slice[64..];
+        }
+        if !slice.is_empty() {
+            pending[..slice.len()].copy_from_slice(slice);
+            pending_len = slice.len();
+        }
+    }
+
+    pending[pending_len] = 0x80;
+    pending_len += 1;
+    if pending_len > 56 {
+        pending[pending_len..64].fill(0);
+        compress(&mut state, &pending);
+        pending.fill(0);
+    } else {
+        pending[pending_len..56].fill(0);
+    }
+    let bit_len = total_bytes.wrapping_mul(8);
+    pending[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    compress(&mut state, &pending);
+
+    let mut hex = String::with_capacity(64);
+    for word in state {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{word:08x}");
+    }
+    Ok(hex)
 }
 
 #[cfg(target_os = "windows")]
@@ -655,18 +793,10 @@ where
     }
 
     if let Some(expected) = expected_sha256 {
-        let hash_out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "(Get-FileHash -Algorithm SHA256 -LiteralPath $args[0]).Hash.ToLowerInvariant()",
-                &dest.to_string_lossy(),
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| ExtractError::Failed(format!("verify sha256: {e}")))?;
-        let actual = String::from_utf8_lossy(&hash_out.stdout).trim().to_string();
+        let actual = compute_file_sha256(dest).map_err(|e| {
+            let _ = fs::remove_file(dest);
+            ExtractError::Failed(format!("verify sha256: {e}"))
+        })?;
         if !actual.eq_ignore_ascii_case(expected) {
             let _ = fs::remove_file(dest);
             return Err(ExtractError::Failed(format!(
@@ -1140,5 +1270,18 @@ mod tests {
         let payload = extract_local_entry_payload(&lh, &entry).expect("local payload");
         let data_url = decode_zip_icon_data_url(payload, &entry).expect("decoded icon data url");
         assert!(data_url.starts_with("data:image/webp;base64,UklGR")); // "RIFF" in base64
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn computes_file_sha256_accurately() {
+        let tmp = std::env::temp_dir().join(format!("vivian sha256 test {}.txt", std::process::id()));
+        fs::write(&tmp, b"abc").unwrap();
+        let digest = compute_file_sha256(&tmp);
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(
+            digest.unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }
