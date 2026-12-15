@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 pub(crate) const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const FIRST_OUTPUT_TIMEOUT_MESSAGE: &str = "Provider first-output timeout";
 const MAX_LEADING_EVENTS: usize = 64;
 
 pub async fn with_candidate_schema<T, F, Fut>(
@@ -92,7 +93,7 @@ where
     let deadline = ProviderCallOptions::current()
         .request_budget
         .map_or(candidate_deadline, |budget| candidate_deadline.min(budget.deadline()));
-    let timeout = || VivianError::Timeout("Provider first-output timeout".into());
+    let timeout = || VivianError::Timeout(FIRST_OUTPUT_TIMEOUT_MESSAGE.into());
     if deadline <= Instant::now() {
         return Err(timeout());
     }

@@ -24,6 +24,8 @@ import { playCompanionTone } from '../utils/companionSound';
 import { openWebsite } from '../utils/openWebsite';
 import { stackRank, toastFingerprint, ToastDedupGate, ToastKeyTracker } from '../utils/toastDedup';
 import { openWorkSession } from '../utils/workSessionWindow';
+import { synchronizeWindowLanguage } from '../utils/windowLanguage';
+import i18n from '../i18n';
 import Toast, { type ToastAction, type ToastType } from './Toast';
 import ConfirmToast, {
   type AllowAlwaysScope,
@@ -349,6 +351,13 @@ export default function ToastWindow() {
     (sum, [id, h]) => (id !== myCharId && stackRank(id) < myRank ? sum + h : sum),
     0,
   );
+
+  // 语言同步：toast 窗口按需创建/销毁，挂载时读取已保存语言，存活期间跟随设置页切换。
+  // ConfirmToast / Toast 走完整翻译资源，缺了这一步在非默认语言下会显示原始 key。
+  useEffect(() => {
+    const sync = synchronizeWindowLanguage((language) => i18n.changeLanguage(language));
+    return () => sync.dispose();
+  }, []);
 
   // 主题：读取 base.theme 配置设置根节点 data-theme，并监听实时变更
   useEffect(() => {

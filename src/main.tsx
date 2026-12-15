@@ -26,6 +26,8 @@ const WINDOW_COMPONENTS = new Map<string, () => Promise<{ default: ComponentType
 
 // Auxiliary windows that do not call `t(...)` from the full 556 KB translation catalog
 // only need lightweight `i18n.language` tracking.
+// `toast` is NOT lite: its ConfirmToast / Toast components call `t('tool_confirm.*')`
+// and `t('common.close')`, so an empty resource bundle renders raw keys to the user.
 const LITE_I18N_VIEWS = new Set([
   'edge_menu',
   'screen_selection',
@@ -33,7 +35,6 @@ const LITE_I18N_VIEWS = new Set([
   'screen_watch',
   'reminders',
   'message_banner',
-  'toast',
 ]);
 
 // These windows control when they become visible.

@@ -1306,6 +1306,27 @@ impl ModelRouter {
     ) {
         let error_text = error.to_string();
         let error_kind = classify_llm_error_from_str(&error_text);
+        // Keep diagnostics independent of toast cooldowns and omit raw provider payloads.
+        let http_status = match error {
+            VivianError::ProviderHttp { status, .. } => Some(*status),
+            _ => None,
+        };
+        let first_output_timeout = matches!(
+            error,
+            VivianError::Timeout(reason) if reason == super::routing::FIRST_OUTPUT_TIMEOUT_MESSAGE
+        );
+        tracing::warn!(
+            task_type,
+            character_id,
+            resolved_route = candidate.route(),
+            model = %candidate.provider().get_model(),
+            error_code = error.code(),
+            error_kind = ?error_kind,
+            http_status,
+            first_output_timeout,
+            will_fallback = has_next,
+            "model_route_failed"
+        );
         if super::quota_alerts::is_quota_error(&error_kind) {
             let handle = self.app_handle.read().clone();
             super::quota_alerts::record_quota_failure(
