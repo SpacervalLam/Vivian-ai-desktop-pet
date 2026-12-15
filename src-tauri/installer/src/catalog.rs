@@ -516,25 +516,23 @@ pub fn inspect_local_character_zips(paths: &[PathBuf]) -> (Vec<LocalCharacterPac
         return (Vec::new(), Vec::new());
     }
 
-    let path_strings: Vec<String> = paths
+    let input_lines = paths
         .iter()
         .map(|p| p.to_string_lossy().to_string())
-        .collect();
-    let input_json = match serde_json::to_string(&path_strings) {
-        Ok(s) => s,
-        Err(_) => return (Vec::new(), Vec::new()),
-    };
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    // Inspect character.json and optional avatar icon inside each ZIP without extracting to disk.
+    // Pass one path per line (avoids PowerShell 5.1 ConvertFrom-Json single-element array nesting).
     let ps_script = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $raw = [Console]::In.ReadToEnd()
-$paths = @($raw | ConvertFrom-Json)
-$results = @()
-foreach ($p in $paths) {
+$paths = $raw -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+$results = New-Object System.Collections.ArrayList
+foreach ($entryPath in $paths) {
+  $p = [string]$entryPath.Trim()
   $item = [ordered]@{ path = $p; ok = $false; id = $null; name = $null; version = $null; accent = $null; avatarDataUrl = $null; sizeBytes = 0; error = $null }
   try {
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw 'not found' }
@@ -583,9 +581,9 @@ foreach ($p in $paths) {
   } catch {
     $item.error = $_.Exception.Message
   }
-  $results += [pscustomobject]$item
+  [void]$results.Add([pscustomobject]$item)
 }
-ConvertTo-Json -InputObject @($results) -Compress -Depth 4
+ConvertTo-Json -InputObject @($results.ToArray()) -Compress -Depth 4
 "#;
 
     let mut child = match Command::new("powershell.exe")
@@ -609,7 +607,7 @@ ConvertTo-Json -InputObject @($results) -Compress -Depth 4
     };
 
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input_json.as_bytes());
+        let _ = stdin.write_all(input_lines.as_bytes());
     }
 
     let Ok(output) = child.wait_with_output() else {
@@ -1283,5 +1281,21 @@ mod tests {
             digest.unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn inspects_single_local_character_zip_cleanly() {
+        let zip_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../release/characters/Vivian-character-chatgpt-1.3.0.zip");
+        if !zip_path.is_file() {
+            return;
+        }
+        let (valid, invalid) = inspect_local_character_zips(&[zip_path]);
+        assert!(invalid.is_empty(), "unexpected invalid: {invalid:?}");
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].id, "chatgpt");
+        assert_eq!(valid[0].version, "1.3.0");
+        assert!(valid[0].avatar_data_url.as_deref().is_some_and(|u| u.starts_with("data:image/webp;base64,")));
     }
 }

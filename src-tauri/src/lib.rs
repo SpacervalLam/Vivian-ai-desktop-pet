@@ -1086,10 +1086,8 @@ pub fn run() {
                     }
                     // 启动预检立即执行（不等 toast 窗口就绪）：预检内含外部服务
                     // 启动（本地 Ollama 等），尽快拉起可缩短整体启动时间；进度
-                    // 事件由快照拉取 + 周期重发补齐，toast 窗口任意时刻挂载
-                    // 都能显示当前进度。show_startup_toast 为后端兜底（窗口
-                    // 未创建时为 no-op，前端收到进度后自行 show）。
-                    crate::startup::show_startup_toast();
+                    // 事件由快照拉取 + 周期重发补齐，延迟 800ms 的建窗任务会创建
+                    // 角色窗口与 startup_toast，窗口挂载后自动显示当前进度。
                     // 启动预检：先确认主 LLM / 嵌入服务已配置（未配置立即弹
                     // 设置引导并阻断初始化），本地 Ollama 先启动服务并等待
                     // API 就绪，全部就绪后才允许初始化角色、开放 API。
@@ -1910,19 +1908,17 @@ pub(crate) fn create_character_windows_early(
         .shadow(false)
         // 先隐藏创建：装好非客户区绘制保护后再显示，避免透明窗口把标题栏像素留在表面
         .visible(false);
-        // 诊断用：VIVIAN_CDP_PORT=9333 时给 WebView2 开调试端口。wry 自己总会传
-        // additional_browser_args（默认关掉 mini menu / smart screen），所以
-        // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 环境变量是无效的，只能从这里注入。
-        // 第一个 webview 建的 CoreWebView2Environment 会被后续窗口复用，所以只需要
-        // 在角色窗口（最早创建的那批）上设置。不设该环境变量时保持默认行为。
-        let base_browser_args = "--disk-cache-size=52428800 --media-cache-size=16777216 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+        // 诊断用：VIVIAN_CDP_PORT=9333 时给 WebView2 开调试端口。
+        // 注意：同一 User Data Folder 下的所有 WebView2 窗口必须使用完全一致的
+        // additional_browser_args，否则 CreateCoreWebView2EnvironmentWithOptions
+        // 会返回 HRESULT(0x8007139F) (ERROR_INVALID_STATE) 导致 WebView2 创建失败。
+        // 因此未设置 VIVIAN_CDP_PORT 时必须保持 wry 默认参数，不能单独覆盖。
         let builder = match std::env::var("VIVIAN_CDP_PORT") {
             Ok(port) if !port.trim().is_empty() => builder.additional_browser_args(&format!(
-                "--remote-debugging-port={} {}",
-                port.trim(),
-                base_browser_args
+                "--remote-debugging-port={} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+                port.trim()
             )),
-            _ => builder.additional_browser_args(base_browser_args),
+            _ => builder,
         };
 
         match builder.build() {
