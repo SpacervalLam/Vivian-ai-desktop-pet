@@ -146,7 +146,12 @@ impl GeminiInteractionsProvider {
                             "type": "function_call",
                             "id": tc.id,
                             "name": tc.name,
-                            "arguments": tc.arguments,
+                            "arguments": match &tc.arguments {
+                                Value::String(raw) => serde_json::from_str::<Value>(raw)
+                                    .ok().filter(Value::is_object).unwrap_or_else(|| json!({})),
+                                args if args.is_object() => args.clone(),
+                                _ => json!({}),
+                            },
                         }));
                     }
                 }
@@ -761,6 +766,20 @@ impl BaseProvider for GeminiInteractionsProvider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replay_encoded_arguments_as_object() {
+        let msg = ChatMessage {
+            role: "assistant".into(),
+            tool_calls: Some(vec![crate::types::response::MessageToolCall {
+                id: "c".into(), name: "search".into(),
+                arguments: json!(r#"{"q":"abc"}"#),
+            }]),
+            ..Default::default()
+        };
+        let steps = GeminiInteractionsProvider::build_input_steps(&[msg]);
+        assert_eq!(steps[0]["arguments"], json!({"q":"abc"}));
+    }
+
     use super::*;
 
     #[test]

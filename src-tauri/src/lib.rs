@@ -1906,18 +1906,11 @@ pub(crate) fn create_character_windows_early(
         .shadow(false)
         // 先隐藏创建：装好非客户区绘制保护后再显示，避免透明窗口把标题栏像素留在表面
         .visible(false);
-        // 诊断用：VIVIAN_CDP_PORT=9333 时给 WebView2 开调试端口。
         // 注意：同一 User Data Folder 下的所有 WebView2 窗口必须使用完全一致的
-        // additional_browser_args，否则 CreateCoreWebView2EnvironmentWithOptions
-        // 会返回 HRESULT(0x8007139F) (ERROR_INVALID_STATE) 导致 WebView2 创建失败。
-        // 因此未设置 VIVIAN_CDP_PORT 时必须保持 wry 默认参数，不能单独覆盖。
-        let builder = match std::env::var("VIVIAN_CDP_PORT") {
-            Ok(port) if !port.trim().is_empty() => builder.additional_browser_args(&format!(
-                "--remote-debugging-port={} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-                port.trim()
-            )),
-            _ => builder,
-        };
+        // additional_browser_args，否则 CreateCoreWebView2EnvironmentWithOptions 会返回
+        // HRESULT(0x8007139F)（ERROR_INVALID_STATE），导致其它窗口（toast/设置/截图遮罩）
+        // 直接建窗失败。历史上有过按环境变量给角色窗口单独加调试端口的做法，正是它把
+        // 其余窗口打成 0x8007139F；这里不再做任何单独覆盖。
 
         match builder.build() {
             Ok(win) => {

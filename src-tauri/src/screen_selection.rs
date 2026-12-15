@@ -94,6 +94,20 @@ fn finish(id: &str, region: Option<CaptureRegion>, action: SelectionAction, anal
     };
     let current = session.take().expect("validated session");
     drop(session);
+    // 遮罩显示后没有任何后续日志时，无法区分"用户取消"和"前端没把选择回传"。
+    // 这里把两种结局都记下来，卡死类问题下次能直接定位到是哪一端没有响应。
+    let waited_ms = current.started.elapsed().as_millis();
+    match selected.as_ref() {
+        Some(area) => {
+            let region = &area.region;
+            tracing::info!(
+                session = %id, waited_ms, action = ?area.action,
+                x = region.x, y = region.y, width = region.width, height = region.height,
+                "截图选区已确认"
+            );
+        }
+        None => tracing::info!(session = %id, waited_ms, "截图选区已取消"),
+    }
     let _ = current.sender.send(selected);
     Ok(())
 }

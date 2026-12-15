@@ -167,6 +167,7 @@ fn value_to_compact_string(v: &Value) -> String {
 fn compact_known_result(tool_name: &str, data: Value, max_chars: usize) -> Option<Value> {
     match tool_name {
         "web_search" | "read_content" => return Some(compact_web_evidence(data, max_chars)),
+        "tool_search" => return compact_tool_search(&data, max_chars),
         "read_file" | "read_spilled_result" => {
             if let Some(page) = compact_text_page(data.clone(), max_chars.min(2800)) {
                 return Some(page);
@@ -180,6 +181,36 @@ fn compact_known_result(tool_name: &str, data: Value, max_chars: usize) -> Optio
         _ => {}
     }
     compact_process_output(data, max_chars)
+}
+
+/// Keep whole schema entries. If even one cannot fit, use the normal spill path.
+fn compact_tool_search(data: &Value, max_chars: usize) -> Option<Value> {
+    let block = data.get("functions_block")?.as_str()?;
+    let names = data.get("matches")?.as_array()?;
+    let mut result = serde_json::json!({
+        "matches": names, "functions_block": block,
+    });
+    if result.to_string().chars().count() <= max_chars {
+        return Some(result);
+    }
+    result["_truncated"] = Value::Bool(true);
+    result["hint"] = Value::String("用 select:<工具名> 单独加载其余工具".into());
+    let mut entries: Vec<_> = block.lines()
+        .filter(|line| line.starts_with("<function>") && line.ends_with("</function>"))
+        .collect();
+    if entries.len() != names.len() {
+        return None;
+    }
+    while entries.len() > 1 {
+        entries.pop();
+        result["functions_block"] = Value::String(format!(
+            "<functions>\n{}\n</functions>", entries.join("\n")
+        ));
+        if result.to_string().chars().count() <= max_chars {
+            return Some(result);
+        }
+    }
+    None
 }
 
 /// 对工具结果做字符预算检查：超阈值时截断并保留预览。
@@ -1273,6 +1304,19 @@ mod paged_budget_tests {
         assert!(compact.to_string().chars().count()<=1200);
     }
     use serde_json::json;
+
+    #[test]
+    fn tool_search_preserves_names_and_only_complete_entries() {
+        let data = serde_json::json!({
+            "matches": ["a", "b"],
+            "functions_block": format!("<functions>\n<function>{{}}</function>\n<function>{}</function>\n</functions>", "x".repeat(500)),
+        });
+        let result = compact_tool_search(&data, 220).unwrap();
+        assert_eq!(result["matches"], data["matches"]);
+        assert_eq!(result["functions_block"], "<functions>\n<function>{}</function>\n</functions>");
+        assert!(result.to_string().chars().count() <= 220);
+        assert!(compact_tool_search(&data, 20).is_none());
+    }
 
     #[test]
     fn wallpaper_budget_preserves_identity_and_page_cursor() {

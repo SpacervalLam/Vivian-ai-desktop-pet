@@ -313,6 +313,11 @@ pub fn check_text_for_leaks(text: &str) -> Vec<String> {
         if prev_is_brace && next_is_brace {
             continue;
         }
+        // `${result}` / `${step.N.result}` 是工具链引用语法的字面量示例，
+        // 由 tool_call_manager 在调用参数里解析，不是未渲染的模板占位符。
+        if start > 0 && bytes[start - 1] == b'$' {
+            continue;
+        }
         leaks.push(mat.as_str().to_string());
     }
     leaks
@@ -1285,6 +1290,14 @@ mod peer_block_tests {
 mod tests {
     use super::*;
     use crate::persona::schemas::default_persona_for;
+
+    #[test]
+    fn tool_chain_reference_is_not_reported_as_a_leaked_placeholder() {
+        // `${result}` / `${step.2.result}` 是工具链语法示例，由 tool_call_manager 解析，
+        // 不是没渲染的模板占位符——把它报成泄漏会让每个带工具示例的提示都刷一条 warn。
+        assert!(check_text_for_leaks("多步工具链：用 ${result} 引用上一步输出").is_empty());
+        assert_eq!(check_text_for_leaks("你好 {master_name}"), vec!["{master_name}".to_string()]);
+    }
 
     #[test]
     fn scoped_growth_replaces_translated_seed_without_erasing_identity() {

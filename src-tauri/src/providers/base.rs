@@ -36,9 +36,11 @@ impl RequestBudget {
     pub fn deadline(&self) -> tokio::time::Instant { self.deadline.into() }
     pub fn exhausted(&self) -> bool { Instant::now() >= self.deadline || self.attempts.load(Ordering::Relaxed) >= self.limit }
     pub fn claim(&self) -> VivianResult<()> {
-        if Instant::now() >= self.deadline { return Err(VivianError::Timeout("Work request deadline exhausted".into())); }
+        if Instant::now() >= self.deadline {
+            return Err(VivianError::BudgetExhausted("本步请求已耗尽时间预算".into()));
+        }
         self.attempts.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| if n < self.limit { Some(n + 1) } else { None })
-            .map(|_| ()).map_err(|_| VivianError::Timeout("Work request attempt budget exhausted".into()))
+            .map(|_| ()).map_err(|_| VivianError::BudgetExhausted("本步请求已耗尽重试预算".into()))
     }
 }
 

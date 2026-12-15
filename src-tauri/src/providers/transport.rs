@@ -285,7 +285,16 @@ pub fn validate_json(value: &serde_json::Value) -> VivianResult<()> {
 /// A different provider can repair credentials/availability/model failures, but
 /// cannot repair malformed local configuration or an invalid client request.
 pub fn may_failover(error: &VivianError) -> bool {
+    // Budget exhaustion is step-terminal: another route would share the same
+    // deadline and attempt counter, so switching can only burn wall clock.
+    if matches!(error, VivianError::BudgetExhausted(_)) {
+        return false;
+    }
+    // A new route shares the same work-step deadline and attempt limit.
     !caller_error(error)
+        && !super::base::ProviderCallOptions::current()
+            .request_budget
+            .is_some_and(|budget| budget.exhausted())
 }
 
 /// Retryability and health impact are separate: invalid credentials or an unpaid
@@ -320,6 +329,21 @@ fn caller_error(error: &VivianError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn exhausted_step_does_not_try_another_route() {
+        use super::super::base::{scope_provider_call, ProviderCallOptions, RequestBudget};
+        let budget = std::sync::Arc::new(RequestBudget::new(std::time::Duration::from_secs(60), 1));
+        scope_provider_call(ProviderCallOptions {
+            request_budget: Some(budget.clone()),
+            ..Default::default()
+        }, async {
+            let error = VivianError::Timeout("upstream".into());
+            assert!(may_failover(&error));
+            budget.claim().unwrap();
+            assert!(!may_failover(&error));
+        }).await;
+    }
 
     #[tokio::test]
     async fn work_deadline_overrides_short_client_timeout_through_streamed_body() {

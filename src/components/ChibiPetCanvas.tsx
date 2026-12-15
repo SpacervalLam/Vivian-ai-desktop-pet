@@ -129,7 +129,6 @@ declare global {
 /** 词表里声明过的动作名；pose 状态即动作名，不再单独维护一份枚举。 */
 type ChibiPose = string;
 
-const TURN_SPEC = animation('turn');
 const IDLE_SPEC = pose('idle');
 const IDLE_SLOT = IDLE_SPEC.slot;
 const TEND_SPEC = animation('tend');
@@ -179,11 +178,6 @@ const INTEREST_BUSY_RETRY_MS = 30_000;
 
 /** 桌宠与屏幕边缘保持的间隙（px）：贴着边站会显得被裁掉一半。 */
 const EDGE_MARGIN_PX = 8;
-
-const { frames: TURN_IN_FRAMES, durations: TURN_IN_DURATIONS } = quickTurnPlayback(TURN_SPEC.frames);
-/** 回身 = 转身倒放（帧与节奏一起倒序）。 */
-const TURN_OUT_FRAMES = [...TURN_IN_FRAMES].reverse();
-const TURN_OUT_DURATIONS = [...TURN_IN_DURATIONS].reverse();
 
 /** 待机点缀被占用（说话/看手机/拖动/漫步/逃离）时的重试间隔（ms），远短于点缀本身间隔。 */
 const IDLE_ACCENT_RETRY_MS = 1_000;
@@ -475,6 +469,10 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     const BUSY_OUT = reversePlayback(BUSY_IN_SPEC);
     const SLEEP_SPEC = animation('sleep', characterId);
     const WAKE_SPEC = animation('wake', characterId);
+    // 起步和回身共用角色图集，确保两段动作在同一侧身帧交接。
+    const TURN_SPEC = animation('turn', characterId);
+    const { frames: TURN_IN_FRAMES, durations: TURN_IN_DURATIONS } = quickTurnPlayback(TURN_SPEC.frames);
+    const TURN_BACK = reversePlayback(TURN_SPEC);
     const stageRef = useRef<HTMLDivElement | null>(null);
     const leanOffsetRef = useRef<{ token: number; offsets: number[] } | null>(null);
     const [leanHoldToken, setLeanHoldToken] = useState<number | null>(null);
@@ -757,7 +755,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       // Decode the walk sheet during the turn. Movement can start once both
       // the side-on pose and the walk sheet are ready.
       const motion = animation(spec.name, characterId);
-      const nextSpec = spec.name === TURN_SPEC.name ? animation(WALK_SPEC.name, characterId)
+      const nextSpec = spec.name === TURN_SPEC.name && native !== 'reverse' ? animation(WALK_SPEC.name, characterId)
         : spec.name === BUSY_IN_SPEC.name ? animation(BUSY_LOOP_SPEC.name, characterId) : null;
       const nativeClip = native !== 'off' ? nativeMotion(motion, characterId, facing, native === 'reverse' ? 'reverse' : null) : null;
       const nextNative = nextSpec?.name === BUSY_LOOP_SPEC.name ? nativeMotion(nextSpec, characterId, facing) : null;
@@ -1095,7 +1093,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
               show: setFrame, interrupted: () => sequenceTokenRef.current !== token || pressedRef.current,
             }).then(async completed => {
               if (!completed) return;
-              const returned = await playFrames(TURN_SPEC, TURN_OUT_FRAMES, TURN_OUT_DURATIONS, token, TURN_SPEC.name,
+              const returned = await playFrames(TURN_SPEC, TURN_BACK.frames, TURN_BACK.durations, token, TURN_SPEC.name,
                 undefined, undefined, undefined, 'reverse');
               if (returned) returnToTone(token);
             });
@@ -1137,7 +1135,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       void playFrames(TURN_SPEC, TURN_IN_FRAMES, TURN_IN_DURATIONS, token, TURN_SPEC.name, direction)
         .then(async completed => {
           if (!completed) return;
-          const returned = await playFrames(TURN_SPEC, TURN_OUT_FRAMES, TURN_OUT_DURATIONS, token, TURN_SPEC.name,
+          const returned = await playFrames(TURN_SPEC, TURN_BACK.frames, TURN_BACK.durations, token, TURN_SPEC.name,
             undefined, undefined, undefined, 'reverse');
           if (returned) returnToTone(token);
         });
@@ -1170,8 +1168,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         if (!walked) return;
         const returned = await playFrames(
           TURN_SPEC,
-          TURN_OUT_FRAMES,
-          TURN_OUT_DURATIONS,
+          TURN_BACK.frames,
+          TURN_BACK.durations,
           token,
           TURN_SPEC.name,
           undefined,
@@ -1204,7 +1202,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       );
     }, [clearPoseTimer, playFrames, wakeUp]);
 
-    /** 智能避让收尾回身：末帧起步倒放回正面，播完回落到 idle。 */
+    /** 走路收尾回身：从侧身按原转身节奏倒放回正面，播完回落到 idle。 */
     const playTurnBack = useCallback(async (): Promise<boolean> => {
       if (wakeUp()) return false;
       clearPoseTimer();
@@ -1212,8 +1210,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       // 不传 direction：沿用走动时的朝向，动图方向与转身前保持一致
       const completed = await playFrames(
         TURN_SPEC,
-        TURN_OUT_FRAMES,
-        TURN_OUT_DURATIONS,
+        TURN_BACK.frames,
+        TURN_BACK.durations,
         token,
         TURN_SPEC.name,
         undefined,
@@ -1272,7 +1270,10 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         ({ token } = beginWalk(direction, Infinity, frameDelayMs));
         const interrupted = () => shouldAbort() || sequenceTokenRef.current !== token ||
           pressedRef.current || pressAliveRef.current;
-        if (!await move(interrupted) || interrupted()) return;
+        // 落位是否精确只说明窗口有没有停在目标坐标（原生写入可能延迟、目标也可能被工作区夹住），
+        // 不代表这次走动被打断：只要没人接管，走完就得倒放转身，否则会从侧身直接闪回正面。
+        await move(interrupted);
+        if (interrupted()) return;
 
         const turningBack = playTurnBack();
         token = sequenceTokenRef.current;

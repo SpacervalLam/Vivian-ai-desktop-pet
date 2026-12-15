@@ -295,10 +295,17 @@ pub async fn preflight(handle: &AppHandle, state: &Arc<AppState>) -> bool {
     if emb.enabled && emb.source != "local" {
         emit_progress(20, 100, "正在检查云端嵌入服务…");
         if let Err(error) = crate::memory::embedding::check_remote_embedding(&cfg).await {
-            tracing::error!("[Startup] 云端嵌入服务不可用: {}", error);
-            emit_progress(100, 100, &format!("嵌入服务不可用：{}；请检查设置", error));
-            open_config_with_guide(handle);
-            return false;
+            // 云端嵌入只是记忆检索的增强项：短时间内不可用时应当降级启动，
+            // 而不是把整个应用挡在启动门外逼用户先去改设置。
+            tracing::warn!(
+                "[Startup] 云端嵌入服务不可用，本次启动降级为无向量检索: {}",
+                error
+            );
+            emit_progress(
+                30,
+                100,
+                &format!("嵌入服务暂不可用，已降级启动（记忆检索精度下降）：{error}"),
+            );
         }
     }
 

@@ -66,6 +66,7 @@ pub enum ErrorKind {
     Timeout,
     NetworkError,
     BadRequest,
+    BudgetExhausted,
     RegionNotSupported,
     PermissionDenied,
     CircuitBreakerOpen,
@@ -87,6 +88,7 @@ pub fn error_type_for(kind: ErrorKind, msg: &str) -> &'static str {
         ErrorKind::ContentPolicy => "content_policy",
         ErrorKind::ServerError | ErrorKind::Overloaded => "server_error",
         ErrorKind::CircuitBreakerOpen => "circuit_breaker",
+        ErrorKind::BudgetExhausted => "budget_exhausted",
         _ if msg.contains("MAIN_API_NOT_CONFIGURED") => "no_main_api",
         _ => "unknown",
     }

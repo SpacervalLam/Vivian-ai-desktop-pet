@@ -1402,19 +1402,30 @@ impl ModelRouter {
             let provider = candidate.provider();
             self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
+            // companion 的非流式调用也要有单次上限：拥挤的上游不设限时会把一整轮
+            // 对话拖到一分半才降级，用户看到的就是"卡死不回复"。上限取 20 秒，
+            // 足够正常生成一段口语回复，又能在真正挂死时及时切换候选。
+            let attempt_deadline = (task_type == crate::providers::base::TASK_COMPANION)
+                .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(20));
             let result = self
                 .with_candidate_schema(provider, json_schema.clone(), |schema| {
                     let messages = messages.clone();
                     async move {
-                        provider
-                            .call_chat_with_search(
-                                messages,
-                                ProviderCallOptions::current()
-                                    .enable_search
-                                    .unwrap_or_else(|| self.is_enable_search()),
-                                schema,
-                            )
-                            .await
+                        let call = provider.call_chat_with_search(
+                            messages,
+                            ProviderCallOptions::current()
+                                .enable_search
+                                .unwrap_or_else(|| self.is_enable_search()),
+                            schema,
+                        );
+                        match attempt_deadline {
+                            Some(deadline) => tokio::time::timeout_at(deadline, call)
+                                .await
+                                .map_err(|_| VivianError::Timeout(
+                                    super::routing::FIRST_OUTPUT_TIMEOUT_MESSAGE.into(),
+                                ))?,
+                            None => call.await,
+                        }
                     }
                 })
                 .await;

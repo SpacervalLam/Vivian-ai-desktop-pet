@@ -10,7 +10,8 @@
 //! 而代理软件（Clash 等）关掉时那个端口是死的——reqwest 默认会吃这两个环境变量，
 //! 于是裸客户端把所有图标请求都送进死端口，全部站点退化成首字母。
 //! 直连一路同时兜底，代理开着的时候又能正常走代理。
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -28,6 +29,23 @@ const MAX_PAGE_ICONS: usize = 5;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 /// 一次取图标的总时间预算，防止「站点没图标 + 代理半死不活」时把界面卡住
 const TOTAL_BUDGET: Duration = Duration::from_secs(15);
+/// 取失败的站点短期不再重试：像抖音这种站点每次都要等满整个预算，
+/// 前端每次刷新快捷方式都会再请求一遍，日志与带宽全被它占住。
+const FAILURE_TTL: Duration = Duration::from_secs(600);
+
+type FailureCache = HashMap<u64, (Instant, String)>;
+
+fn failure_key(target: &str, proxy: Option<&str>, budget: Duration) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut key = DefaultHasher::new();
+    (target, proxy, budget).hash(&mut key);
+    key.finish()
+}
+
+fn failed_targets() -> &'static Mutex<FailureCache> {
+    static FAILED: OnceLock<Mutex<FailureCache>> = OnceLock::new();
+    FAILED.get_or_init(|| Mutex::new(HashMap::new()))
+}
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const ICON_ACCEPT: &str = "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8";
 const FALLBACK_PATHS: [&str; 3] = ["/favicon.png", "/favicon.svg", "/apple-touch-icon.png"];
@@ -261,6 +279,31 @@ pub async fn website(target: &str, proxy_url: Option<&str>) -> Result<String, St
 }
 
 async fn website_with_budget(target: &str, proxy_url: Option<&str>, budget: Duration) -> Result<String, String> {
+    let key = failure_key(target, proxy_url, budget);
+    {
+        let mut failed = failed_targets().lock().unwrap();
+        failed.retain(|_, (at, _)| at.elapsed() < FAILURE_TTL);
+        if let Some((_, error)) = failed.get(&key) {
+            return Err(error.clone());
+        }
+    }
+    let outcome = resolve_website(target, proxy_url, budget).await;
+    let mut failed = failed_targets().lock().unwrap();
+    match &outcome {
+        Ok(_) => { failed.remove(&key); }
+        Err(error) => {
+            if failed.len() >= 256 {
+                if let Some(oldest) = failed.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| *k) {
+                    failed.remove(&oldest);
+                }
+            }
+            failed.insert(key, (Instant::now(), error.clone()));
+        }
+    }
+    outcome
+}
+
+async fn resolve_website(target: &str, proxy_url: Option<&str>, budget: Duration) -> Result<String, String> {
     let deadline = Instant::now() + budget;
     let url = parse_website(target)?;
     let clients = build_clients(proxy_url);
@@ -398,6 +441,13 @@ mod tests {
         assert_eq!(normalize_target(" www.bilibili.com "), "https://www.bilibili.com");
         assert_eq!(normalize_target("https://github.com"), "https://github.com");
         assert_eq!(normalize_target("http://127.0.0.1:8080/app"), "http://127.0.0.1:8080/app");
+    }
+
+    #[test]
+    fn failure_cache_is_scoped_to_route_and_budget() {
+        let key = failure_key("example.com", None, TOTAL_BUDGET);
+        assert_ne!(key, failure_key("example.com", Some("http://localhost:8080"), TOTAL_BUDGET));
+        assert_ne!(key, failure_key("example.com", None, Duration::from_millis(1)));
     }
 
     #[test]

@@ -37,6 +37,11 @@ pub enum VivianError {
     #[error("超时: {0}")]
     Timeout(String),
 
+    /// 一个逻辑步骤的时间/次数预算已经用尽。与超时区分开：继续切换模型
+    /// 不可能恢复，日志与用户提示也不该把它当成网络超时。
+    #[error("请求预算耗尽: {0}")]
+    BudgetExhausted(String),
+
     #[error("序列化错误: {0}")]
     Serialization(String),
 
@@ -76,6 +81,7 @@ impl VivianError {
             VivianError::Sandbox(_) => "SANDBOX",
             VivianError::CircuitBreaker(_) => "CIRCUIT_BREAKER",
             VivianError::Timeout(_) => "TIMEOUT",
+            VivianError::BudgetExhausted(_) => "BUDGET_EXHAUSTED",
             VivianError::Serialization(_) => "SERIALIZATION",
             VivianError::Database(_) => "DATABASE",
             VivianError::Io(_) => "IO",

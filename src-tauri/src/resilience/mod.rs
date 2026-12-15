@@ -206,6 +206,7 @@ fn kind_to_category(kind: &LlmErrorKind) -> ErrorCategory {
         | LlmErrorKind::Unknown => ErrorCategory::Transient,
         // 欠费、认证失败、模型不存在、上下文超长、内容审核、参数错误：
         // 重试多少次都不会变好，必须立刻失败并把问题交回给人。
+        // 预算耗尽同理：这一步的时间和重试次数已经用光，本轮不该再尝试。
         LlmErrorKind::InvalidApiKey
         | LlmErrorKind::InsufficientBalance
         | LlmErrorKind::QuotaExceeded
@@ -213,6 +214,7 @@ fn kind_to_category(kind: &LlmErrorKind) -> ErrorCategory {
         | LlmErrorKind::ContextLengthExceeded
         | LlmErrorKind::ContentPolicy
         | LlmErrorKind::BadRequest
+        | LlmErrorKind::BudgetExhausted
         | LlmErrorKind::RegionNotSupported
         | LlmErrorKind::PermissionDenied => ErrorCategory::Permanent,
     }
@@ -233,6 +235,7 @@ pub enum LlmErrorKind {
     Timeout,
     NetworkError,
     BadRequest,
+    BudgetExhausted,
     RegionNotSupported,
     PermissionDenied,
     CircuitBreakerOpen,
@@ -273,6 +276,9 @@ pub fn classify_error(error: &(dyn std::error::Error + 'static)) -> ErrorCategor
 pub fn classify_error_from_str(msg: &str) -> ErrorCategory {
     if msg.contains("circuit_breaker") || msg.contains("熔断器") {
         return ErrorCategory::Transient;
+    }
+    if msg.contains("BUDGET_EXHAUSTED") || msg.contains("预算耗尽") {
+        return ErrorCategory::Permanent;
     }
 
     // 与错误提示共用同一张厂商映射表。Provider 错误里混着语义完全相反的两类故障，
@@ -580,7 +586,7 @@ fn classify_vendor_error(p: &ParsedProviderError) -> Option<LlmErrorKind> {
         // 400 通常是请求格式错误，但两家把余额问题放在 400：阿里百炼的 Arrearage，
         // Anthropic 的「credit balance is too low」。落进 BadRequest 会让用户误以为
         // 是自己的请求写错了。
-        400 => {
+        400 | 422 => {
             if matches_any(code, &["API_KEY_INVALID", "invalid_api_key"])
                 || message_matches(msg, &["api key not valid", "api key is invalid"])
             {
@@ -638,6 +644,12 @@ pub fn classified_retry_verdict(msg: &str) -> Option<bool> {
 pub fn classify_llm_error_from_str(msg: &str) -> LlmErrorKind {
     if msg.contains("circuit_breaker") || msg.contains("熔断器") {
         return LlmErrorKind::CircuitBreakerOpen;
+    }
+
+    // 预算耗尽既不是网络超时也不是请求格式错误：它表示这一步已经没有时间/次数可用。
+    // 单独归类，避免日志与用户提示把它误报成 TIMEOUT 后继续无意义地切换模型。
+    if msg.contains("BUDGET_EXHAUSTED") || msg.contains("请求预算耗尽") || msg.contains("耗尽时间预算") || msg.contains("耗尽重试预算") {
+        return LlmErrorKind::BudgetExhausted;
     }
 
     // 先按 (状态码, 业务码, message) 查厂商映射表。必须优先于下面的子串匹配：
@@ -805,6 +817,7 @@ pub fn error_kind_to_message_key(kind: &LlmErrorKind) -> &'static str {
         LlmErrorKind::Timeout => "toast.llm_error_timeout",
         LlmErrorKind::NetworkError => "toast.llm_error_network",
         LlmErrorKind::BadRequest => "toast.llm_error_bad_request",
+        LlmErrorKind::BudgetExhausted => "toast.llm_error_budget_exhausted",
         LlmErrorKind::RegionNotSupported => "toast.llm_error_region",
         LlmErrorKind::PermissionDenied => "toast.llm_error_permission",
         LlmErrorKind::CircuitBreakerOpen => "toast.llm_error_circuit_breaker",
@@ -937,6 +950,20 @@ mod tests {
     fn volcengine_access_denied_is_permission() {
         let e = r#"Responses API 请求失败 (403 Forbidden): {"error":{"code":"AccessDenied","message":"do not have access to the requested resource"}}"#;
         assert_eq!(kind_of(e), LlmErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn invalid_input_422_is_bad_request() {
+        assert_eq!(kind_of("AI 上游 HTTP 请求失败 (422): missing field type"), LlmErrorKind::BadRequest);
+    }
+
+    #[test]
+    fn exhausted_budget_is_permanent_and_not_a_timeout() {
+        assert_eq!(
+            classify_llm_error_from_str("请求预算耗尽: 本步请求已耗尽重试预算"),
+            LlmErrorKind::BudgetExhausted
+        );
+        assert_eq!(classify_error_from_str("请求预算耗尽: 本步请求已耗尽时间预算"), ErrorCategory::Permanent);
     }
 
     #[test]

@@ -214,6 +214,31 @@ fn validate_relationship_notes(
     out
 }
 
+/// 从模型输出里取出摘要 JSON 对象。
+///
+/// 模型经常在 JSON 前后带一句解释、或者用代码块包两层；旧实现要求整段文本
+/// 就是合法 JSON，于是这些"格式噪声"会让整个会话摘要一直失败重试。
+/// 这里先按原样解析，再退化为扫描文本中的对象。
+fn parse_summary_value(text: &str) -> Option<serde_json::Value> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+        return Some(value);
+    }
+    // Parse one whole object at a time, including nested values and quoted braces.
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let candidate = &rest[start..];
+        let mut stream = serde_json::Deserializer::from_str(candidate)
+            .into_iter::<serde_json::Value>();
+        match stream.next()? {
+            Ok(value) if value.get("summary").is_some() => return Some(value),
+            Ok(_) => rest = &candidate[stream.byte_offset()..],
+            Err(error) if error.is_eof() => return None,
+            Err(_) => rest = &candidate[1..],
+        }
+    }
+    None
+}
+
 fn parse_output(response: &str) -> VivianResult<SummaryOutput> {
     let trimmed = response.trim();
     let text = trimmed
@@ -222,8 +247,8 @@ fn parse_output(response: &str) -> VivianResult<SummaryOutput> {
         .and_then(|s| s.strip_suffix("```"))
         .unwrap_or(trimmed)
         .trim();
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|_| VivianError::Memory("会话摘要格式无效；原始记录和整理水位保持不变".into()))?;
+    let value = parse_summary_value(text)
+        .ok_or_else(|| VivianError::Memory("会话摘要格式无效；原始记录和整理水位保持不变".into()))?;
     if !value
         .get("summary")
         .is_some_and(|s| s.is_null() || s.is_string())
@@ -689,6 +714,16 @@ fn parts_from(previous: Option<&MemoryItem>) -> Vec<SummaryPart> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_json_survives_surrounding_prose_and_nested_fences() {
+        let prose = "好的，我来总结：\n```json\n{\"title\":\"柠檬蛋糕\",\"summary\":\"一起烤蛋糕\",\"topics\":[\"烘焙\"],\"importance\":0.6,\"events\":[]}\n```\n以上。";
+        let value = parse_summary_value(prose).expect("应能从散文里取出对象");
+        assert_eq!(value["title"], "柠檬蛋糕");
+        let noisy = r#"示例 {title} {} 结果 {"summary":"包含 } 和 {","events":[{}]} 完毕"#;
+        assert_eq!(parse_summary_value(noisy).unwrap()["summary"], "包含 } 和 {");
+        assert!(parse_summary_value("没有 JSON 的纯文本").is_none());
+    }
 
     #[test]
     fn relationship_notes_require_a_private_source_in_the_current_chunk() {

@@ -3,7 +3,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
-import { characterAssetPath } from './helpers/character-assets.mjs';
+import { characterAssetPath } from './helpers/character-asset-path.mjs';
 
 const release = process.argv.includes('--release');
 const packageRoot = release ? 'tmp/character-release' : 'character-packs';
@@ -60,7 +60,7 @@ try{
    const sprite=document.querySelector('.chibi-pet-sprite');
    // 动作只要有原生动图就走 <img> 播放，图集定位与背景图都不再出现在 sprite 上，
    // 所以取样要把「当前画的是哪张图」一并记下来，否则分不清是原生还是图集。
-   const view=()=>({sheet:sprite.style.backgroundImage,position:sprite.style.backgroundPosition,
+   const view=()=>({scale:sprite.style.scale,sheet:sprite.style.backgroundImage,position:sprite.style.backgroundPosition,
      native:sprite.querySelector('.chibi-pet-native')?.getAttribute('src')??null});
    const sample=()=>{samples.push({at:performance.now(),...view(),scale:sprite.style.scale});if(recording)requestAnimationFrame(sample);};
    requestAnimationFrame(sample);
@@ -85,13 +85,18 @@ try{
     `${id}/${direction}: 转身收尾停在本方向的单次播放动图`);
   else assert.equal(trace.tail.position,'100% 100%');
   assert.equal(trace.entry.position,'0% 0%');
-  assert(trace.tail.sheet.includes(`-turn-${direction}-sheet`)||trace.tail.native,
-    'turn loads the requested physical side');
-  assert(trace.entry.sheet.includes(`-walk-${direction}-sheet`),'walking loads the requested physical side');
-  // 走动由窗口位移的时钟逐帧推进（步幅与地面速度必须一一对应），不走原生播放。
-  assert.equal(trace.entry.native,null,`${id}/${direction}: 走动仍按图集逐帧推进`);
-  const walk=trace.samples.filter(s=>s.sheet.includes(`-walk-${direction}-sheet`));
-  assert(walk.every(s=>Number(s.scale)>0),'right-facing drawing is never reflected');
+  const turnSpec = packages.find(p => p.manifest.id === id).manifest.animations.turn;
+  const sheetName = spec => spec.sheet.replace('{direction}', direction).split('/').at(-1);
+  const mirrored = spec => direction === 'right' ? !!spec.mirrorRight : !!spec.mirrorLeft;
+  if (!trace.tail.native) {
+   assert(trace.tail.sheet.includes(sheetName(turnSpec)), id + '/' + direction + ': turn artwork');
+   assert.equal(parseFloat(trace.tail.scale || '1') < 0, mirrored(turnSpec));
+  }
+  const walkingSheet = sheetName(walkSpec(id));
+  assert(trace.entry.sheet.includes(walkingSheet), id + '/' + direction + ': walk artwork');
+  assert.equal(trace.entry.native,null);
+  const walk=trace.samples.filter(s=>s.sheet.includes(walkingSheet));
+  assert(walk.every(s=>(parseFloat(s.scale || '1') < 0) === mirrored(walkSpec(id))), id + '/' + direction + ': walk orientation');
   assert(walk.length>50);
   const changes=walk.filter((s,i)=>i===0||s.position!==walk[i-1].position);
   const { cols, rows, frames } = walkSpec(id);
@@ -141,6 +146,22 @@ try{
   await nextFrame();
   const arrivalPose = stage.className;
 
+  // An imprecise landing is not an interruption. Observe the return turn
+  // after the movement callback ends, excluding the initial turn.
+  let turnedBack = false;
+  const observer = new MutationObserver(() => {
+   if (stage.classList.contains('pose-turn')) turnedBack = true;
+  });
+  await pet.walkWhileMoving('right', 25, async () => {
+   await nextFrame();
+   await nextFrame();
+   observer.observe(stage, { attributes: true, attributeFilter: ['class'] });
+   return false;
+  }, () => false);
+  observer.disconnect();
+  await nextFrame();
+  const imprecisePose = stage.className;
+
   let writes = 0;
   await pet.walkWhileMoving('left',25,shouldAbort => window.runSlide({
    ...slide,shouldAbort,apply() {
@@ -149,11 +170,13 @@ try{
    },
   }),() => false);
   await nextFrame();
-  return {sheets,frames,arrivalPose,writes,interruptionPose:stage.className};
+  return {sheets,frames,arrivalPose,turnedBack,imprecisePose,writes,interruptionPose:stage.className};
  });
  assert(avoidance.sheets.every(sheet=>sheet.includes('-walk-right-sheet')),'pending native movement keeps the directional walk visible');
  assert(new Set(avoidance.frames).size>=3,'the gait keeps advancing past the planned end while the final write is pending');
  assert.match(avoidance.arrivalPose,/pose-idle/,'confirmed arrival finishes the walk and turn');
+ assert(avoidance.turnedBack, 'imprecise landing still plays the return turn');
+ assert.match(avoidance.imprecisePose,/pose-idle/);
  assert.equal(avoidance.writes,1,'a new pose cancels remaining avoidance writes');
  assert.match(avoidance.interruptionPose,/pose-dizzy/,'avoidance cleanup preserves the new pose');
 
@@ -187,5 +210,5 @@ try{
 
  assert.deepEqual(errors,[]);await mkdir('output/directional-walk-workflow',{recursive:true});
  await writeFile('output/directional-walk-workflow/renderer-trace.json',JSON.stringify(traces,null,2)+'\n');
- console.log('Actual React renderer: all five characters, independent physical directions, turn/entry frames, continuous cycles and shared clock passed.');
+ console.log('React renderer: five characters, authored directions, gait, return turns and interruption passed.');
 }finally{await browser.close();}

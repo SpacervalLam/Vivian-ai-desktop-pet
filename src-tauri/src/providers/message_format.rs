@@ -74,7 +74,7 @@ pub fn chat_completions(messages: &[ChatMessage], instructions: &Option<String>)
                 }));
             }
             _ => {
-                result.push(user_like_with_images(m, "image_url", "image_url", "url", Some("detail")));
+                result.push(user_like_with_images(m, MessageFormat::ChatCompletions));
             }
         }
     }
@@ -114,7 +114,7 @@ pub fn responses_input(messages: &[ChatMessage]) -> Vec<Value> {
                 }));
             }
             _ => {
-                input.push(user_like_with_images(m, "input_text", "input_image", "image_url", None));
+                input.push(user_like_with_images(m, MessageFormat::ResponsesInput));
             }
         }
     }
@@ -414,46 +414,39 @@ pub fn anthropic_system(messages: &[ChatMessage]) -> Option<String> {
     }
 }
 
-/// user 角色 + 多模态 parts 的通用包装
-///
-/// - `text_part_key`: Chat Completions 用 `"text"`，Responses 用 `"input_text"`
-/// - `image_part_key`: `"image_url"`（OpenAI 族）或 `"input_image"`（Responses）
-/// - `image_url_field`: image 的 url 字段名
-/// - `detail_field`: 可选的 detail 采样字段名
-fn user_like_with_images(
-    m: &ChatMessage,
-    text_part_key: &str,
-    image_part_key: &str,
-    image_url_field: &str,
-    detail_field: Option<&str>,
-) -> Value {
-    if let Some(imgs) = &m.images {
-        if imgs.is_empty() {
-            return json!({"role": m.role, "content": m.content});
-        }
-        let mut content_arr: Vec<Value> = vec![json!({text_part_key: m.content})];
-        for img in imgs {
-            let image_url = if !img.data.is_empty() {
-                format!("data:{};base64,{}", img.media_type, img.data)
-            } else if let Some(u) = &img.url {
-                u.clone()
+fn user_like_with_images(m: &ChatMessage, format: MessageFormat) -> Value {
+    let responses = matches!(format, MessageFormat::ResponsesInput);
+    let mut parts = Vec::new();
+    for img in m.images.iter().flatten() {
+        let url = if !img.data.is_empty() {
+            format!("data:{};base64,{}", img.media_type, img.data)
+        } else if let Some(url) = img.url.as_deref().filter(|u| !u.trim().is_empty()) {
+            url.to_owned()
+        } else {
+            continue;
+        };
+        let mut part = if responses {
+            json!({"type":"input_image", "image_url":url})
+        } else {
+            json!({"type":"image_url", "image_url":{"url":url}})
+        };
+        if let Some(detail) = &img.detail {
+            if responses {
+                part["detail"] = json!(detail);
             } else {
-                continue;
-            };
-            let mut part = json!({
-                image_part_key: {image_url_field: image_url},
-            });
-            if let Some(detail) = &img.detail {
-                if let Some(df) = detail_field {
-                    part[image_part_key][df] = json!(detail);
-                }
+                part["image_url"]["detail"] = json!(detail);
             }
-            content_arr.push(part);
         }
-        json!({"role": m.role, "content": content_arr})
-    } else {
-        json!({"role": m.role, "content": m.content})
+        parts.push(part);
     }
+    if parts.is_empty() {
+        return json!({"role":m.role, "content":m.content});
+    }
+    if !m.content.is_empty() {
+        let kind = if responses { "input_text" } else { "text" };
+        parts.insert(0, json!({"type":kind, "text":m.content}));
+    }
+    json!({"role":m.role, "content":parts})
 }
 
 #[cfg(test)]
@@ -473,6 +466,24 @@ mod tests {
             timestamp: None,
             meta: None,
         }
+    }
+
+    #[test]
+    fn image_parts_follow_each_protocol() {
+        let mut m = text_msg("user", "look");
+        m.images = Some(vec![crate::types::response::MessageImage {
+            media_type: "image/png".into(), data: "AAAA".into(),
+            url: None, detail: Some("low".into()),
+        }]);
+        let msgs = &[m];
+        assert_eq!(chat_completions(msgs, &None)[0]["content"], json!([
+            {"type":"text","text":"look"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA","detail":"low"}}
+        ]));
+        assert_eq!(responses_input(msgs)[0]["content"], json!([
+            {"type":"input_text","text":"look"},
+            {"type":"input_image","image_url":"data:image/png;base64,AAAA","detail":"low"}
+        ]));
     }
 
     #[test]

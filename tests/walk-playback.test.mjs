@@ -47,10 +47,18 @@ try {
   delete globalThis.window;
 }
 const gait = characterAnimation('deepseek', 'walk');
-assert.equal(gait.blink.offsetY.length, gait.frames);
+assert.equal(gait.durations.length, gait.frames);
+assert.equal(gait.frames, gait.cols * gait.rows);
+if (gait.blink?.offsetY) assert.equal(gait.blink.offsetY.length, gait.frames);
+for (const { manifest } of active) {
+  const spec = characterAnimation(manifest.id, 'turn');
+  const entry = quickTurnPlayback(spec.frames);
+  assert.equal(entry.frames.at(-1), spec.frames - 1);
+  assert.equal(spec.durations.length, spec.frames);
+}
 const stride = walkCycleTravelPx('deepseek', 'left');
 const left = planAmbientWalk(-stride, 1, stride, 'deepseek');
-assert.equal(left.frames, 32);
+assert.equal(left.frames, gait.frames);
 assert.equal(left.durationMs, gait.durations.reduce((a, b) => a + b, 0));
 const smallStride=walkCycleTravelPx('nana','right');
 assert.equal(smallStride,100);

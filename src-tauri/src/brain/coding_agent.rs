@@ -3756,6 +3756,7 @@ impl CodingAgentService {
             let mut done_finish_reason: Option<String> = None;
             let mut calls: Vec<MessageToolCall> = Vec::new();
             let mut missing_tool_calls = false;
+            let mut images_degraded = false;
 
             let (timeout_secs, attempts) = tool_system.work_request_limits();
             let request_budget = Arc::new(crate::providers::base::RequestBudget::new(
@@ -3827,8 +3828,8 @@ impl CodingAgentService {
                             self.report_llm_error(&app, session_id, "LLM 非流式恢复", &error.to_string());
                         }
                         Err(_) => {
-                            workflow.finish(serde_json::Value::Null, None, Some("request timed out".into()));
-                            self.report_llm_error(&app, session_id, "LLM 非流式恢复", "request timed out");
+                            workflow.finish(serde_json::Value::Null, None, Some("请求预算耗尽: 本步请求已耗尽时间预算".into()));
+                            self.report_llm_error(&app, session_id, "LLM 非流式恢复", "请求预算耗尽: 本步请求已耗尽时间预算");
                         }
                     }
                     self.finish_turn(app.clone(), session_id, CodingStatus::Idle);
@@ -3837,11 +3838,15 @@ impl CodingAgentService {
                 let started = tokio::time::timeout_at(deadline, router.scope_call_options(
                     crate::providers::base::ProviderCallOptions { request_budget: Some(request_budget.clone()), ..Default::default() },
                     router.generate_stream_with_tools(attempt_req))).await
-                    .unwrap_or_else(|_| Err(crate::error::VivianError::Timeout("Work request deadline exhausted".into())));
+                    .unwrap_or_else(|_| Err(crate::error::VivianError::BudgetExhausted("本步请求已耗尽时间预算".into())));
                 let mut event_rx = match started {
                     Ok(rx) => rx,
                     Err(e) => {
                         workflow.finish(serde_json::Value::Null, None, Some(e.to_string()));
+                        if degrade_images_on_bad_request(&mut messages, &e.to_string(), &mut images_degraded) {
+                            tracing::warn!("[CodingAgent] 上游拒绝图片消息，已降级为纯文本后重试: {e}");
+                            continue 'stream_attempt;
+                        }
                         if should_retry_work_stream(&e.to_string(), attempt, MAX_STREAM_ATTEMPTS + 1) {
                             tracing::warn!("[CodingAgent] 流式请求失败，重试 {attempt}/{MAX_STREAM_ATTEMPTS}: {e}");
                             let _ = tokio::time::timeout_at(deadline, tokio::time::sleep(std::time::Duration::from_secs(attempt as u64))).await;
@@ -3867,7 +3872,7 @@ impl CodingAgentService {
                     let event = match tokio::time::timeout_at(deadline, event_rx.recv()).await {
                         Ok(Some(event)) => event,
                         Ok(None) => break,
-                        Err(_) => { stream_error = Some("Work request deadline exhausted".into()); break; }
+                        Err(_) => { stream_error = Some("请求预算耗尽: 本步请求已耗尽时间预算".into()); break; }
                     };
                     match event {
                         StreamEvent::Text { content } => {
@@ -3953,6 +3958,11 @@ impl CodingAgentService {
                     let message = stream_error.unwrap_or_else(|| "stream ended before completion".into());
                     workflow.finish(serde_json::json!({"content":streamed_text,"reasoning":streamed_thinking}),
                         serde_json::to_value(attempt_usage).ok().filter(|v| !v.is_null()), Some(message.clone()));
+                    // 图片协议错误：去掉图片重试一次，而不是中断整轮工作。
+                    if degrade_images_on_bad_request(&mut messages, &message, &mut images_degraded) {
+                        tracing::warn!("[CodingAgent] 上游拒绝图片消息，已降级为纯文本后重试: {message}");
+                        continue 'stream_attempt;
+                    }
                     // 工具仅在完整响应后执行；重放当前请求不会重复执行前面轮次的命令。
                     if should_retry_work_stream(&message, attempt, MAX_STREAM_ATTEMPTS + 1) {
                         tracing::warn!("[CodingAgent] 流式响应中断，重试 {attempt}/{MAX_STREAM_ATTEMPTS}: {message}");
@@ -4845,7 +4855,7 @@ impl CodingAgentService {
         let budget = Arc::new(crate::providers::base::RequestBudget::new(std::time::Duration::from_secs(timeout_secs), attempts));
         let generated = tokio::time::timeout_at(budget.deadline(), router.scope_call_options(
             crate::providers::base::ProviderCallOptions { request_budget: Some(budget), ..Default::default() }, router.generate(req))).await
-            .unwrap_or_else(|_| Err(crate::error::VivianError::Timeout("Work program request deadline exhausted".into())));
+            .unwrap_or_else(|_| Err(crate::error::VivianError::BudgetExhausted("工作程序已耗尽时间预算".into())));
         let resp = match generated {
             Ok(t) => t,
             Err(e) => {
@@ -5904,6 +5914,46 @@ fn should_retry_work_stream(raw: &str, attempt: usize, max_attempts: usize) -> b
         | LlmErrorKind::Overloaded | LlmErrorKind::RateLimited)
 }
 
+/// 上游以 400/422 拒绝多模态请求时，去掉图片证据后重试一次。
+///
+/// 图片只是本轮证据，协议不支持图片不该让已经跑完 20 多次工具的工作整轮作废：
+/// 丢掉图片后模型仍能凭文本结果收尾。只降级一次，避免无限重试同一份坏请求。
+fn degrade_images_on_bad_request(
+    messages: &mut Vec<ChatMessage>,
+    raw: &str,
+    already_degraded: &mut bool,
+) -> bool {
+    if *already_degraded || classify_llm_error_from_str(raw) != LlmErrorKind::BadRequest {
+        return false;
+    }
+    // A malformed function call or schema is not evidence of an image failure.
+    let lower = raw.to_ascii_lowercase();
+    let bad_part = lower.contains("content[") && lower.contains("type");
+    if !bad_part && !["image_url", "input_image", "multimodal", "vision", "图片", "图像",
+        "unsupported image", "support image", "invalid image", "images are not supported"]
+        .iter().any(|needle| lower.contains(needle)) {
+        return false;
+    }
+    let mut removed = 0usize;
+    for message in messages.iter_mut() {
+        if let Some(images) = message.images.take() {
+            if !images.is_empty() && message.content.trim().is_empty() {
+                message.content = "[图片未传送]".into();
+            }
+            removed += images.len();
+        }
+    }
+    if removed == 0 {
+        return false;
+    }
+    *already_degraded = true;
+    messages.push(ChatMessage::system(format!(
+        "[系统提示] 上游拒绝了本轮 {removed} 张图片（协议不支持），这些图片已从上下文移除。\
+         请只依据此前的文本工具结果继续完成剩余步骤，不要重新读取同一张图片。"
+    )));
+    true
+}
+
 struct ClassifiedLlmError {
     kind: LlmErrorKind,
     error_type: &'static str,
@@ -5931,6 +5981,10 @@ fn classify_llm_failure(raw: &str) -> ClassifiedLlmError {
             "请求过于频繁，请稍等片刻再重试。".into(),
         ),
         LlmErrorKind::Timeout => ("timeout", "请求超时，请检查网络后重试。".into()),
+        LlmErrorKind::BudgetExhausted => (
+            "budget_exhausted",
+            "本步模型请求的时间或重试次数已用尽，已保留执行结果；发送“继续”可从未完成步骤接着做。".into(),
+        ),
         LlmErrorKind::NetworkError => {
             ("network_error", "模型服务连接或响应流中断，本轮未能继续；这不代表网页搜索工具不可用。".into())
         }
@@ -6925,6 +6979,31 @@ mod compaction_boundary_tests {
         assert!(report.contains("已读取《AI Index》 https://example.com/ai"));
         assert!(!report.contains("Skip to content"));
         assert!(!report.contains("cached"));
+    }
+
+    #[test]
+    fn rejected_image_request_degrades_once_instead_of_aborting_the_turn() {
+        use crate::types::response::MessageImage;
+        let image = MessageImage { media_type: "image/png".into(), data: "AAAA".into(), url: None, detail: None };
+        let mut messages = vec![ChatMessage::user_with_images("看图", vec![image.clone()])];
+        let mut degraded = false;
+        // 网络/超时类错误不做降级：replay 会浪费预算，也可能重复副作用。
+        assert!(!degrade_images_on_bad_request(&mut messages, "error decoding response body", &mut degraded));
+        assert!(!degrade_images_on_bad_request(&mut messages,
+            "AI 上游 HTTP 请求失败 (400): input[1].arguments expected object", &mut degraded));
+        assert!(messages[0].images.is_some());
+        // 400/422 的图片协议错误才降级，且只降级一次。
+        assert!(degrade_images_on_bad_request(
+            &mut messages,
+            "AI 上游 HTTP 请求失败 (422): input_image: missing field `type`",
+            &mut degraded
+        ));
+        assert!(messages.iter().all(|m| m.images.as_ref().is_none_or(Vec::is_empty)));
+        assert!(!degrade_images_on_bad_request(
+            &mut messages,
+            "AI 上游 HTTP 请求失败 (400): bad request",
+            &mut degraded
+        ));
     }
 
     #[test]

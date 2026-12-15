@@ -726,13 +726,13 @@ impl Tool for RunCommandTool {
     }
 
     fn description(&self) -> &str {
-        "Run a PowerShell command in the working directory (non-interactive, timeout 120s, output truncated to 8000 chars). Use for builds, tests, git operations, package installs, and quick inspections (dir, git status, cargo check...). Execution follows the current live task permission. Long output includes a readable output_file."
+        "Run a PowerShell command in the working directory (non-interactive, timeout 120s, output truncated to 8000 chars). Use for builds, tests, git operations, package installs, and quick inspections (dir, git status, cargo check...). Execution follows the current live task permission. Long output includes a readable output_file. The shell is Windows PowerShell: keep one-liners simple and write a script file (then run it) whenever the command needs nested quotes, regex, loops or multi-line logic."
     }
 
     fn description_in(&self, lang: &str) -> &str {
         match lang {
-            "zh" => "在工作目录执行 PowerShell 命令（非交互，超时 120 秒，输出截断至 8000 字符）。适用于构建、测试、git 操作、包安装与快速查看（dir / git status / cargo check 等）。命令以用户权限运行，禁止破坏性系统操作。",
-            "ja" => "作業ディレクトリで PowerShell コマンドを実行する（非対話、タイムアウト120秒、出力は8000文字で切り詰め）。ビルド、テスト、git 操作、パッケージインストール、簡単な確認（dir / git status / cargo check など）に使う。コマンドはユーザー権限で動くため、破壊的なシステム操作は禁止。",
+            "zh" => "在工作目录执行 PowerShell 命令（非交互，超时 120 秒，输出截断至 8000 字符）。适用于构建、测试、git 操作、包安装与快速查看（dir / git status / cargo check 等）。命令以用户权限运行，禁止破坏性系统操作。注意 shell 是 Windows PowerShell：单行命令要简单；需要嵌套引号、正则、循环或多行逻辑时，先用 write_file 写成 .ps1/.mjs 脚本再执行，不要硬塞进一行——内联引号转义几乎必然触发解析错误。",
+            "ja" => "作業ディレクトリで PowerShell コマンドを実行する（非対話、タイムアウト120秒、出力は8000文字で切り詰め）。ビルド、テスト、git 操作、パッケージインストール、簡単な確認（dir / git status / cargo check など）に使う。コマンドはユーザー権限で動くため、破壊的なシステム操作は禁止。シェルは Windows PowerShell なので、ネストした引用符・正規表現・ループ・複数行のロジックが必要な場合は、まず write_file でスクリプトを書いてから実行する。",
             _ => self.description(),
         }
     }

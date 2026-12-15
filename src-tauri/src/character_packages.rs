@@ -485,6 +485,31 @@ fn read_manifest(directory: &Path) -> Result<CharacterPackage, String> {
         std::fs::read(directory.join("character.json")).map_err(|e| e.to_string())?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
+/// 清单哈希用的摘要。
+///
+/// 打包脚本（scripts/package-characters.py）对文本资源先做 CRLF→LF 规范化再摘要，
+/// 所以校验文本资源时也必须用同一口径，否则换了换行符的安装副本会被判成"被人改过"。
+fn payload_digest(path: &str, bytes: &[u8]) -> String {
+    let is_text = matches!(
+        path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(),
+        Some("md" | "txt" | "json" | "yml" | "yaml" | "toml" | "csv")
+    );
+    if !is_text {
+        return format!("{:x}", Sha256::digest(bytes));
+    }
+    let mut canonical = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+            continue;
+        }
+        canonical.push(bytes[index]);
+        index += 1;
+    }
+    format!("{:x}", Sha256::digest(&canonical))
+}
+
 fn load(directory: PathBuf) -> Result<Loaded, String> {
     let mut manifest = read_manifest(&directory)?;
     hydrate_legacy_animations(&mut manifest);
@@ -493,8 +518,8 @@ fn load(directory: PathBuf) -> Result<Loaded, String> {
     let expected_layouts = layouts(&manifest.id, manifest.independent_directions, &manifest.animations, Some(&manifest.files));
     for (path, hash) in &manifest.files {
         let bytes = std::fs::read(directory.join(path)).map_err(|e| e.to_string())?;
-        if format!("{:x}", Sha256::digest(&bytes)) != hash.to_lowercase() {
-            return Err(format!("角色包校验失败: {path}"));
+        if payload_digest(path, &bytes) != hash.to_lowercase() {
+            return Err(format!("角色包校验失败: {path}（内容与清单哈希不一致，请重新安装该角色包）"));
         }
         if let Some((w, h, _)) = expected_layouts.get(path) {
             if webp_size(&bytes)
@@ -666,8 +691,9 @@ fn snapshot_from(base: &Path) -> BTreeMap<String, Loaded> {
                 }
                 Ok(_) => report_error(format!("角色包目录与标识不一致: {}", dir.path().display())),
                 Err(e) => report_error(format!(
-                    "角色包装载失败（{}）: {e}",
-                    dir.file_name().to_string_lossy()
+                    "角色包装载失败（{}）: {e}；安装目录 {}（重新安装该角色包可恢复）",
+                    dir.file_name().to_string_lossy(),
+                    dir.path().display()
                 )),
             }
         }
@@ -1635,6 +1661,13 @@ mod tests {
         assert!(data.join("memory-history/characters/beta").is_dir());
         assert!(app_data.join(beta_dialog).is_file());
     }
+    #[test]
+    fn digest_normalizes_only_text_crlf() {
+        assert_eq!(payload_digest("a.JSON", b"a\r\nb"), payload_digest("a.json", b"a\nb"));
+        assert_ne!(payload_digest("a.webp", b"a\r\nb"), payload_digest("a.webp", b"a\nb"));
+        assert_ne!(payload_digest("a.md", b"a\rb"), payload_digest("a.md", b"a\nb"));
+    }
+
     #[test]
     fn rejects_traversal_undeclared_files_and_corrupt_payloads_without_partial_install() {
         for (extra, corrupt) in [

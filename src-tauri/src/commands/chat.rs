@@ -37,6 +37,7 @@ impl From<&crate::resilience::LlmErrorKind> for stream_policy::ErrorKind {
             K::Timeout => Self::Timeout,
             K::NetworkError => Self::NetworkError,
             K::BadRequest => Self::BadRequest,
+            K::BudgetExhausted => Self::BudgetExhausted,
             K::RegionNotSupported => Self::RegionNotSupported,
             K::PermissionDenied => Self::PermissionDenied,
             K::CircuitBreakerOpen => Self::CircuitBreakerOpen,
