@@ -1334,6 +1334,7 @@ impl ModelRouter {
 
     async fn with_candidate_stream<F, Fut>(
         &self,
+        task_type: &str,
         provider: &dyn BaseProvider,
         schema: Option<serde_json::Value>,
         open: F,
@@ -1342,11 +1343,19 @@ impl ModelRouter {
         F: FnMut(Option<serde_json::Value>) -> Fut,
         Fut: std::future::Future<Output = VivianResult<mpsc::Receiver<StreamEvent>>>,
     {
-        super::routing::with_candidate_stream(
+        // 日常伴侣对话（companion）对首字延迟敏感：12 秒未吐出首字即快速回退到备用模型，
+        // 避免主模型拥堵/假死时卡满全局 30 秒超时；吐出首字后不再受该上限限制。
+        let first_output_timeout = if task_type == crate::providers::base::TASK_COMPANION {
+            std::time::Duration::from_secs(12)
+        } else {
+            super::routing::FIRST_OUTPUT_TIMEOUT
+        };
+        super::routing::with_candidate_stream_timeout(
             provider,
             &self.strict_broken,
             save_strict_broken_models,
             schema,
+            first_output_timeout,
             open,
         )
         .await
@@ -1436,7 +1445,7 @@ impl ModelRouter {
             self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
-                .with_candidate_stream(provider.as_ref(), json_schema.clone(), |schema| {
+                .with_candidate_stream(task_type, provider.as_ref(), json_schema.clone(), |schema| {
                     provider.call_stream_chat(messages.clone(), schema)
                 })
                 .await;
@@ -2422,7 +2431,7 @@ impl ModelRouter {
             self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
-                .with_candidate_stream(provider.as_ref(), ProviderCallOptions::current_json_schema(), |_| {
+                .with_candidate_stream(task_type, provider.as_ref(), ProviderCallOptions::current_json_schema(), |_| {
                     provider.stream_with_tools(messages.clone(), tools.clone())
                 })
                 .await;

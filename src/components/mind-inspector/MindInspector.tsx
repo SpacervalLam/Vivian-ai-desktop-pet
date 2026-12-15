@@ -285,7 +285,7 @@ const MindInspector: React.FC = () => {
       case 'code':
       case 'notebook':
         return null;
-      default: return <MemoryPage initialLayer={pageParams.sub === 'profile' ? 'profile' : 'facts'} />;
+      default: return <MemoryPage />;
     }
   };
 

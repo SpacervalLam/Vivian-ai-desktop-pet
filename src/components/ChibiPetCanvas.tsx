@@ -540,7 +540,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       const timer = window.setTimeout(() => sheetLoader.clear(true), 8_000);
       return () => window.clearTimeout(timer);
     }, [gameMode, poseName, sheetLoader]);
-    const idleSheet = optionalAssetSource(`/chibi/${characterId}-idle-sheet.webp`);
+    const idleSheet = optionalAssetSource(`/chibi/${characterId}-idle-sheet.webp`)
+      ?? optionalAssetSource(`/chibi/motion/${characterId}/${characterId}-idle-sheet.webp`);
     useEffect(() => {
       if (!idleSheet) return;
       let cancelled = false;

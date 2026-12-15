@@ -356,6 +356,18 @@ pub async fn open_chat_window(app: AppHandle, origin: Option<String>, panel: Opt
     open_chat(&app, origin.as_deref().unwrap_or("chat"), panel.as_deref(), character_id.as_deref()).await
 }
 
+fn show_quick_input(window: &WebviewWindow) -> Result<(), String> {
+    let showing = window.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    window.app_handle().run_on_main_thread(move || {
+        let result = showing.show()
+            .and_then(|_| showing.set_focus())
+            .map_err(|e| e.to_string());
+        let _ = sender.send(result);
+    }).map_err(|e| e.to_string())?;
+    receiver.recv_timeout(Duration::from_secs(1)).map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn open_quick_input(app: AppHandle, character_id: Option<String>, broadcast: Option<bool>, auto_voice: Option<bool>) -> Result<(), String> {
     let _creation = CREATE_INPUT.lock().await;
@@ -387,9 +399,11 @@ pub async fn open_quick_input(app: AppHandle, character_id: Option<String>, broa
     window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
     window.set_size(tauri::PhysicalSize::new((width * scale).round() as u32, (height * scale).round() as u32)).map_err(|e| e.to_string())?;
     if INPUT_READY.load(Ordering::Acquire) {
+        // Run show + set_focus on the UI thread after thaw_webview so:
+        // 1) WebView2 is resumed before quick_input:configure is emitted;
+        // 2) WindowFlags::VISIBLE is committed before set_focus checks it.
+        show_quick_input(&window)?;
         window.emit("quick_input:configure", INPUT_CONFIG.lock().clone()).map_err(|e| e.to_string())?;
-        window.show().map_err(|e| e.to_string())?;
-        window.set_focus().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -407,12 +421,17 @@ fn quick_input_geometry(cursor: (f64, f64), area: (i32, i32, u32, u32), scale: f
 }
 
 #[tauri::command]
-pub fn quick_input_ready(window: WebviewWindow) -> Result<(), String> {
+pub async fn quick_input_ready(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "input" { return Err("无效输入窗口".into()); }
     INPUT_READY.store(true, Ordering::Release);
     window.emit("quick_input:configure", INPUT_CONFIG.lock().clone()).map_err(|e| e.to_string())?;
-    window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())
+    show_quick_input(&window)
+}
+
+#[tauri::command]
+pub fn is_quick_input_foreground(window: WebviewWindow) -> bool {
+    if window.label() != "input" { return false; }
+    crate::commands::window::is_window_foreground(&window)
 }
 
 #[tauri::command]

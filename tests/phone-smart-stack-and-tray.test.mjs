@@ -266,6 +266,9 @@ try {
   assert.ok((await stack.textContent()).includes('DeepSeek'), 'Smart Stack shows vendor name for exhausted API');
   assert.ok((await stack.textContent()).includes('余额不足'), 'Smart Stack shows balance status badge');
   assert.equal(await page.locator('.chat-status-alert-dot').count(), 1, 'status bar shows persistent alert dot');
+  const stackCardBox = await stack.boundingBox();
+  const dotsBox = await page.locator('.phone-smart-stack-dots').boundingBox();
+  assert.ok(dotsBox.x >= stackCardBox.x + stackCardBox.width - 1, 'Smart Stack dots sit cleanly outside the widget card without overlapping text');
   if (process.env.PHONE_SMART_SCREENSHOTS) {
     await page.waitForTimeout(450);
     await page.locator('.chat-device').screenshot({ path: path.join(process.env.PHONE_SMART_SCREENSHOTS, 'smart-stack-reminders-alert.png') });
@@ -285,9 +288,27 @@ try {
   await stack.click();
   await page.locator('.phone-reminders-page').waitFor();
   assert.ok((await page.locator('.phone-reminders-alert-card').textContent()).includes('前往控制台'), 'Reminders page offers direct console link');
+  const alertActionRects = await page.locator('.phone-reminders-alert-actions button').evaluateAll((nodes) =>
+    nodes.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { text: el.textContent?.trim(), x: r.x, y: r.y, right: r.right, height: r.height };
+    }),
+  );
+  const alertCardBox = await page.locator('.phone-reminders-alert-card').boundingBox();
+  assert.equal(alertActionRects.length, 3, 'Alert card renders all 3 action buttons');
+  for (const rect of alertActionRects) {
+    assert.ok(Math.abs(rect.y - alertActionRects[0].y) <= 2, `Action button "${rect.text}" must remain on the same single row`);
+    assert.ok(rect.right <= alertCardBox.x + alertCardBox.width + 1, `Action button "${rect.text}" must fit inside the card`);
+  }
   if (process.env.PHONE_SMART_SCREENSHOTS) {
     await page.waitForTimeout(350);
     await page.locator('.chat-device').screenshot({ path: path.join(process.env.PHONE_SMART_SCREENSHOTS, 'reminders-page.png') });
+    await page.evaluate(() => { window.themeSetting = 'dark'; window.dispatchNative('config:theme-changed', { theme: 'dark' }); });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.waitForTimeout(200);
+    await page.locator('.chat-device').screenshot({ path: path.join(process.env.PHONE_SMART_SCREENSHOTS, 'reminders-page-dark.png') });
+    await page.evaluate(() => { window.themeSetting = 'light'; window.dispatchNative('config:theme-changed', { theme: 'light' }); });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
   }
   await page.getByRole('textbox', { name: '添加新提醒事项' }).fill('检查 OpenAI 额度');
   await page.getByRole('button', { name: '添加', exact: true }).click();

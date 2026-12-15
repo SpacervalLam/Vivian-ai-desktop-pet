@@ -151,6 +151,55 @@ pub fn record_pair_initiated(a: &str, b: &str, now: f64) {
     map.insert(canonical_pair_key(a, b), now);
 }
 
+/// 在生成之前原子预占一对角色的这次自治发起：冷却窗口内该角色对已有发起（任一方向）则返回 false。
+///
+/// 与 `record_pair_initiated` 的区别是「检查 + 写入」在同一把锁内完成。两个角色的 tick
+/// 并行时只有先到者通过，否则双方都会先通过冷却检查、再各自生成，最终互相对着分享同一件事。
+pub fn try_claim_pair_initiation(a: &str, b: &str, now: f64, cooldown_secs: f64) -> bool {
+    claim_pair_in(&mut PAIR_LAST_INITIATED.lock(), a, b, now, cooldown_secs)
+}
+
+fn claim_pair_in(
+    map: &mut HashMap<String, f64>,
+    a: &str,
+    b: &str,
+    now: f64,
+    cooldown_secs: f64,
+) -> bool {
+    map.retain(|_, ts| now - *ts < 7200.0);
+    let key = canonical_pair_key(a, b);
+    if map
+        .get(&key)
+        .is_some_and(|last| (now - *last).max(0.0) < cooldown_secs)
+    {
+        return false;
+    }
+    map.insert(key, now);
+    true
+}
+
+/// 释放一次预占（生成失败时调用）：仅当表中仍是本次预占的时间戳才清除，避免误删他人记录。
+pub fn release_pair_claim(a: &str, b: &str, claimed_at: f64) {
+    release_pair_in(&mut PAIR_LAST_INITIATED.lock(), a, b, claimed_at);
+}
+
+fn release_pair_in(
+    map: &mut HashMap<String, f64>,
+    a: &str,
+    b: &str,
+    claimed_at: f64,
+) -> bool {
+    let key = canonical_pair_key(a, b);
+    if map
+        .get(&key)
+        .is_some_and(|ts| (*ts - claimed_at).abs() < f64::EPSILON)
+    {
+        map.remove(&key);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 pub fn clear_pair_history_for_test() {
     PAIR_LAST_INITIATED.lock().clear();
@@ -514,6 +563,18 @@ mod tests {
         record_pair_initiated("vivian", "nana", 30_000.0);
         input.now = 30_120.0; // only 2 min later
         assert!(PeerSocialOrchestrator::evaluate(&input).is_none());
+    }
+
+    #[test]
+    fn pair_claim_blocks_mutual_initiation_before_generation() {
+        // 用局部表验证：全局表会被并行测试的 clear 互相干扰
+        let mut map = HashMap::new();
+        assert!(claim_pair_in(&mut map, "deepseek", "chatgpt", 1_000.0, 480.0));
+        // 反方向在冷却窗口内被同一把锁挡住，不会对向互发
+        assert!(!claim_pair_in(&mut map, "chatgpt", "deepseek", 1_001.0, 480.0));
+        // 生成失败释放预占后可以重新发起
+        assert!(release_pair_in(&mut map, "deepseek", "chatgpt", 1_000.0));
+        assert!(claim_pair_in(&mut map, "chatgpt", "deepseek", 1_002.0, 480.0));
     }
 
     #[test]

@@ -208,6 +208,40 @@ export function resolveMotion(raw: string | undefined | null, character?: string
   return resolved;
 }
 
+function idleAssetCandidates(character: string): string[] {
+  return [
+    `/chibi/${character}-idle-animated.webp`,
+    `/chibi/${character}-idle-sheet.webp`,
+    `/chibi/motion/${character}/${character}-idle-animated.webp`,
+    `/chibi/motion/${character}/${character}-idle-sheet.webp`,
+  ];
+}
+
+function hasIdleAsset(character: string): boolean {
+  return idleAssetCandidates(character).some(path => Boolean(characterAssetSource(path)));
+}
+
+function resolveIdleAssetSource(character: string): string | null {
+  for (const path of idleAssetCandidates(character)) {
+    const source = optionalAssetSource(path);
+    if (source) return source;
+  }
+  return null;
+}
+
+function resolveIdleSheetPath(character: string): string {
+  const candidates = [
+    `/chibi/${character}-idle-sheet.webp`,
+    `/chibi/motion/${character}/${character}-idle-sheet.webp`,
+  ];
+  for (const path of candidates) {
+    if (characterAssetSource(path) || characterFrameData(path, 'anchors') || characterFrameData(path, 'scales')) {
+      return path;
+    }
+  }
+  return candidates[0];
+}
+
 function forCharacter(spec: ChibiMotionSpec, character?: string): ChibiMotionSpec | null {
   if (!character || spec.kind !== 'animation') return spec;
   if (spec.excludedCharacters?.includes(character)) return null;
@@ -219,7 +253,7 @@ function forCharacter(spec: ChibiMotionSpec, character?: string): ChibiMotionSpe
   const nativeClip = (direction: ChibiDirection | null) =>
     characterAssetSource(`/chibi/${character}-${spec.name}${direction ? `-${direction}` : ''}-animated.webp`);
   if (!sheet && spec.name !== 'blink'
-    && (characterAssetSource(`/chibi/${character}-idle-animated.webp`) || characterAssetSource(`/chibi/${character}-idle-sheet.webp`))
+    && hasIdleAsset(character)
     && !directions.some(nativeClip)) return null;
   if (packaged) return { ...packaged, kind: 'animation', name: spec.name };
   const override = spec.characterOverrides?.[character];
@@ -385,8 +419,7 @@ export function frameStyle(
   const sheet = spec.kind === 'animation' ? spec.sheet : undefined;
   const poseSource = spec.kind === 'pose'
     ? (optionalAssetSource(`/chibi/${character}-${spec.name}-animated.webp`)
-      ?? optionalAssetSource(`/chibi/${character}-idle-animated.webp`)
-      ?? optionalAssetSource(`/chibi/${character}-idle-sheet.webp`))
+      ?? resolveIdleAssetSource(character))
     : null;
   // 静态姿态与原生动画均按 1×1 单格定位，不再依赖 3×2 atlas 精灵图。
   const cols = spec.kind === 'animation' ? spec.cols ?? 1 : 1;
@@ -415,7 +448,7 @@ export function frameStyle(
   style.backgroundImage = `url('${spec.kind === 'animation' ? sheetUrl(spec, character, direction) : (poseSource ?? '')}')`;
   const path = spec.kind === 'animation'
     ? (sheet ? fillTemplate(sheet, character, direction) : '')
-    : `/chibi/${character}-idle-sheet.webp`;
+    : resolveIdleSheetPath(character);
   const frameIndex = spec.kind === 'animation' ? safeFrame : 0;
   const anchor = path
     ? characterFrameData(path, 'anchors')?.[frameIndex]

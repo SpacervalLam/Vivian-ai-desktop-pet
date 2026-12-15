@@ -160,7 +160,7 @@ try {
     assert.equal(await evaluate(`document.getElementById('app').inert`),false);
     await evaluate(`goHome()`);
     await evaluate(`navigateMobile('memory')`);await delay(250);
-    assert.equal(await evaluate(`document.querySelectorAll('.memory-layer').length`),4);
+    assert.equal(await evaluate(`document.querySelectorAll('.memory-layer').length`),3);
     assert.equal(await evaluate(`document.querySelectorAll('#memoryList .memory-entry').length`),1);
     assert(await evaluate(`document.getElementById('memoryList').textContent.includes('下次一起沿河散步')`));
     assert(!await evaluate(`/系统身份不可显示|内部思考不可显示|旧对白不可回填/.test(document.getElementById('memoryList').textContent)`));
@@ -185,24 +185,14 @@ try {
     if(w===390)await shot('memory-conversations');
     await evaluate(`document.querySelector('#mobile-conversation-vivian-first [data-action="organize"]').click()`);await delay(200);
     assert(requests.some(r=>r.method==='POST'&&r.path==='/api/characters/vivian/memory/conversations/vivian-first/summarize'));
-    await evaluate(`document.querySelector('[data-layer="profile"]').click()`);
-    assert.equal(await evaluate(`getComputedStyle(document.getElementById('memorySearchWrap')).display`),'none');
-    assert(await evaluate(`document.getElementById('memoryList').textContent.includes('小林')&&document.getElementById('memoryList').textContent.includes('城市摄影')`));
-    await evaluate(`document.querySelector('[data-operation="respond_probe"][data-response="confirm"]').click()`);await delay(200);
-    assert(requests.some(r=>r.method==='POST'&&r.path==='/api/characters/vivian/profile/discovery'&&r.body.includes('"response":"confirm"')));
-    if(w===390){await evaluate(`document.querySelector('#pageMemory .page-body').scrollTop=100`);await shot('memory-profile');}
-    await evaluate(`document.querySelector('#memTabs button:last-child').click();document.querySelector('#memTabs button:first-child').click()`);await delay(400);
-    assert(await evaluate(`document.getElementById('memoryList').textContent.includes('小林')&&!document.getElementById('memoryList').textContent.includes('小奈')`));
-    await evaluate(`document.querySelector('#memTabs button:last-child').click()`);await delay(400);
-    await evaluate(`document.querySelector('#memoryList [data-action="edit-fact"]').click()`);
-    assert(await evaluate(`!document.getElementById('memoryFactModal').classList.contains('hidden')`));
-    await evaluate(`document.getElementById('memoryFactInput').value='新姓名';document.querySelector('#memoryFactModal form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`);await delay(400);
-    assert(requests.some(r=>r.method==='PUT'&&r.path==='/api/characters/nana/profile/name'));
-    assert(requests.some(r=>r.method==='PUT'&&r.path==='/api/characters/nana/profile/name'&&r.body.includes('"pinned":true')));
-    await evaluate(`document.querySelector('[data-layer="facts"]').click();document.querySelector('#memTabs button:first-child').click();goHome()`);await delay(100);
+    await evaluate(`document.querySelector('[data-layer="facts"]').click();document.querySelector('#memTabs button:last-child').click()`);await delay(400);
+    assert(await evaluate(`document.getElementById('memoryList').textContent.includes('Nana记得')&&!document.getElementById('memoryList').textContent.includes('Vivian记得')`));
+    await evaluate(`document.querySelector('#memTabs button:first-child').click()`);await delay(400);
+    assert(await evaluate(`document.getElementById('memoryList').textContent.includes('Vivian记得')&&!document.getElementById('memoryList').textContent.includes('Nana记得')`));
+    await evaluate(`goHome()`);await delay(100);
     if(w===390) {
-      await evaluate(`openPage(null,'memory');selectMemoryLayer('profile')`);await delay(250);
-      assert.equal(await evaluate(`document.querySelector('[data-layer="profile"]').getAttribute('aria-pressed')`),'true');
+      await evaluate(`openPage(null,'memory');selectMemoryLayer('episodes')`);await delay(250);
+      assert.equal(await evaluate(`document.querySelector('[data-layer="episodes"]').getAttribute('aria-pressed')`),'true');
       memoryFailure=true;await evaluate(`selectMemoryLayer('facts');loadMemories()`);
       assert(await evaluate(`document.getElementById('memoryStatus').textContent.includes('读取失败')`));
       memoryFailure=false;emptyMemory=true;await evaluate(`selectMemoryLayer('recent');loadMemories()`);
@@ -246,7 +236,7 @@ try {
     if(w===390)await shot('todo-modal');
     await evaluate(`hideModal('todoModal');goHome();document.getElementById('directInput').value='正在选词';document.getElementById('directInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}))`);
     assert.equal(await evaluate(`document.getElementById('directInput').value`),'正在选词');
-    console.log(`PASS ${w}x${h}: four memory views, evidence, search, summary, profile ownership, navigation, IME`);
+    console.log(`PASS ${w}x${h}: three memory views, evidence, search, summary, per-character memory, navigation, IME`);
   }
   companionFixtures=true;
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});

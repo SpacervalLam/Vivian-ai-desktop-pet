@@ -374,16 +374,18 @@ fn validate(m: &CharacterPackage) -> Result<(), String> {
             }
         }
     }
-    if !m
-        .files
-        .contains_key(&format!("assets/chibi/{}-idle-animated.webp", m.id))
-        && !m
-            .files
-            .contains_key(&format!("assets/chibi/{}-idle-sheet.webp", m.id))
-    {
+    let has_idle = [
+        format!("assets/chibi/{}-idle-animated.webp", m.id),
+        format!("assets/chibi/{}-idle-sheet.webp", m.id),
+        format!("assets/chibi/motion/{}/{}-idle-animated.webp", m.id, m.id),
+        format!("assets/chibi/motion/{}/{}-idle-sheet.webp", m.id, m.id),
+    ]
+    .iter()
+    .any(|path| m.files.contains_key(path));
+    if !has_idle {
         return Err(format!(
-            "角色包缺少待机素材（assets/chibi/{}-idle-animated.webp 或 assets/chibi/{}-idle-sheet.webp）",
-            m.id, m.id
+            "角色包缺少待机素材（assets/chibi/{}-idle-animated.webp、assets/chibi/{}-idle-sheet.webp 或 assets/chibi/motion/{}/{}-idle-sheet.webp）",
+            m.id, m.id, m.id, m.id
         ));
     }
     for path in ["prompts/identity.md", "prompts/personality.md"] {
@@ -803,6 +805,8 @@ fn package_status_row(package: &Loaded) -> serde_json::Value {
     let idle_rel = [
         format!("assets/chibi/{id}-idle-animated.webp"),
         format!("assets/chibi/{id}-idle-sheet.webp"),
+        format!("assets/chibi/motion/{id}/{id}-idle-animated.webp"),
+        format!("assets/chibi/motion/{id}/{id}-idle-sheet.webp"),
     ]
     .into_iter()
     .find(|candidate| package.manifest.files.contains_key(candidate))

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
-globalThis.__quickInput = { state: null, effects: [], callbacks: {}, calls: [], cleanups: 0 };
+globalThis.__quickInput = { state: null, effects: [], callbacks: {}, calls: [], cleanups: 0, foreground: false };
 const previousDocument = globalThis.document;
+const previousWindow = globalThis.window;
 globalThis.document = { documentElement: { dataset: {} } };
 const built = await build({
   stdin: { contents: "export { default as Window } from './src/components/QuickInputWindow.tsx';", resolveDir: process.cwd(), loader: 'tsx' },
@@ -13,7 +14,7 @@ const built = await build({
       path === 'react' ? 'export const useState=()=>[globalThis.__quickInput.state,value=>globalThis.__quickInput.state=value],useCallback=callback=>callback,useEffect=callback=>globalThis.__quickInput.effects.push(callback);' :
       path === 'react/jsx-runtime' ? 'export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;' :
       path === './InputDialog' ? 'export default function InputDialog(){}' :
-      path.endsWith('/core') ? 'export const invoke=async name=>{globalThis.__quickInput.calls.push(name)};' :
+      path.endsWith('/core') ? 'export const invoke=async name=>{globalThis.__quickInput.calls.push(name); if (name === "is_quick_input_foreground") return globalThis.__quickInput.foreground;};' :
       path.endsWith('/event') ? 'export const emit=async(name,payload)=>globalThis.__quickInput.calls.push({name,payload}),listen=async(name,callback)=>{globalThis.__quickInput.callbacks[name]=callback;return()=>globalThis.__quickInput.cleanups++};' :
       'export const getCurrentWindow=()=>({hide:async()=>globalThis.__quickInput.calls.push("hide"),onFocusChanged:async callback=>{globalThis.__quickInput.callbacks.focus=callback;return()=>globalThis.__quickInput.cleanups++}});'
     }));
@@ -40,9 +41,47 @@ try {
   configure({ character_id: 'vivian', broadcast: true, auto_voice: false });
   assert.equal(Window().props.broadcast, true);
   assert.equal(Window().key, publicInput.key, 'switching former targets retains the same public draft');
+
+  // Simulate browser timers for transient blur / foreground confirmation tests.
+  const timers = new Map();
+  let nextTimerId = 1;
+  globalThis.window = {
+    setTimeout(fn) {
+      const id = nextTimerId++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+  };
+  const flushTimers = async () => {
+    const pending = Array.from(timers.values());
+    timers.clear();
+    for (const fn of pending) fn();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  // 1) Transient blur followed by focus(true) must NOT dismiss the dialog.
+  fixture.foreground = false;
   fixture.callbacks.focus({ payload: false });
+  fixture.callbacks.focus({ payload: true });
+  await flushTimers();
+  assert.notEqual(fixture.state, null, 'transient blur cancelled by focus(true) keeps input open');
+
+  // 2) Spurious blur while OS foreground window is still the input window must NOT dismiss.
+  fixture.foreground = true;
+  fixture.callbacks.focus({ payload: false });
+  await flushTimers();
+  assert.notEqual(fixture.state, null, 'blur ignored when input window is still OS foreground');
+
+  // 3) Genuine blur (no longer OS foreground) closes and hides the window.
+  fixture.foreground = false;
+  fixture.callbacks.focus({ payload: false });
+  await flushTimers();
   assert.equal(fixture.state, null);
   assert.equal(fixture.calls.at(-1), 'hide');
+
   cleanup();
   assert.equal(fixture.cleanups, 3);
   console.log('Quick input readiness, unified public routing, voice upgrade, stable draft and blur cleanup passed.');
@@ -50,4 +89,6 @@ try {
   delete globalThis.__quickInput;
   if (previousDocument === undefined) delete globalThis.document;
   else globalThis.document = previousDocument;
+  if (previousWindow === undefined) delete globalThis.window;
+  else globalThis.window = previousWindow;
 }

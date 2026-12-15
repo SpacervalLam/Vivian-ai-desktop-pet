@@ -1,13 +1,29 @@
 /* ==========================================================================
-   iOS Smart Stack Widget (Weather / Reminders) & In-Phone Reminders Page
+   iOS 26 Smart Stack Widget (Weather / Reminders) & In-Phone Reminders Page
    ========================================================================== */
+
+.phone-smart-stack-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.phone-home-layout.is-editing .phone-smart-stack-cell .phone-smart-stack-frame {
+  animation: phone-widget-jiggle 300ms ease-in-out infinite;
+  transform-origin: 50% 50%;
+}
+
+.phone-home-layout.is-editing .phone-smart-stack-cell:active .phone-smart-stack-frame {
+  animation: none;
+  transform: scale(1.05);
+}
 
 .phone-smart-stack {
   position: relative;
   isolation: isolate;
   display: block;
   width: 100%;
-  aspect-ratio: 1;
+  height: 100%;
   padding: 0;
   border: 0;
   border-radius: 27px;
@@ -17,15 +33,15 @@
   cursor: pointer;
   background: transparent;
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.36),
-    0 6px 18px rgba(10, 16, 34, 0.24);
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.42),
+    0 8px 20px rgba(10, 16, 34, 0.22);
   transition: transform 220ms cubic-bezier(.22, 1, .36, 1), box-shadow 220ms ease;
 }
 
 .phone-smart-stack:hover {
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.48),
-    0 8px 22px rgba(10, 16, 34, 0.30);
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.54),
+    0 10px 24px rgba(10, 16, 34, 0.28);
 }
 
 .phone-smart-stack.is-nudge-top {
@@ -69,63 +85,78 @@
   opacity: 0.72;
 }
 
-/* Weather slide inside the Smart Stack: rich sky-toned translucent glass */
+/* Weather face: rich sky gradient with subtle ambient sunlit top glow */
 .phone-smart-stack .phone-weather-widget {
   width: 100%;
   height: 100%;
-  background: linear-gradient(160deg, rgba(84, 146, 214, 0.88), rgba(45, 92, 152, 0.90));
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  background:
+    radial-gradient(95% 70% at 88% 8%, rgba(255, 255, 255, 0.24), transparent 58%),
+    linear-gradient(162deg, #4b8cd6 0%, #2d62a5 58%, #1e467c 100%);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.44);
 }
 
 .phone-smart-stack .phone-weather-widget.is-night {
-  background: linear-gradient(160deg, rgba(38, 56, 98, 0.90), rgba(16, 26, 52, 0.94));
+  background:
+    radial-gradient(85% 65% at 82% 10%, rgba(160, 196, 255, 0.16), transparent 60%),
+    linear-gradient(162deg, #253862 0%, #142142 60%, #0b1328 100%);
 }
 
 .phone-smart-stack .phone-weather-widget.is-cloudy {
-  background: linear-gradient(160deg, rgba(108, 126, 146, 0.86), rgba(66, 82, 102, 0.90));
+  background:
+    radial-gradient(90% 65% at 85% 8%, rgba(255, 255, 255, 0.20), transparent 58%),
+    linear-gradient(162deg, #6f849b 0%, #4b5e73 60%, #344354 100%);
 }
 
 .phone-smart-stack .phone-weather-widget.is-rain {
-  background: linear-gradient(160deg, rgba(78, 102, 126, 0.88), rgba(42, 62, 82, 0.92));
+  background:
+    radial-gradient(85% 60% at 80% 8%, rgba(210, 232, 255, 0.16), transparent 58%),
+    linear-gradient(162deg, #4e6881 0%, #31475c 60%, #1d2e3f 100%);
 }
 
 .phone-smart-stack .phone-weather-widget.is-snow {
-  background: linear-gradient(160deg, rgba(146, 174, 198, 0.88), rgba(92, 118, 142, 0.90));
+  background:
+    radial-gradient(90% 65% at 85% 8%, rgba(255, 255, 255, 0.30), transparent 58%),
+    linear-gradient(162deg, #98b4cb 0%, #68849d 60%, #476077 100%);
 }
 
 .phone-smart-stack .phone-weather-widget.is-storm {
-  background: linear-gradient(160deg, rgba(64, 78, 104, 0.90), rgba(26, 36, 54, 0.94));
+  background:
+    radial-gradient(85% 60% at 80% 8%, rgba(178, 194, 230, 0.16), transparent 58%),
+    linear-gradient(162deg, #3e4d69 0%, #232f46 60%, #111827 100%);
 }
 
-/* Reminders slide inside the Smart Stack: frosted iOS Liquid Glass card */
+/* Reminders face: crisp luminous frosted iOS glass (never muddy beige) */
 .phone-reminders-widget {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   text-align: left;
-  padding: 11px 12px 10px 10px;
+  padding: 11px 10px 10px;
   color: #16161c;
   background:
-    radial-gradient(125% 110% at 24% 0%, rgba(255, 255, 255, 0.90), rgba(255, 255, 255, 0.62) 56%, rgba(242, 244, 252, 0.78) 100%);
-  backdrop-filter: blur(22px) saturate(1.85);
-  -webkit-backdrop-filter: blur(22px) saturate(1.85);
+    radial-gradient(115% 95% at 15% 0%, rgba(255, 255, 255, 0.96), rgba(248, 249, 253, 0.84) 68%, rgba(240, 242, 249, 0.86) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(24px) saturate(1.9);
+  -webkit-backdrop-filter: blur(24px) saturate(1.9);
 }
 
 .phone-reminders-widget.has-alert {
   background:
-    radial-gradient(125% 110% at 20% 0%, rgba(255, 247, 237, 0.95), rgba(255, 236, 224, 0.82) 60%, rgba(252, 226, 214, 0.88) 100%);
+    radial-gradient(95% 65% at 14% 0%, rgba(255, 105, 97, 0.14), transparent 56%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(249, 249, 253, 0.88));
 }
 
 :root[data-theme=dark] .phone-reminders-widget {
   color: #f5f5f7;
   background:
-    radial-gradient(125% 110% at 24% 0%, rgba(56, 58, 68, 0.84), rgba(28, 30, 38, 0.88) 65%, rgba(20, 22, 28, 0.92) 100%);
+    radial-gradient(115% 95% at 20% 0%, rgba(56, 58, 68, 0.88), rgba(26, 27, 34, 0.90) 68%, rgba(18, 19, 25, 0.94) 100%);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
 }
 
 :root[data-theme=dark] .phone-reminders-widget.has-alert {
   background:
-    radial-gradient(130% 110% at 18% 0%, rgba(120, 52, 32, 0.84), rgba(46, 24, 24, 0.90) 64%, rgba(28, 18, 20, 0.94) 100%);
+    radial-gradient(95% 65% at 14% 0%, rgba(255, 84, 72, 0.24), transparent 56%),
+    linear-gradient(180deg, rgba(36, 36, 44, 0.92), rgba(22, 22, 28, 0.95));
 }
 
 .phone-reminders-widget-head {
@@ -133,13 +164,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-bottom: 7px;
+  margin-bottom: 8px;
 }
 
 .phone-reminders-widget-title {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -148,7 +179,7 @@
 }
 
 .phone-reminders-widget.has-alert .phone-reminders-widget-title {
-  color: #d9481f;
+  color: #d93829;
 }
 
 :root[data-theme=dark] .phone-reminders-widget-title {
@@ -156,10 +187,36 @@
 }
 
 :root[data-theme=dark] .phone-reminders-widget.has-alert .phone-reminders-widget-title {
-  color: #ff9f5a;
+  color: #ff7a6b;
 }
 
-.phone-reminders-widget-title > span {
+.phone-reminders-widget-badge-icon {
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(0, 122, 255, 0.14);
+  color: #007aff;
+}
+
+.phone-reminders-widget-badge-icon.is-alert {
+  background: rgba(255, 59, 48, 0.14);
+  color: #ff3b30;
+}
+
+:root[data-theme=dark] .phone-reminders-widget-badge-icon {
+  background: rgba(90, 200, 250, 0.20);
+  color: #5ac8fa;
+}
+
+:root[data-theme=dark] .phone-reminders-widget-badge-icon.is-alert {
+  background: rgba(255, 69, 58, 0.24);
+  color: #ff6961;
+}
+
+.phone-reminders-widget-title > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -169,12 +226,17 @@
   font-size: 20px;
   line-height: 1;
   font-weight: 700;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
-  color: inherit;
+  color: #1c1c22;
 }
 
 .phone-reminders-widget-head > strong.is-alert {
-  color: #e03e2d;
+  color: #ff3b30;
+}
+
+:root[data-theme=dark] .phone-reminders-widget-head > strong {
+  color: #f5f5f7;
 }
 
 :root[data-theme=dark] .phone-reminders-widget-head > strong.is-alert {
@@ -187,7 +249,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -196,14 +258,14 @@
 .phone-reminders-widget-list li {
   display: flex;
   align-items: center;
-  gap: 4.5px;
+  gap: 5px;
   min-width: 0;
-  padding: 3.5px 0;
-  border-bottom: 0.5px solid rgba(60, 60, 67, 0.14);
+  padding: 5px 0;
+  border-bottom: 0.5px solid rgba(60, 60, 67, 0.10);
 }
 
 :root[data-theme=dark] .phone-reminders-widget-list li {
-  border-bottom-color: rgba(255, 255, 255, 0.10);
+  border-bottom-color: rgba(255, 255, 255, 0.09);
 }
 
 .phone-reminders-widget-list li:last-child {
@@ -211,16 +273,16 @@
 }
 
 .phone-reminders-widget-list li > i {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   flex-shrink: 0;
   background: #007aff;
 }
 
 .phone-reminders-widget-list li.is-alert > i {
-  background: #ff453a;
-  box-shadow: 0 0 0 2px rgba(255, 69, 58, 0.24);
+  background: #ff3b30;
+  box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.18);
 }
 
 .phone-reminders-widget-list li.is-notice > i {
@@ -246,23 +308,24 @@
   font-weight: 650;
   padding: 1.5px 4.5px;
   border-radius: 999px;
-  color: rgba(20, 20, 26, 0.62);
-  background: rgba(120, 120, 128, 0.12);
+  color: rgba(20, 20, 26, 0.54);
+  background: rgba(120, 120, 128, 0.10);
+  font-variant-numeric: tabular-nums;
 }
 
 .phone-reminders-widget-list li.is-alert .phone-reminders-widget-meta {
-  color: #c72c1c;
-  background: rgba(255, 69, 58, 0.16);
+  color: #d6281c;
+  background: rgba(255, 59, 48, 0.12);
 }
 
 :root[data-theme=dark] .phone-reminders-widget-meta {
-  color: rgba(245, 245, 247, 0.72);
-  background: rgba(255, 255, 255, 0.12);
+  color: rgba(245, 245, 247, 0.68);
+  background: rgba(255, 255, 255, 0.10);
 }
 
 :root[data-theme=dark] .phone-reminders-widget-list li.is-alert .phone-reminders-widget-meta {
-  color: #ffb199;
-  background: rgba(255, 69, 58, 0.26);
+  color: #ff9e94;
+  background: rgba(255, 69, 58, 0.24);
 }
 
 .phone-reminders-widget-empty {
@@ -273,11 +336,11 @@
   justify-content: center;
   gap: 3px;
   text-align: center;
-  color: rgba(24, 24, 30, 0.64);
+  color: rgba(24, 24, 30, 0.62);
 }
 
 :root[data-theme=dark] .phone-reminders-widget-empty {
-  color: rgba(245, 245, 247, 0.72);
+  color: rgba(245, 245, 247, 0.70);
 }
 
 .phone-reminders-widget-empty svg {
@@ -292,32 +355,28 @@
 
 .phone-reminders-widget-empty small {
   font-size: 10px;
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
-/* iOS Smart Stack vertical right-edge pager pill */
+/* External right-gutter iOS Smart Stack dots: completely clear of card text */
 .phone-smart-stack-dots {
   position: absolute;
-  right: 4px;
+  right: -8.5px;
   top: 50%;
   transform: translateY(-50%);
   z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3.5px;
-  padding: 3.5px 2px;
-  border-radius: 999px;
-  background: rgba(18, 22, 34, 0.24);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  opacity: 0.68;
-  transition: opacity 180ms ease, background 180ms ease;
+  gap: 4px;
+  padding: 4px 1px;
+  cursor: pointer;
+  opacity: 0.62;
+  transition: opacity 180ms ease;
 }
 
-.phone-smart-stack:is(:hover, :focus-visible, .has-api-alert) .phone-smart-stack-dots {
+.phone-smart-stack-frame:is(:hover, :focus-within, .has-api-alert) .phone-smart-stack-dots {
   opacity: 1;
-  background: rgba(18, 22, 34, 0.36);
 }
 
 .phone-smart-stack-dots i {
@@ -325,7 +384,8 @@
   width: 4px;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.48);
+  background: rgba(255, 255, 255, 0.50);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
   transition: height 220ms cubic-bezier(.22, 1, .36, 1), background 200ms ease;
 }
 
@@ -335,52 +395,32 @@
 }
 
 .phone-smart-stack-dots i.is-alert {
-  background: #ff6961;
-  box-shadow: 0 0 6px rgba(255, 105, 97, 0.85);
+  background: #ff5b52;
+  box-shadow: 0 0 6px rgba(255, 91, 82, 0.85);
 }
 
 .phone-smart-stack-alert-dot {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 11px;
+  right: 11px;
   z-index: 4;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: #ff453a;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 2px 6px rgba(255, 69, 58, 0.6);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 2px 6px rgba(255, 69, 58, 0.60);
 }
 
 .phone-smart-stack-caption {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.phone-smart-stack-caption-badge {
-  display: inline-grid;
-  place-items: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #ff453a;
-  color: #fff;
-  font-size: 9.5px;
-  font-weight: 700;
-  text-shadow: none;
-  box-shadow: 0 1px 4px rgba(255, 69, 58, 0.45);
+  font-size: 12px;
+  text-shadow: 0 1px 4px #0008;
 }
 
 /* ==========================================================================
-   In-Phone Fullscreen Reminders Page
+   In-Phone Fullscreen Reminders Page (Apple HIG Large Title + Inset Grouped)
    ========================================================================== */
 .phone-app-page.phone-reminders-page {
   background: var(--ios-content, #f2f2f7);
-  color: var(--ios-label, #141418);
-}
-
-.phone-app-page.phone-reminders-page .phone-app-page-title {
   color: var(--ios-label, #141418);
 }
 
@@ -405,10 +445,19 @@
   background: var(--ios-label);
 }
 
-.phone-reminders-page .phone-app-back {
-  color: var(--ios-label);
-  background: var(--ios-glass-bg-elevated, rgba(255, 255, 255, 0.65));
-  border-color: var(--ios-glass-rim-stroke, rgba(15, 23, 42, 0.1));
+.phone-reminders-nav {
+  min-height: 0 !important;
+  padding: 58px 16px 6px !important;
+}
+
+.phone-reminders-nav .phone-app-back {
+  width: 38px !important;
+  height: 38px !important;
+  min-width: 38px;
+}
+
+.phone-reminders-nav-spacer {
+  min-width: 0;
 }
 
 .phone-reminders-page .phone-app-back svg.is-spinning {
@@ -420,11 +469,35 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 4px 16px 32px;
+  padding: 4px 16px 34px;
   display: flex;
   flex-direction: column;
   gap: 18px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.phone-reminders-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.phone-reminders-hero {
+  padding: 2px 4px 2px;
+}
+
+.phone-reminders-hero h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.12;
+  font-weight: 750;
+  letter-spacing: -0.7px;
+  color: var(--ios-label);
+}
+
+.phone-reminders-hero p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ios-secondary);
 }
 
 .phone-reminders-error {
@@ -439,7 +512,7 @@
 .phone-reminders-section {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
 .phone-reminders-section-head {
@@ -453,18 +526,18 @@
 .phone-reminders-section-title {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .phone-reminders-section-title h2 {
   margin: 0;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 650;
   color: var(--ios-secondary);
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
 }
 
-.phone-reminders-section-title .is-alert-icon { color: #ff453a; }
+.phone-reminders-section-title .is-alert-icon { color: #ff3b30; }
 .phone-reminders-section-title .is-ok-icon { color: #34c759; }
 .phone-reminders-section-title .is-notice-icon { color: #ff9500; }
 .phone-reminders-section-title .is-schedule-icon { color: #5856d6; }
@@ -482,9 +555,10 @@
 }
 
 .phone-reminders-clear-btn:hover {
-  background: rgba(0, 122, 255, 0.1);
+  background: rgba(0, 122, 255, 0.10);
 }
 
+/* API Quota Alert Card: crisp single-row actions, zero button wrapping */
 .phone-reminders-alert-list {
   display: flex;
   flex-direction: column;
@@ -495,36 +569,61 @@
   padding: 13px 14px;
   border-radius: 20px;
   background: var(--ios-surface);
-  border: 1px solid rgba(255, 69, 58, 0.24);
-  box-shadow: 0 4px 14px rgba(255, 69, 58, 0.08);
+  border: 0.5px solid rgba(255, 59, 48, 0.22);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(255, 59, 48, 0.06);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
+}
+
+:root[data-theme=dark] .phone-reminders-alert-card {
+  border-color: rgba(255, 69, 58, 0.28);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
 }
 
 .phone-reminders-alert-top {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+}
+
+.phone-reminders-alert-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, rgba(255, 69, 58, 0.16), rgba(255, 149, 0, 0.12));
+  color: #ff3b30;
+}
+
+:root[data-theme=dark] .phone-reminders-alert-avatar {
+  background: linear-gradient(145deg, rgba(255, 69, 58, 0.28), rgba(255, 159, 10, 0.18));
+  color: #ff7a6b;
 }
 
 .phone-reminders-alert-identity {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  gap: 1px;
 }
 
 .phone-reminders-alert-identity strong {
   font-size: 14.5px;
   font-weight: 700;
+  line-height: 1.25;
+  color: var(--ios-label);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .phone-reminders-alert-identity small {
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.25;
   color: var(--ios-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -535,75 +634,111 @@
   flex-shrink: 0;
   padding: 3px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  color: #c82b1d;
-  background: rgba(255, 69, 58, 0.14);
+  color: #d6281c;
+  background: rgba(255, 59, 48, 0.12);
 }
 
 :root[data-theme=dark] .phone-reminders-alert-pill {
-  color: #ffb199;
-  background: rgba(255, 69, 58, 0.25);
-}
-
-.phone-reminders-alert-desc {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--ios-label);
+  color: #ff9e94;
+  background: rgba(255, 69, 58, 0.24);
 }
 
 .phone-reminders-alert-meta {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 4px 10px;
-  font-size: 11px;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--ios-secondary);
+}
+
+.phone-reminders-alert-meta > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-reminders-alert-meta > time {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 .phone-reminders-alert-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 6px;
-  margin-top: 2px;
 }
 
 .phone-reminders-alert-actions button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  height: 30px;
+  height: 31px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: 12px;
   border: 0;
   background: var(--ios-fill);
   color: var(--ios-label);
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+  transition: filter 150ms ease, background 150ms ease, transform 120ms ease;
+}
+
+.phone-reminders-alert-actions button:hover {
+  filter: brightness(0.96);
+}
+
+.phone-reminders-alert-actions button:active {
+  transform: scale(0.97);
 }
 
 .phone-reminders-alert-actions button.is-primary {
-  background: #ff453a;
+  flex: 1 1 0;
+  min-width: 0;
+  background: linear-gradient(180deg, #ff4b40, #ef342a);
   color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 6px rgba(255, 59, 48, 0.24);
+}
+
+.phone-reminders-alert-actions button.is-secondary {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .phone-reminders-alert-actions button.is-dismiss {
-  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 0 11px;
+  background: transparent;
   color: var(--ios-secondary);
+}
+
+.phone-reminders-alert-actions button.is-dismiss:hover {
+  background: var(--ios-fill);
+  color: var(--ios-label);
 }
 
 .phone-reminders-ok-card {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   padding: 12px 14px;
   border-radius: 18px;
   background: var(--ios-surface);
   color: var(--ios-secondary);
   font-size: 12.5px;
   font-weight: 500;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
 }
 
 .phone-reminders-ok-card svg {
@@ -611,12 +746,14 @@
   flex-shrink: 0;
 }
 
+/* Inset grouped cards */
 .phone-reminders-card-group {
   border-radius: 20px;
   background: var(--ios-surface);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.04);
 }
 
 .phone-reminders-notice-card {
@@ -631,32 +768,53 @@
   border-bottom: 0;
 }
 
-.phone-reminders-notice-copy small {
-  display: block;
-  font-size: 11px;
-  color: var(--ios-secondary);
-  margin-bottom: 2px;
+.phone-reminders-notice-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
-.phone-reminders-notice-copy p {
+.phone-reminders-dot.is-notice {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff9500;
+  flex-shrink: 0;
+  transform: translateY(-1px);
+}
+
+.phone-reminders-notice-head p {
   margin: 0;
+  flex: 1;
+  min-width: 0;
   font-size: 13.5px;
-  line-height: 1.45;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--ios-label);
+}
+
+.phone-reminders-notice-head small {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--ios-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .phone-reminders-notice-actions {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 7px;
+  padding-left: 15px;
 }
 
 .phone-reminders-notice-actions button {
-  height: 30px;
+  height: 28px;
   padding: 0 12px;
-  border-radius: 999px;
+  border-radius: 10px;
   border: 0;
   background: var(--ios-fill);
   color: var(--ios-label);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -667,20 +825,40 @@
 }
 
 .phone-reminders-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   padding: 11px 14px;
-  border-bottom: 0.5px solid var(--wx-border-light);
 }
 
-.phone-reminders-row:last-child {
-  border-bottom: 0;
+.phone-reminders-row + .phone-reminders-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 47px;
+  right: 14px;
+  height: 0.5px;
+  background: var(--wx-border-light);
 }
 
-.phone-reminders-row-icon {
-  color: #5856d6;
+.phone-reminders-row-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
+}
+
+.phone-reminders-row-badge.is-schedule {
+  background: rgba(88, 86, 214, 0.12);
+  color: #5856d6;
+}
+
+:root[data-theme=dark] .phone-reminders-row-badge.is-schedule {
+  background: rgba(94, 92, 230, 0.24);
+  color: #9b99ff;
 }
 
 .phone-reminders-row-copy {
@@ -688,36 +866,40 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
 }
 
 .phone-reminders-row-copy > span {
   font-size: 13.5px;
+  font-weight: 500;
   line-height: 1.35;
+  color: var(--ios-label);
   overflow-wrap: anywhere;
 }
 
 .phone-reminders-row-copy > small {
   font-size: 11px;
   color: var(--ios-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .phone-reminders-check {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
   flex-shrink: 0;
   border-radius: 50%;
-  border: 1.5px solid var(--wx-accent, #007aff);
+  border: 1.6px solid rgba(0, 122, 255, 0.65);
   background: transparent;
   color: transparent;
   display: grid;
   place-items: center;
   padding: 0;
   cursor: pointer;
-  transition: background 150ms ease, color 150ms ease;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .phone-reminders-check:hover {
+  border-color: var(--wx-accent, #007aff);
   background: var(--wx-accent, #007aff);
   color: #fff;
 }
@@ -745,8 +927,13 @@
   align-items: center;
   gap: 8px;
   padding: 5px 6px 5px 14px;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--ios-surface);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.phone-reminders-add:focus-within {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wx-accent, #007aff) 32%, transparent);
 }
 
 .phone-reminders-add input {
@@ -766,8 +953,8 @@
 }
 
 .phone-reminders-add button {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 50%;
   background: var(--wx-accent, #007aff);
@@ -779,7 +966,7 @@
 }
 
 .phone-reminders-add button:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: default;
 }
 
@@ -793,11 +980,10 @@
 }
 
 @container (max-height: 670px) {
-  .phone-reminders-widget { padding: 9px 15px 9px 10px; }
-  .phone-reminders-widget-head { margin-bottom: 4px; }
+  .phone-reminders-widget { padding: 9px 10px; }
+  .phone-reminders-widget-head { margin-bottom: 5px; }
   .phone-reminders-widget-head > strong { font-size: 17px; }
-  .phone-reminders-widget-list { gap: 3px; }
-  .phone-reminders-widget-list li { padding: 2px 0; }
+  .phone-reminders-widget-list li { padding: 3px 0; }
   .phone-reminders-widget-text { font-size: 10.5px; }
 }
 
@@ -809,13 +995,16 @@
   .phone-smart-stack-dots i {
     transition: none;
   }
+  .phone-home-layout.is-editing .phone-smart-stack-cell .phone-smart-stack-frame {
+    animation: none !important;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .phone-reminders-widget {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background: #f7f7fb;
+    background: #ffffff;
   }
   :root[data-theme=dark] .phone-reminders-widget {
     background: #1c1c20;

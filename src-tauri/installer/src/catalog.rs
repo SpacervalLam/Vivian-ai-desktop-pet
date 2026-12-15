@@ -717,6 +717,17 @@ pub fn scan_nearby_local_characters(
 }
 
 #[cfg(target_os = "windows")]
+fn live_file_len(path: &Path) -> u64 {
+    // Opening a handle queries the live NTFS FCB size (GetFileInformationByHandle),
+    // whereas `fs::metadata` (GetFileAttributesEx) can stay stale at 0 while curl is writing.
+    fs::File::open(path)
+        .and_then(|f| f.metadata())
+        .map(|m| m.len())
+        .or_else(|_| fs::metadata(path).map(|m| m.len()))
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "windows")]
 pub fn download_character_pack<F>(
     url: &str,
     dest: &Path,
@@ -728,91 +739,193 @@ pub fn download_character_pack<F>(
 where
     F: FnMut(u64, u64),
 {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     if !is_trusted_github_download_url(url) {
-        return Err(ExtractError::Failed(format!("untrusted download url: {url}")));
+        return Err(ExtractError::Failed(format!(
+            "untrusted download url: {url}"
+        )));
     }
 
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| ExtractError::Failed(format!("create download dir: {e}")))?;
-    }
+    let proxy = detect_windows_system_proxy();
+    download_with_retry(
+        dest,
+        expected_size,
+        expected_sha256,
+        cancel,
+        &mut on_progress,
+        |path, system, resume| {
+            if system {
+                system_download_command(url, path)
+            } else {
+                curl_download_command(url, path, proxy.as_deref(), resume)
+            }
+        },
+    )
+}
 
+#[cfg(target_os = "windows")]
+fn curl_download_command(url: &str, dest: &Path, proxy: Option<&str>, can_resume: bool) -> Command {
     let mut args: Vec<String> = vec![
         "-sSLf".into(),
         "--ssl-no-revoke".into(),
         "--connect-timeout".into(),
         "15".into(),
+        "--speed-limit".into(),
+        "1024".into(),
+        "--speed-time".into(),
+        "25".into(),
         "--max-time".into(),
         "600".into(),
         "-H".into(),
         "User-Agent: Vivian-Setup".into(),
     ];
-    if let Some(proxy) = detect_windows_system_proxy() {
-        args.push("-x".into());
-        args.push(proxy);
+    if can_resume {
+        args.push("-C".into());
+        args.push("-".into());
     }
-    args.push("-o".into());
-    args.push(dest.to_string_lossy().into_owned());
-    args.push(url.to_string());
+    if let Some(p) = proxy {
+        args.push("-x".into());
+        args.push(p.to_owned());
+    }
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(args).arg("-o").arg(dest).arg(url);
+    cmd
+}
 
-    let mut child = Command::new("curl.exe")
-        .args(&args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| ExtractError::Failed(format!("spawn curl download: {e}")))?;
+#[cfg(target_os = "windows")]
+fn system_download_command(url: &str, dest: &Path) -> Command {
+    // Like the catalog request, let Windows PowerShell resolve the system proxy (including PAC).
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+Invoke-WebRequest -UseBasicParsing -Uri $env:VIVIAN_PACK_URL -UserAgent 'Vivian-Setup' -OutFile $env:VIVIAN_PACK_PATH -TimeoutSec 600
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("VIVIAN_PACK_URL", url)
+        .env("VIVIAN_PACK_PATH", dest);
+    cmd
+}
 
-    loop {
+#[cfg(target_os = "windows")]
+fn download_with_retry(
+    dest: &Path,
+    expected_size: u64,
+    expected_sha256: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &mut impl FnMut(u64, u64),
+    mut command: impl FnMut(&Path, bool, bool) -> Command,
+) -> Result<(), ExtractError> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| ExtractError::Failed(format!("create download dir: {e}")))?;
+    }
+    let part = dest.with_extension("zip.part");
+    let clear = || match fs::remove_file(&part) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ExtractError::Failed(format!("clear partial download: {e}"))),
+    };
+    let mut resume = false;
+    let mut errors = Vec::new();
+    for attempt in 0..3 {
+        if !resume {
+            clear()?;
+        }
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(dest);
+            clear()?;
             return Err(ExtractError::Canceled);
         }
-        let downloaded = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-        on_progress(downloaded, expected_size);
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(status)) => {
-                let _ = fs::remove_file(dest);
-                return Err(ExtractError::Failed(format!(
-                    "download failed (exit {}): {url}",
-                    status.code().unwrap_or(1)
-                )));
+        // Allow one curl resume for interrupted transfers. Always try Windows on failure.
+        let system = attempt > 0 && !resume;
+        let label = if system { "PowerShell" } else { "curl" };
+        let mut cmd = command(&part, system, resume);
+        resume = false;
+        let result = (|| -> Result<(), String> {
+            let mut child = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("spawn download: {e}"))?;
+            let start = std::time::Instant::now();
+            loop {
+                on_progress(live_file_len(&part), expected_size);
+                let error = if cancel.load(Ordering::Relaxed) {
+                    "canceled".to_string()
+                } else if start.elapsed() > Duration::from_secs(610) {
+                    "download timed out".to_string()
+                } else {
+                    match child.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) => {
+                            thread::sleep(Duration::from_millis(150));
+                            continue;
+                        }
+                        Err(e) => format!("wait download: {e}"),
+                    }
+                };
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
             }
-            Ok(None) => thread::sleep(Duration::from_millis(120)),
-            Err(e) => {
-                let _ = fs::remove_file(dest);
-                return Err(ExtractError::Failed(format!("wait curl download: {e}")));
+            let output = child.wait_with_output().map_err(|e| e.to_string())?;
+            let len = live_file_len(&part);
+            if !output.status.success() {
+                resume = attempt == 0
+                    && matches!(output.status.code(), Some(18 | 28 | 56))
+                    && len > 0
+                    && (expected_size == 0 || len < expected_size);
+                return Err(format!(
+                    "{}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
             }
+            on_progress(len, expected_size.max(len));
+            if expected_size != 0 && len != expected_size {
+                return Err(format!(
+                    "size mismatch: expected {expected_size}, got {len}"
+                ));
+            }
+            if let Some(expected) = expected_sha256 {
+                let actual =
+                    compute_file_sha256(&part).map_err(|e| format!("verify sha256: {e}"))?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(format!(
+                        "sha256 mismatch: expected {expected}, got {actual}"
+                    ));
+                }
+            }
+            if inspect_local_character_zips(std::slice::from_ref(&part))
+                .0
+                .is_empty()
+            {
+                return Err("downloaded file is not a valid Vivian character pack".into());
+            }
+            Ok(())
+        })();
+        if cancel.load(Ordering::Relaxed) {
+            clear()?;
+            return Err(ExtractError::Canceled);
+        }
+        match result {
+            Ok(()) => {
+                if let Err(e) = fs::rename(&part, dest) {
+                    clear()?;
+                    return Err(ExtractError::Failed(format!("save verified download: {e}")));
+                }
+                return Ok(());
+            }
+            Err(e) => errors.push(format!("{label}: {e}")),
         }
     }
-
-    if let Some(expected) = expected_sha256 {
-        let actual = compute_file_sha256(dest).map_err(|e| {
-            let _ = fs::remove_file(dest);
-            ExtractError::Failed(format!("verify sha256: {e}"))
-        })?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_file(dest);
-            return Err(ExtractError::Failed(format!(
-                "sha256 mismatch: expected {expected}, got {actual}"
-            )));
-        }
-    }
-
-    let (valid, _) = inspect_local_character_zips(&[dest.to_path_buf()]);
-    if valid.is_empty() {
-        let _ = fs::remove_file(dest);
-        return Err(ExtractError::Failed(format!(
-            "downloaded file is not a valid Vivian character pack: {}",
-            dest.display()
-        )));
-    }
-
-    Ok(())
+    clear()?;
+    Err(ExtractError::Failed(errors.join("; ")))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1148,6 +1261,113 @@ pub fn fetch_remote_character_icon(_pack: &RemoteCharacterPack) -> Option<String
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn retries_bad_digest_via_windows_and_publishes_verified_zip() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let dir = std::env::temp_dir().join(format!("vivian pack '{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let fixture = dir.join("fixture.zip");
+        let dest = dir.join("download.zip");
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::Open($env:FIXTURE, 'Create')
+$writer = [IO.StreamWriter]::new($zip.CreateEntry('character.json').Open())
+$writer.Write('{"format":1,"id":"sample","name":"Sample","version":"1.0.0","files":{"prompts/identity.md":"a","prompts/personality.md":"b"}}')
+$writer.Dispose()
+$zip.Dispose()
+"#;
+        assert!(Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", script])
+            .env("FIXTURE", &fixture)
+            .status()
+            .unwrap()
+            .success());
+        let digest = compute_file_sha256(&fixture).unwrap();
+        let bytes = fs::read(&fixture).unwrap();
+        fs::remove_file(&fixture).unwrap();
+        let size = bytes.len() as u64;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/pack.zip", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for body in [vec![0; size as usize], bytes] {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let mut progress = (0, 0);
+        let mut attempts = Vec::new();
+        download_with_retry(
+            &dest,
+            size,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &mut |n, total| progress = (n, total),
+            |path, system, resume| {
+                assert!(!path.exists() && !dest.exists() && !resume);
+                attempts.push(system);
+                if system {
+                    system_download_command(&url, path)
+                } else {
+                    let mut cmd = curl_download_command(&url, path, None, false);
+                    cmd.env("NO_PROXY", "*");
+                    cmd
+                }
+            },
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(attempts, [false, true]);
+        assert_eq!(progress, (size, size));
+        assert_eq!(compute_file_sha256(&dest).unwrap(), digest);
+        fs::remove_file(dest).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn invalid_pack_and_cancellation_leave_no_partial_download() {
+        let dest = std::env::temp_dir().join(format!("vivian-invalid-{}.zip", std::process::id()));
+        let cancel = AtomicBool::new(false);
+        let mut attempts = 0;
+        let mut invalid = |path: &Path, _, resume: bool| {
+            assert!(!resume && !path.exists());
+            attempts += 1;
+            fs::write(path, b"invalid").unwrap();
+            {
+                let mut cmd = Command::new("cmd.exe");
+                cmd.args(["/d", "/c", "exit 0"]);
+                cmd
+            }
+        };
+        let result = download_with_retry(&dest, 0, None, &cancel, &mut |_, _| {}, &mut invalid);
+        assert!(matches!(result, Err(ExtractError::Failed(e)) if e.contains("not a valid")));
+        assert!(!dest.exists() && !dest.with_extension("zip.part").exists());
+        let result = download_with_retry(
+            &dest,
+            0,
+            None,
+            &cancel,
+            &mut |_, _| cancel.store(true, Ordering::Relaxed),
+            &mut invalid,
+        );
+        assert!(matches!(result, Err(ExtractError::Canceled)));
+        assert_eq!(attempts, 4);
+        assert!(!dest.exists() && !dest.with_extension("zip.part").exists());
+    }
+
     #[test]
     fn parses_character_asset_names_and_picks_newest_version() {
         assert_eq!(
@@ -1240,7 +1460,7 @@ mod tests {
     fn extracts_icon_via_zip_range_parsing_from_real_package() {
         use std::io::{Read, Seek, SeekFrom};
         let zip_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../release/characters/Vivian-character-deepseek-1.16.1.zip");
+            .join("../../release/characters/Vivian-character-deepseek-1.16.2.zip");
         if !zip_path.is_file() {
             return;
         }

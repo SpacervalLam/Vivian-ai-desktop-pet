@@ -33,7 +33,6 @@ const LITE_I18N_VIEWS = new Set([
   'screen_watch',
   'reminders',
   'message_banner',
-  'restart_prompt',
   'toast',
 ]);
 

@@ -291,16 +291,13 @@ pub fn run() {
                                     return;
                                 }
                                 if pressed {
-                                    // 互斥检查：已有其他角色按住则忽略本次按下
+                                    // 互斥检查：已有角色按住（含同一快捷键自动重复）则忽略本次按下
                                     {
                                         let mut active = state.active_shortcut_role.lock();
-                                        if let Some(active_role) = active.as_ref() {
-                                            if active_role != role {
-                                                return;
-                                            }
-                                        } else {
-                                            *active = Some(role.clone());
+                                        if active.is_some() {
+                                            return;
                                         }
+                                        *active = Some(role.clone());
                                     }
                                     // 短按立即触发文本输入
                                     let input_app = app.clone();
@@ -727,6 +724,7 @@ pub fn run() {
             edge_menu::open_chat_window,
             edge_menu::open_quick_input,
             edge_menu::quick_input_ready,
+            edge_menu::is_quick_input_foreground,
             edge_menu::chat_window_ready,
             edge_menu::set_chat_close_policy,
             companion_quiet::set_companion_quiet,

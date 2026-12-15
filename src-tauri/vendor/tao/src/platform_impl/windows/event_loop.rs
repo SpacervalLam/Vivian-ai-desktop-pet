@@ -1823,9 +1823,17 @@ unsafe fn public_window_callback_inner<T: 'static>(
     }
 
     win32wm::WM_KILLFOCUS => {
-      let active_focus_changed = subclass_input.window_state.lock().set_focused(false);
-      if active_focus_changed {
-        lose_active_focus(window, subclass_input);
+      // Keyboard focus moving into a child HWND (such as the embedded WebView2
+      // host window when focusing an <input>) does not unfocus the top-level
+      // window. Treating it as blur causes transient Focused(false) events right
+      // after showing/focusing a window and breaks blur-to-dismiss popups.
+      let next_focus = HWND(wparam.0 as _);
+      let focus_inside_child = !next_focus.is_invalid() && IsChild(window, next_focus).as_bool();
+      if !focus_inside_child {
+        let active_focus_changed = subclass_input.window_state.lock().set_focused(false);
+        if active_focus_changed {
+          lose_active_focus(window, subclass_input);
+        }
       }
       result = ProcResult::Value(LRESULT(0));
     }

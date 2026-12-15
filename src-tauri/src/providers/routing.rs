@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LEADING_EVENTS: usize = 64;
 
 pub async fn with_candidate_schema<T, F, Fut>(
@@ -59,13 +59,36 @@ pub async fn with_candidate_stream<F, Fut>(
     broken: &RwLock<HashSet<String>>,
     persist: impl Fn(&HashSet<String>),
     schema: Option<Value>,
+    open: F,
+) -> VivianResult<mpsc::Receiver<StreamEvent>>
+where
+    F: FnMut(Option<Value>) -> Fut,
+    Fut: Future<Output = VivianResult<mpsc::Receiver<StreamEvent>>>,
+{
+    with_candidate_stream_timeout(
+        provider,
+        broken,
+        persist,
+        schema,
+        FIRST_OUTPUT_TIMEOUT,
+        open,
+    )
+    .await
+}
+
+pub async fn with_candidate_stream_timeout<F, Fut>(
+    provider: &dyn BaseProvider,
+    broken: &RwLock<HashSet<String>>,
+    persist: impl Fn(&HashSet<String>),
+    schema: Option<Value>,
+    first_output_timeout: Duration,
     mut open: F,
 ) -> VivianResult<mpsc::Receiver<StreamEvent>>
 where
     F: FnMut(Option<Value>) -> Fut,
     Fut: Future<Output = VivianResult<mpsc::Receiver<StreamEvent>>>,
 {
-    let candidate_deadline = Instant::now() + FIRST_OUTPUT_TIMEOUT;
+    let candidate_deadline = Instant::now() + first_output_timeout;
     let deadline = ProviderCallOptions::current()
         .request_budget
         .map_or(candidate_deadline, |budget| candidate_deadline.min(budget.deadline()));

@@ -2360,6 +2360,21 @@ impl ProactiveOrchestrator {
             let lang = self.persona.read().as_ref().map(|p| p.get_language()).unwrap_or_else(|| "zh-CN".to_string());
             (ProactiveTrigger::CrossCharacterReply, PeerSocialOrchestrator::format_proposal_hint(&proposal, &lang))
         };
+        // 生成前原子预占同一角色对：两个角色的 tick 可能并行，若只在生成后记录，
+        // 双方都会先通过冷却检查、再各自生成，最终互相对着分享同一条发现。
+        if !peer_social::try_claim_pair_initiation(
+            &self.char_id,
+            &proposal.target_id,
+            now,
+            proposal.kind.base_pair_cooldown_secs(),
+        ) {
+            tracing::debug!(
+                character = %self.char_id,
+                target = %proposal.target_id,
+                "[peer_social] 同一角色对刚有过发起，跳过本次跨角色交流"
+            );
+            return false;
+        }
         let Some(content) = self.try_llm_content(
             trigger,
             context,
@@ -2367,10 +2382,10 @@ impl ProactiveOrchestrator {
             &router,
             Some(&hint),
         ) else {
+            peer_social::release_pair_claim(&self.char_id, &proposal.target_id, now);
             return false;
         };
 
-        peer_social::record_pair_initiated(&self.char_id, &proposal.target_id, now);
         if let Some(disc_id) = proposal.discovery_id.as_deref() {
             mind.own_life.mark_discovery_shared_with_peer(disc_id, &proposal.target_id);
         }

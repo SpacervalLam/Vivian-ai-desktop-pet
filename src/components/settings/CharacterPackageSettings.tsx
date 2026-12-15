@@ -179,7 +179,12 @@ export default function CharacterPackageSettings({ autoUpdate, onAutoUpdateChang
         return <div className="character-pack-resident" key={pkg.id}><CharacterThumbnail
           key={pkg.avatar_path ?? pkg.idle_path ?? pkg.id}
           portrait={pkg.avatar_path ? convertFileSrc(pkg.avatar_path) : null}
-          idle={pkg.idle_path ? convertFileSrc(pkg.idle_path) : (characterAssetSource(`/chibi/${pkg.id}-idle-animated.webp`) ?? characterAssetSource(`/chibi/${pkg.id}-idle-sheet.webp`))}
+          idle={pkg.idle_path
+            ? convertFileSrc(pkg.idle_path)
+            : (characterAssetSource(`/chibi/${pkg.id}-idle-animated.webp`)
+              ?? characterAssetSource(`/chibi/${pkg.id}-idle-sheet.webp`)
+              ?? characterAssetSource(`/chibi/motion/${pkg.id}/${pkg.id}-idle-animated.webp`)
+              ?? characterAssetSource(`/chibi/motion/${pkg.id}/${pkg.id}-idle-sheet.webp`))}
         /><div><strong>{pkg.name}</strong><small>v{pkg.version}</small></div>
           <span className={`character-state${pending ? ' is-pending' : ''}`}>{pending ? <RotateCw size={11} aria-hidden="true"/> : <Check size={11} aria-hidden="true"/>}{label}</span>
           <button

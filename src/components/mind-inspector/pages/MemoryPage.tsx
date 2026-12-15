@@ -5,8 +5,7 @@ import { useTranslation } from 'react-i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { BookOpen, Clock3, Heart, Image as ImageIcon, MessageCircle, RefreshCw, Search, UserCircle, Sparkles, ArrowUpRight, X } from 'lucide-react';
-import UserProfilePage from './UserProfilePage';
+import { BookOpen, Clock3, Heart, Image as ImageIcon, MessageCircle, RefreshCw, Search, Sparkles, ArrowUpRight, X } from 'lucide-react';
 import StickerImage from '../../stickers/StickerImage';
 import ImageViewer from '../../ImageViewer';
 import { unifiedConversationThreads, sharedEventTimeline, isVisibleMemoryFact, isMemorySummary,
@@ -16,7 +15,7 @@ import './MemoryPage.css';
 import './ClaudeTheme.css';
 import { recordKeyForText } from '../../../i18n/records';
 
-type Layer = 'facts' | 'episodes' | 'recent' | 'profile';
+type Layer = 'facts' | 'episodes' | 'recent';
 
 const SearchHighlightedText: React.FC<{ text: string; query: string }> = ({ text, query }) => {
   const term = query.trim();
@@ -38,7 +37,6 @@ const TABS = [
   { key: 'facts', title: '长期记忆', subtitle: '事实、偏好和约定', icon: Heart },
   { key: 'episodes', title: '共同经历', subtitle: '跨会话的事件与进展', icon: BookOpen },
   { key: 'recent', title: '对话记录', subtitle: '每次交流的原始发言', icon: MessageCircle },
-  { key: 'profile', title: '用户画像', subtitle: '关于你的了解', icon: UserCircle },
 ] as const;
 
 const layerOf = (item: MemoryRecord): Layer | null => {
@@ -72,15 +70,14 @@ const categoryName = (item: MemoryRecord) => {
 const topicName = (topic: string) => ({ preference: '偏好', identity: '身份', user_profile: '关于你',
   project_context: '项目', relationship: '关系', health: '健康', reference: '参考', knowledge: '知识' }[topic] ?? topic);
 
-const MemoryPage: React.FC<{ initialLayer?: Layer; embedded?: boolean; refreshToken?: number; onLoadingChange?: (loading: boolean) => void }> = ({ initialLayer = 'facts', embedded = false, refreshToken = 0, onLoadingChange }) => {
+const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadingChange?: (loading: boolean) => void }> = ({ embedded = false, refreshToken = 0, onLoadingChange }) => {
   const { t, i18n } = useTranslation();
   const localize = (value: string) => { const key = recordKeyForText(value); return key ? t(`records.${key}`) : value; };
   const displaySpeaker = (value: string) => value === '用户' ? t('records.user') : value === '大家' ? t('records.everyone') : value;
   const dateText = (value: number) =>
     memoryDateText(value, i18n.resolvedLanguage ?? i18n.language, t('records.unknownTime', { defaultValue: '时间未知' }));
   const character: Character = CHARACTER_IDS[0] ?? '';
-  const [layer, setLayer] = useState<Layer>(initialLayer);
-  useEffect(() => { setLayer(initialLayer); }, [initialLayer]);
+  const [layer, setLayer] = useState<Layer>('facts');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(MEMORY_PAGE_SIZE);
@@ -199,7 +196,7 @@ const MemoryPage: React.FC<{ initialLayer?: Layer; embedded?: boolean; refreshTo
     const key = layerOf(item);
     if (key && key !== 'recent' && item.content.trim()) acc[key]++;
     return acc;
-  }, { facts: 0, episodes: events.length, recent: recentThreads.length, profile: 0 }), [items, character, recentThreads, events]);
+  }, { facts: 0, episodes: events.length, recent: recentThreads.length }), [items, character, recentThreads, events]);
 
   const visible = useMemo(() => items
     .filter((item) => layerOf(item) === layer && [item.content,
@@ -232,11 +229,11 @@ const MemoryPage: React.FC<{ initialLayer?: Layer; embedded?: boolean; refreshTo
       {TABS.map((tab) => <button key={tab.key} type="button" className={`memory-layer-card ${layer === tab.key ? 'active' : ''}`} aria-pressed={layer === tab.key} onClick={() => setLayer(tab.key)}>
         <span className="memory-layer-icon"><tab.icon size={19} strokeWidth={1.7} /></span>
         <span className="memory-layer-copy"><strong>{localize(tab.title)}</strong><small>{localize(tab.subtitle)}</small></span>
-        <span className="memory-layer-count">{tab.key === 'profile' ? '↗' : counts[tab.key]}</span>
+        <span className="memory-layer-count">{counts[tab.key]}</span>
       </button>)}
     </nav>
 
-    {layer === 'profile' ? <div className="memory-profile-panel">{CHARACTER_IDS.map(owner => <section className={`memory-profile-perspective memory-profile-perspective-${owner}`} key={owner} aria-labelledby={`memory-profile-${owner}`}><h3 id={`memory-profile-${owner}`} className="memory-profile-heading">{t('records.memoryProfileUnderstanding', { name: characterName(owner) })}</h3><UserProfilePage characterId={owner} embedded /></section>)}</div> : <><div className="memory-list-toolbar">
+    <div className="memory-list-toolbar">
       <div className="memory-list-heading"><activeTab.icon size={17} /><strong>{localize(activeTab.title)}</strong><span>{counts[layer]} {layer === 'recent' ? t('records.memoryGroup') : t('records.memoryItem')}</span></div>
       <label className="memory-search">
         <Search size={16} />
@@ -350,7 +347,6 @@ const MemoryPage: React.FC<{ initialLayer?: Layer; embedded?: boolean; refreshTo
         </button>
       </div>
     )}
-    </>}
     </div>
     <ImageViewer src={viewerSrc} onClose={() => setViewerSrc(null)} />
   </section>;

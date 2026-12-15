@@ -58,9 +58,9 @@ function resolveMovementMode(smart: boolean, physics: boolean): MovementMode {
 /**
  * ChatWindow 顶部下拉液态玻璃系统托盘（iOS 26 Control Center 风格）。
  *
- * - 从状态栏右侧向下拖拽或点击即可拉出，覆盖当前任意手机页面（含锁屏/主屏/聊天）；
- * - 顶部持续呈现 API 额度/余额告警状态，解决一次性 toast 消失后无可见提示的问题；
- * - 集成真实的勿扰模式、语音开关、桌宠运动模式、深浅外观、系统音量滑块与常用工具。
+ * - 从状态栏右侧向下拖拽或点击即可拉出，覆盖当前任意手机页面；
+ * - 顶部单层液态玻璃告警卡持续展示 API 额度/余额状态；
+ * - 集成真实的勿扰模式、语音开关、桌宠运动模式、外观主题、一体化音量液态滑块与快捷圆球。
  */
 export default function PhoneSystemTray({
   open,
@@ -177,7 +177,6 @@ export default function PhoneSystemTray({
     if (volumeCommitTimerRef.current !== null) window.clearTimeout(volumeCommitTimerRef.current);
   }, []);
 
-  // 打开态按 Escape 优先关闭托盘
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -338,7 +337,7 @@ export default function PhoneSystemTray({
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => {
           if (!open || event.button !== 0) return;
-          if ((event.target as Element).closest('button, input, a, .phone-tray-volume-track')) return;
+          if ((event.target as Element).closest('button, input, a, .phone-tray-volume')) return;
           dismissSwipeRef.current = { id: event.pointerId, startY: event.clientY };
         }}
         onPointerMove={(event) => {
@@ -361,14 +360,14 @@ export default function PhoneSystemTray({
           setDismissDragY(0);
         }}
       >
-        {/* 顶部概览与收起按钮（避开灵动岛安全区） */}
+        {/* 顶部轻量状态行 + 液态玻璃圆球按钮 */}
         <header className="phone-tray-header">
-          <div className="phone-tray-status-chip phone-liquid-glass">
+          <div className="phone-tray-status-meta">
             {networkOnline === false ? <WifiOff size={13} /> : <Wifi size={13} />}
             <span>
               {networkOnline === false
-                ? label('网络离线', 'オフライン', 'Offline')
-                : label('系统托盘', 'コントロール', 'Control Tray')}
+                ? label('离线', 'オフライン', 'Offline')
+                : label('控制中心', 'コントロール', 'Control Center')}
             </span>
             {batteryLevel !== null && <small>{batteryLevel}%</small>}
           </div>
@@ -382,7 +381,7 @@ export default function PhoneSystemTray({
                 onOpenSettings();
               }}
             >
-              <Settings size={16} />
+              <Settings size={15} />
             </button>
             <button
               type="button"
@@ -390,49 +389,49 @@ export default function PhoneSystemTray({
               aria-label={label('收起系统托盘', 'トレイを閉じる', 'Close System Tray')}
               onClick={onClose}
             >
-              <X size={17} />
+              <X size={16} />
             </button>
           </div>
         </header>
 
         <div className="phone-tray-scroll">
-          {/* 1. API 额度/余额持久状态卡片（液态玻璃） */}
+          {/* 1. 单层液态玻璃 API 额度状态卡 */}
           {apiAlerts.length > 0 ? (
             <section className="phone-tray-api-card is-alert phone-liquid-glass" aria-label={label('API 额度告警', 'API クォータ警告', 'API Quota Alerts')}>
-              <div className="phone-tray-api-head">
-                <span className="phone-tray-api-title">
-                  <AlertTriangle size={14} />
-                  <strong>
-                    {label(
-                      `API 额度告警 (${apiAlerts.length})`,
-                      `API 残高警告 (${apiAlerts.length})`,
-                      `API Quota Alerts (${apiAlerts.length})`,
-                    )}
-                  </strong>
-                </span>
-                {apiAlerts.length > 1 && (
-                  <button
-                    type="button"
-                    className="phone-tray-api-clear"
-                    onClick={() => void onClearApiAlerts()}
-                  >
+              {apiAlerts.length > 1 && (
+                <div className="phone-tray-api-multi-head">
+                  <span>{label(`共 ${apiAlerts.length} 项额度告警`, `${apiAlerts.length} 件の API 警告`, `${apiAlerts.length} API Alerts`)}</span>
+                  <button type="button" onClick={() => void onClearApiAlerts()}>
                     {label('全部忽略', 'すべて閉じる', 'Clear all')}
                   </button>
-                )}
-              </div>
+                </div>
+              )}
               <div className="phone-tray-api-list">
                 {apiAlerts.map((alert) => {
                   const info = presentApiQuotaAlert(alert, i18n.language, t, now);
                   return (
                     <div key={alert.id} className="phone-tray-api-item">
                       <div className="phone-tray-api-row">
+                        <span className="phone-tray-api-icon" aria-hidden="true">
+                          <AlertTriangle size={14} strokeWidth={2.2} />
+                        </span>
                         <div className="phone-tray-api-copy">
-                          <strong>{info.vendorName}</strong>
+                          <div className="phone-tray-api-headline">
+                            <strong>{info.vendorName}</strong>
+                            <span className="phone-tray-api-badge">{info.badge}</span>
+                          </div>
                           <small>
-                            {info.routeSummary || alert.model} · {info.relativeTime}
+                            {[info.routeSummary || alert.model, info.relativeTime].filter(Boolean).join(' · ')}
                           </small>
                         </div>
-                        <span className="phone-tray-api-badge">{info.badge}</span>
+                        <button
+                          type="button"
+                          className="phone-tray-api-dismiss"
+                          aria-label={label('忽略此告警', 'この警告を閉じる', 'Dismiss alert')}
+                          onClick={() => void onDismissApiAlert(alert.id)}
+                        >
+                          <X size={13} />
+                        </button>
                       </div>
                       <div className="phone-tray-api-actions">
                         {info.consoleUrl && (
@@ -442,7 +441,7 @@ export default function PhoneSystemTray({
                             onClick={() => void openWebsite(info.consoleUrl!)}
                           >
                             <ExternalLink size={11} />
-                            {label('控制台', 'コンソール', 'Console')}
+                            <span>{label('前往控制台', 'コンソール', 'Console')}</span>
                           </button>
                         )}
                         <button
@@ -452,15 +451,8 @@ export default function PhoneSystemTray({
                             onOpenSettings();
                           }}
                         >
-                          {label('模型设置', '設定', 'Settings')}
-                        </button>
-                        <button
-                          type="button"
-                          className="is-dismiss"
-                          aria-label={label('忽略此告警', 'この警告を閉じる', 'Dismiss alert')}
-                          onClick={() => void onDismissApiAlert(alert.id)}
-                        >
-                          <X size={12} />
+                          <Settings size={11} />
+                          <span>{label('模型设置', '設定', 'Settings')}</span>
                         </button>
                       </div>
                     </div>
@@ -477,7 +469,9 @@ export default function PhoneSystemTray({
                 onOpenReminders();
               }}
             >
-              <CheckCircle2 size={16} />
+              <span className="phone-tray-api-ok-icon" aria-hidden="true">
+                <CheckCircle2 size={15} />
+              </span>
               <div className="phone-tray-api-copy">
                 <strong>{label('API 额度正常', 'API クォータ正常', 'API Quotas Healthy')}</strong>
                 <small>{label('查看全部提醒事项与额度状态', 'リマインダーと状態を表示', 'View reminders & quota status')}</small>
@@ -486,7 +480,7 @@ export default function PhoneSystemTray({
             </button>
           )}
 
-          {/* 2. 2×2 核心控制液态玻璃磁贴 */}
+          {/* 2. 2×2 液态玻璃快捷控制磁贴 */}
           <div className="phone-tray-grid">
             <button
               type="button"
@@ -495,7 +489,7 @@ export default function PhoneSystemTray({
               disabled={busyKey === 'quiet'}
               onClick={() => void toggleQuiet()}
             >
-              <span className="phone-tray-tile-icon"><Moon size={19} /></span>
+              <span className="phone-tray-tile-icon"><Moon size={18} /></span>
               <span className="phone-tray-tile-copy">
                 <strong>{label('勿扰模式', 'おやすみ', 'Quiet')}</strong>
                 <small>{quietSubtitle}</small>
@@ -509,7 +503,7 @@ export default function PhoneSystemTray({
               disabled={busyKey === 'voice'}
               onClick={() => void toggleVoice()}
             >
-              <span className="phone-tray-tile-icon">{ttsEnabled ? <Volume2 size={19} /> : <VolumeX size={19} />}</span>
+              <span className="phone-tray-tile-icon">{ttsEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}</span>
               <span className="phone-tray-tile-copy">
                 <strong>{label('语音朗读', '音声読み上げ', 'Voice TTS')}</strong>
                 <small>{ttsEnabled ? label('已开启', 'オン', 'On') : label('已关闭', 'オフ', 'Off')}</small>
@@ -523,7 +517,7 @@ export default function PhoneSystemTray({
               disabled={busyKey === 'movement'}
               onClick={() => void cycleMovement()}
             >
-              <span className="phone-tray-tile-icon"><MovementIcon size={19} /></span>
+              <span className="phone-tray-tile-icon"><MovementIcon size={18} /></span>
               <span className="phone-tray-tile-copy">
                 <strong>{label('桌宠运动', 'ペット動作', 'Movement')}</strong>
                 <small>{movementMeta.sub}</small>
@@ -537,7 +531,7 @@ export default function PhoneSystemTray({
               disabled={busyKey === 'theme'}
               onClick={() => void toggleTheme()}
             >
-              <span className="phone-tray-tile-icon">{darkTheme ? <Moon size={19} /> : <Sun size={19} />}</span>
+              <span className="phone-tray-tile-icon">{darkTheme ? <Moon size={18} /> : <Sun size={18} />}</span>
               <span className="phone-tray-tile-copy">
                 <strong>{label('界面外观', '外観モード', 'Appearance')}</strong>
                 <small>{darkTheme ? label('深色', 'ダーク', 'Dark') : label('浅色', 'ライト', 'Light')}</small>
@@ -545,8 +539,21 @@ export default function PhoneSystemTray({
             </button>
           </div>
 
-          {/* 3. 系统音量液态玻璃胶囊滑块 */}
-          <div className="phone-tray-volume phone-liquid-glass">
+          {/* 3. 一体化满幅填充式液态玻璃音量胶囊 */}
+          <div className={`phone-tray-volume phone-liquid-glass${displayVolumePct >= 20 ? ' is-filled-left' : ''}${displayVolumePct >= 86 ? ' is-filled-right' : ''}`}>
+            <div
+              className="phone-tray-volume-liquid"
+              style={{ width: `${displayVolumePct}%` }}
+              aria-hidden="true"
+            />
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={displayVolumePct}
+              aria-label={label('系统音量', 'システム音量', 'System volume')}
+              onChange={(event) => handleVolumeChange(Number(event.target.value))}
+            />
             <button
               type="button"
               className="phone-tray-volume-mute"
@@ -556,81 +563,74 @@ export default function PhoneSystemTray({
             >
               <VolumeIcon size={18} />
             </button>
-            <div className="phone-tray-volume-track">
-              <div
-                className="phone-tray-volume-fill"
-                style={{ width: `${displayVolumePct}%` }}
-                aria-hidden="true"
-              />
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={displayVolumePct}
-                aria-label={label('系统音量', 'システム音量', 'System volume')}
-                onChange={(event) => handleVolumeChange(Number(event.target.value))}
-              />
-            </div>
-            <span className="phone-tray-volume-pct">{displayVolumePct}%</span>
+            <span className="phone-tray-volume-pct" aria-hidden="true">{displayVolumePct}%</span>
           </div>
 
-          {/* 4. 底部快捷液态玻璃圆球栏 */}
+          {/* 4. 圆形液态玻璃快捷圆球行（iOS 26 Control Center 经典圆形液滴） */}
           <div className="phone-tray-utility-row">
-            <button
-              type="button"
-              className={`phone-tray-utility phone-liquid-glass${flashlight ? ' is-active' : ''}`}
-              aria-pressed={flashlight}
-              disabled={busyKey === 'flashlight'}
-              aria-label={label('闪光灯', 'フラッシュ', 'Flashlight')}
-              onClick={() => void toggleFlashlight()}
-            >
-              <Flashlight size={19} />
+            <div className="phone-tray-utility-slot">
+              <button
+                type="button"
+                className={`phone-tray-utility phone-liquid-glass${flashlight ? ' is-active' : ''}`}
+                aria-pressed={flashlight}
+                disabled={busyKey === 'flashlight'}
+                aria-label={label('闪光灯', 'フラッシュ', 'Flashlight')}
+                onClick={() => void toggleFlashlight()}
+              >
+                <Flashlight size={20} strokeWidth={1.85} />
+              </button>
               <span>{label('闪光灯', 'ライト', 'Torch')}</span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              className="phone-tray-utility phone-liquid-glass"
-              aria-label={label('截屏分析', '画面分析', 'Screen Scan')}
-              onClick={() => {
-                onClose();
-                onScreen();
-              }}
-            >
-              <ScanLine size={19} />
+            <div className="phone-tray-utility-slot">
+              <button
+                type="button"
+                className="phone-tray-utility phone-liquid-glass"
+                aria-label={label('截屏分析', '画面分析', 'Screen Scan')}
+                onClick={() => {
+                  onClose();
+                  onScreen();
+                }}
+              >
+                <ScanLine size={20} strokeWidth={1.85} />
+              </button>
               <span>{label('截屏', '画面', 'Scan')}</span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              className={`phone-tray-utility phone-liquid-glass${reminderBadgeCount > 0 ? ' has-badge' : ''}`}
-              aria-label={label('提醒事项', 'リマインダー', 'Reminders')}
-              onClick={() => {
-                onClose();
-                onOpenReminders();
-              }}
-            >
-              <Bell size={19} />
-              {reminderBadgeCount > 0 && (
-                <b className="phone-tray-utility-badge">
-                  {reminderBadgeCount > 99 ? '99+' : reminderBadgeCount}
-                </b>
-              )}
+            <div className="phone-tray-utility-slot">
+              <button
+                type="button"
+                className={`phone-tray-utility phone-liquid-glass${reminderBadgeCount > 0 ? ' has-badge' : ''}`}
+                aria-label={label('提醒事项', 'リマインダー', 'Reminders')}
+                onClick={() => {
+                  onClose();
+                  onOpenReminders();
+                }}
+              >
+                <Bell size={20} strokeWidth={1.85} />
+                {reminderBadgeCount > 0 && (
+                  <b className="phone-tray-utility-badge">
+                    {reminderBadgeCount > 99 ? '99+' : reminderBadgeCount}
+                  </b>
+                )}
+              </button>
               <span>{label('提醒', '予定', 'Alerts')}</span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              className="phone-tray-utility phone-liquid-glass"
-              aria-label={label('详情与空间', '詳細', 'Details')}
-              onClick={() => {
-                onClose();
-                void emit('tray:menu_action', { action: 'memory' });
-              }}
-            >
-              <Sparkles size={19} />
+            <div className="phone-tray-utility-slot">
+              <button
+                type="button"
+                className="phone-tray-utility phone-liquid-glass"
+                aria-label={label('详情与空间', '詳細', 'Details')}
+                onClick={() => {
+                  onClose();
+                  void emit('tray:menu_action', { action: 'memory' });
+                }}
+              >
+                <Sparkles size={20} strokeWidth={1.85} />
+              </button>
               <span>{label('详情', '詳細', 'Space')}</span>
-            </button>
+            </div>
           </div>
         </div>
 

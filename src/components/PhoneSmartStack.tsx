@@ -15,7 +15,6 @@ import {
   RefreshCw,
   Settings,
   Trash2,
-  X,
 } from 'lucide-react';
 import { openWebsite } from '../utils/openWebsite';
 import {
@@ -95,7 +94,7 @@ function weatherToneClass(weather: SmartStackWeather | null): string {
   return 'is-clear';
 }
 
-function formatShortTime(unixSeconds: number, language: string): string {
+function formatShortTime(unixSeconds: number): string {
   if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) return '';
   const date = new Date(unixSeconds * 1000);
   const now = new Date();
@@ -108,9 +107,7 @@ function formatShortTime(unixSeconds: number, language: string): string {
   if (sameDay) return `${hh}:${mm}`;
   const month = date.getMonth() + 1;
   const day = date.getDate();
-  return language.startsWith('zh') || language.startsWith('ja')
-    ? `${month}/${day} ${hh}:${mm}`
-    : `${month}/${day} ${hh}:${mm}`;
+  return `${month}/${day} ${hh}:${mm}`;
 }
 
 export function usePhoneRemindersData(active: boolean) {
@@ -192,8 +189,8 @@ interface SmartStackProps {
  * iOS Smart Stack 风格的多重组件（天气 / 提醒事项）。
  *
  * - 鼠标悬停滚动滚轮可丝滑切换卡片，并阻止滚轮事件冒泡到主屏翻页；
- * - 存在新的 API 额度/余额告警时自动智能轮播到「提醒事项」面，避免 toast 消失后遗漏；
- * - 维持单个 `<button>` 语义壳体，确保编辑态拖拽、搜索隐藏与既有主屏测试完全兼容。
+ * - 竖向叠放指示圆点独立悬置于组件右侧槽隙中，避免遮挡卡片正文与时间标签；
+ * - 存在新的 API 额度/余额告警时自动智能轮播到「提醒事项」面。
  */
 export function PhoneSmartStack({
   weather,
@@ -228,7 +225,6 @@ export function PhoneSmartStack({
   );
   const prevAlertSigRef = useRef<string>(alertSignature);
 
-  // 智能轮播：当出现新的 API 额度/余额告警（或首次挂载时已有未处理告警）自动切到提醒事项面
   useEffect(() => {
     if (alertSignature && alertSignature !== prevAlertSigRef.current) {
       setFace('reminders');
@@ -261,7 +257,6 @@ export function PhoneSmartStack({
     }
   }, [triggerNudge]);
 
-  // 非 passive 滚轮监听：悬停在组件上滚轮滚动时拦截冒泡与默认滚动，仅切换多重组件卡片
   useEffect(() => {
     const element = stackRef.current;
     if (!element) return;
@@ -320,7 +315,7 @@ export function PhoneSmartStack({
         key: `notice:${notice.id}`,
         tone: 'notice',
         title: notice.content,
-        meta: formatShortTime(notice.scheduled_time, i18n.language),
+        meta: formatShortTime(notice.scheduled_time),
       });
     }
     for (const task of tasks) {
@@ -329,7 +324,7 @@ export function PhoneSmartStack({
         key: `task:${task.id}`,
         tone: 'reminder',
         title: task.message ?? '',
-        meta: formatShortTime(task.scheduled_time, i18n.language),
+        meta: formatShortTime(task.scheduled_time),
       });
     }
     for (const todo of todos) {
@@ -357,78 +352,86 @@ export function PhoneSmartStack({
       draggable={editing}
       style={style}
     >
-      <button
-        ref={stackRef}
-        type="button"
-        className={`phone-smart-stack${face === 'reminders' ? ' is-reminders' : ' is-weather'}${hasApiAlert ? ' has-api-alert' : ''}${nudge ? ` is-nudge-${nudge}` : ''}`}
-        data-stack-face={face}
-        aria-label={activeName}
-        title={label('滚轮切换天气 / 提醒事项', 'ホイールで天気 / リマインダーを切替', 'Scroll to switch Weather / Reminders')}
-        onClick={() => {
-          if (face === 'weather') onOpenWeather();
-          else onOpenReminders();
-        }}
-        onKeyDown={(event) => {
-          if (editing) return;
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            stepFace(1);
-          } else if (event.key === 'ArrowUp') {
-            event.preventDefault();
-            stepFace(-1);
-          }
-        }}
-      >
-        <div className="phone-smart-stack-track">
-          {/* Face 0: 天气 */}
-          <div className={`phone-smart-stack-slide phone-weather-widget ${weatherToneClass(weather)}`} aria-hidden={face !== 'weather'}>
-            <span className="phone-weather-city">
-              {city || label('本地天气', '現在地の天気', 'Local weather')} <span>↗</span>
-            </span>
-            <strong>{weather ? Math.round(weather.temperature) : '—'}°</strong>
-            <CloudSun size={22} fill="white" />
-            <span>{weather?.description || label('暂无天气数据', '天気情報なし', 'Weather unavailable')}</span>
-            <small>
-              {weather?.sources?.[0]?.temp_max != null
-                ? `${label('最高', '最高', 'H:')}${Math.round(weather.sources[0].temp_max)}° `
-                : ''}
-              {weather?.sources?.[0]?.temp_min != null
-                ? `${label('最低', '最低', 'L:')}${Math.round(weather.sources[0].temp_min)}°`
-                : ''}
-            </small>
-          </div>
-
-          {/* Face 1: 提醒事项（API 额度告警 + 待办与日程提醒） */}
-          <div className={`phone-smart-stack-slide phone-reminders-widget${hasApiAlert ? ' has-alert' : ''}`} aria-hidden={face !== 'reminders'}>
-            <div className="phone-reminders-widget-head">
-              <span className="phone-reminders-widget-title">
-                {hasApiAlert ? <AlertTriangle size={13} /> : <Bell size={13} />}
-                <span>{hasApiAlert ? label('额度提醒', '残高警告', 'API Alert') : label('提醒事项', 'リマインダー', 'Reminders')}</span>
+      <div className={`phone-smart-stack-frame${hasApiAlert ? ' has-api-alert' : ''}`}>
+        <button
+          ref={stackRef}
+          type="button"
+          className={`phone-smart-stack${face === 'reminders' ? ' is-reminders' : ' is-weather'}${hasApiAlert ? ' has-api-alert' : ''}${nudge ? ` is-nudge-${nudge}` : ''}`}
+          data-stack-face={face}
+          aria-label={activeName}
+          title={label('滚轮切换天气 / 提醒事项', 'ホイールで天気 / リマインダーを切替', 'Scroll to switch Weather / Reminders')}
+          onClick={() => {
+            if (face === 'weather') onOpenWeather();
+            else onOpenReminders();
+          }}
+          onKeyDown={(event) => {
+            if (editing) return;
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              stepFace(1);
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              stepFace(-1);
+            }
+          }}
+        >
+          <div className="phone-smart-stack-track">
+            {/* Face 0: 天气 */}
+            <div className={`phone-smart-stack-slide phone-weather-widget ${weatherToneClass(weather)}`} aria-hidden={face !== 'weather'}>
+              <span className="phone-weather-city">
+                {city || label('本地天气', '現在地の天気', 'Local weather')} <span>↗</span>
               </span>
-              <strong className={hasApiAlert ? 'is-alert' : undefined}>{totalCount}</strong>
+              <strong>{weather ? Math.round(weather.temperature) : '—'}°</strong>
+              <CloudSun size={21} fill="white" />
+              <span>{weather?.description || label('暂无天气数据', '天気情報なし', 'Weather unavailable')}</span>
+              <small>
+                {weather?.sources?.[0]?.temp_max != null
+                  ? `${label('最高', '最高', 'H:')}${Math.round(weather.sources[0].temp_max)}° `
+                  : ''}
+                {weather?.sources?.[0]?.temp_min != null
+                  ? `${label('最低', '最低', 'L:')}${Math.round(weather.sources[0].temp_min)}°`
+                  : ''}
+              </small>
             </div>
 
-            {previewRows.length > 0 ? (
-              <ul className="phone-reminders-widget-list">
-                {previewRows.map((row) => (
-                  <li key={row.key} className={`is-${row.tone}`}>
-                    <i aria-hidden="true" />
-                    <span className="phone-reminders-widget-text">{row.title}</span>
-                    {row.meta && <em className="phone-reminders-widget-meta">{row.meta}</em>}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="phone-reminders-widget-empty">
-                <CheckCircle2 size={20} strokeWidth={1.8} />
-                <span>{label('暂无提醒事项', 'リマインダーなし', 'All clear')}</span>
-                <small>{label('API 额度正常', 'API 残高正常', 'API quotas OK')}</small>
+            {/* Face 1: 提醒事项（API 额度告警 + 待办与日程提醒） */}
+            <div className={`phone-smart-stack-slide phone-reminders-widget${hasApiAlert ? ' has-alert' : ''}`} aria-hidden={face !== 'reminders'}>
+              <div className="phone-reminders-widget-head">
+                <span className="phone-reminders-widget-title">
+                  <span className={`phone-reminders-widget-badge-icon${hasApiAlert ? ' is-alert' : ''}`}>
+                    {hasApiAlert ? <AlertTriangle size={11} strokeWidth={2.4} /> : <Bell size={11} strokeWidth={2.3} />}
+                  </span>
+                  <span>{hasApiAlert ? label('额度提醒', '残高警告', 'API Alert') : label('提醒事项', 'リマインダー', 'Reminders')}</span>
+                </span>
+                <strong className={hasApiAlert ? 'is-alert' : undefined}>{totalCount}</strong>
               </div>
-            )}
-          </div>
-        </div>
 
-        {/* 右侧 iOS 智能叠放竖向页码指示条（点击亦可切换卡片） */}
+              {previewRows.length > 0 ? (
+                <ul className="phone-reminders-widget-list">
+                  {previewRows.map((row) => (
+                    <li key={row.key} className={`is-${row.tone}`}>
+                      <i aria-hidden="true" />
+                      <span className="phone-reminders-widget-text">{row.title}</span>
+                      {row.meta && <em className="phone-reminders-widget-meta">{row.meta}</em>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="phone-reminders-widget-empty">
+                  <CheckCircle2 size={20} strokeWidth={1.8} />
+                  <span>{label('暂无提醒事项', 'リマインダーなし', 'All clear')}</span>
+                  <small>{label('API 额度正常', 'API 残高正常', 'API quotas OK')}</small>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {face === 'weather' && hasApiAlert && (
+            <span className="phone-smart-stack-alert-dot" aria-hidden="true" />
+          )}
+        </button>
+
+        {/* 外置右侧槽隙的 iOS 智能叠放竖向圆点，完全不与组件内容重叠 */}
         <span
           className="phone-smart-stack-dots"
           aria-hidden="true"
@@ -440,17 +443,9 @@ export function PhoneSmartStack({
           <i className={face === 'weather' ? 'is-active' : undefined} />
           <i className={`${face === 'reminders' ? 'is-active' : ''}${hasApiAlert ? ' is-alert' : ''}`.trim()} />
         </span>
+      </div>
 
-        {/* 当停留在天气面但有未处理的 API 额度告警时，右上角给一枚克制的橙红提示点 */}
-        {face === 'weather' && hasApiAlert && (
-          <span className="phone-smart-stack-alert-dot" aria-hidden="true" />
-        )}
-      </button>
-
-      <span className="phone-smart-stack-caption">
-        {activeName}
-        {hasApiAlert && <b className="phone-smart-stack-caption-badge">{apiAlerts.length}</b>}
-      </span>
+      <span className="phone-smart-stack-caption">{activeName}</span>
     </div>
   );
 }
@@ -470,7 +465,7 @@ interface RemindersPageProps {
 }
 
 /**
- * 手机内置全屏「提醒事项」页面：集中呈现持久 API 额度/余额告警、待确认提醒与待办事项。
+ * 手机内置全屏「提醒事项」页面（iOS 大标题 + Inset Grouped 卡片排版）。
  */
 export function RemindersPage({
   apiAlerts,
@@ -553,6 +548,17 @@ export function RemindersPage({
     }
   };
 
+  const totalPending = notices.length + tasks.length + todos.length;
+  const subtitle = apiAlerts.length > 0
+    ? label(
+        `${apiAlerts.length} 项额度告警 · ${totalPending} 项日程与待办`,
+        `${apiAlerts.length} 件の API 警告 · ${totalPending} 件の予定`,
+        `${apiAlerts.length} API alert${apiAlerts.length > 1 ? 's' : ''} · ${totalPending} open`,
+      )
+    : totalPending > 0
+      ? label(`${totalPending} 项进行中的提醒`, `${totalPending} 件の進行中リマインダー`, `${totalPending} active items`)
+      : label('一切正常', 'すべて完了', 'All clear');
+
   const renderSectionHeader = (icon: ReactNode, title: string, extra?: ReactNode) => (
     <div className="phone-reminders-section-head">
       <div className="phone-reminders-section-title">
@@ -568,10 +574,10 @@ export function RemindersPage({
       className="phone-app-page phone-reminders-page"
       aria-label={label('提醒事项', 'リマインダー', 'Reminders')}
     >
-      <header className="phone-app-page-nav">
+      <header className="phone-app-page-nav phone-reminders-nav">
         <button
           type="button"
-          className="phone-app-back phone-liquid-glass"
+          className="phone-app-back ios-glass-orb"
           aria-label={label('返回主屏', 'ホームに戻る', 'Back to home')}
           onClick={onBack}
         >
@@ -579,25 +585,30 @@ export function RemindersPage({
             <path d="M15 19l-7-7 7-7" />
           </svg>
         </button>
-        <span className="phone-app-page-title">{label('提醒事项', 'リマインダー', 'Reminders')}</span>
+        <span className="phone-reminders-nav-spacer" />
         <button
           type="button"
-          className="phone-app-back phone-liquid-glass"
+          className="phone-app-back ios-glass-orb"
           aria-label={label('刷新提醒', 'リマインダーを更新', 'Refresh reminders')}
           onClick={onRefresh}
         >
-          <RefreshCw size={17} className={loading ? 'is-spinning' : undefined} />
+          <RefreshCw size={16} className={loading ? 'is-spinning' : undefined} />
         </button>
       </header>
 
       <div className="phone-reminders-scroll">
+        <div className="phone-reminders-hero">
+          <h1>{label('提醒事项', 'リマインダー', 'Reminders')}</h1>
+          <p>{subtitle}</p>
+        </div>
+
         {actionError && <p className="phone-reminders-error" role="alert">{actionError}</p>}
 
         {/* 1. API 额度与余额持久提醒 */}
         <section className="phone-reminders-section">
           {renderSectionHeader(
-            <AlertTriangle size={15} className={apiAlerts.length > 0 ? 'is-alert-icon' : 'is-ok-icon'} />,
-            label('API 额度状态', 'API クォータ状態', 'API Quota Status'),
+            <AlertTriangle size={14} className={apiAlerts.length > 0 ? 'is-alert-icon' : 'is-ok-icon'} />,
+            label('API 额度状态', 'API クォータ状態', 'API Quota'),
             apiAlerts.length > 1 ? (
               <button
                 type="button"
@@ -616,22 +627,28 @@ export function RemindersPage({
                 return (
                   <article key={alert.id} className="phone-reminders-alert-card">
                     <div className="phone-reminders-alert-top">
+                      <span className="phone-reminders-alert-avatar" aria-hidden="true">
+                        <AlertTriangle size={15} strokeWidth={2.2} />
+                      </span>
                       <div className="phone-reminders-alert-identity">
                         <strong>{info.vendorName}</strong>
-                        {alert.model && <small>{alert.model}</small>}
+                        <small>
+                          {[alert.model, info.routeSummary].filter(Boolean).join(' · ')}
+                        </small>
                       </div>
                       <span className={`phone-reminders-alert-pill is-${alert.error_kind}`}>
                         {info.badge}
                       </span>
                     </div>
-                    <p className="phone-reminders-alert-desc">{info.summary}</p>
+
                     <div className="phone-reminders-alert-meta">
-                      {info.routeSummary && <span>{label('受影响路由：', '対象ルート：', 'Routes: ')}{info.routeSummary}</span>}
-                      <span>
+                      <span>{info.summary}</span>
+                      <time>
                         {info.relativeTime}
-                        {alert.occurrences > 1 ? ` · ${alert.occurrences}${label(' 次', ' 回', 'x')}` : ''}
-                      </span>
+                        {alert.occurrences > 1 ? ` · ${alert.occurrences}${label('次', '回', 'x')}` : ''}
+                      </time>
                     </div>
+
                     <div className="phone-reminders-alert-actions">
                       {info.consoleUrl && (
                         <button
@@ -640,12 +657,12 @@ export function RemindersPage({
                           onClick={() => void openWebsite(info.consoleUrl!)}
                         >
                           <ExternalLink size={12} />
-                          {label('前往控制台', 'コンソールを開く', 'Open Console')}
+                          <span>{label('前往控制台', 'コンソール', 'Console')}</span>
                         </button>
                       )}
-                      <button type="button" onClick={onSettings}>
+                      <button type="button" className="is-secondary" onClick={onSettings}>
                         <Settings size={12} />
-                        {label('模型设置', 'モデル設定', 'Settings')}
+                        <span>{label('模型设置', '設定', 'Settings')}</span>
                       </button>
                       <button
                         type="button"
@@ -653,7 +670,6 @@ export function RemindersPage({
                         aria-label={label('忽略告警', 'アラートを閉じる', 'Dismiss alert')}
                         onClick={() => void onDismissAlert(alert.id)}
                       >
-                        <X size={13} />
                         {label('忽略', '閉じる', 'Dismiss')}
                       </button>
                     </div>
@@ -663,7 +679,7 @@ export function RemindersPage({
             </div>
           ) : (
             <div className="phone-reminders-ok-card">
-              <CheckCircle2 size={17} />
+              <CheckCircle2 size={16} />
               <span>{label('所有已使用 API 额度与余额均正常', '使用中の API 残高はすべて正常です', 'All active API quotas look healthy')}</span>
             </div>
           )}
@@ -673,15 +689,16 @@ export function RemindersPage({
         {notices.length > 0 && (
           <section className="phone-reminders-section">
             {renderSectionHeader(
-              <Bell size={15} className="is-notice-icon" />,
-              label('待确认提醒', '未確認のリマインダー', 'Pending Notices'),
+              <Bell size={14} className="is-notice-icon" />,
+              label('待确认提醒', '未確認のリマインダー', 'Pending'),
             )}
             <div className="phone-reminders-card-group">
               {notices.map((notice) => (
                 <article key={notice.id} className="phone-reminders-notice-card">
-                  <div className="phone-reminders-notice-copy">
-                    <small>{formatShortTime(notice.scheduled_time, i18n.language)}</small>
+                  <div className="phone-reminders-notice-head">
+                    <i className="phone-reminders-dot is-notice" aria-hidden="true" />
                     <p>{notice.content}</p>
+                    <small>{formatShortTime(notice.scheduled_time)}</small>
                   </div>
                   <div className="phone-reminders-notice-actions">
                     <button
@@ -709,18 +726,20 @@ export function RemindersPage({
         {/* 3. 定时日程提醒 */}
         <section className="phone-reminders-section">
           {renderSectionHeader(
-            <CalendarClock size={15} className="is-schedule-icon" />,
+            <CalendarClock size={14} className="is-schedule-icon" />,
             label('定时提醒', '予定リマインダー', 'Scheduled'),
           )}
           {tasks.length > 0 ? (
             <div className="phone-reminders-card-group">
               {tasks.map((task) => (
                 <div key={task.id} className="phone-reminders-row">
-                  <Clock size={15} className="phone-reminders-row-icon" />
+                  <span className="phone-reminders-row-badge is-schedule">
+                    <Clock size={13} />
+                  </span>
                   <div className="phone-reminders-row-copy">
                     <span>{task.message}</span>
                     <small>
-                      {formatShortTime(task.scheduled_time, i18n.language)}
+                      {formatShortTime(task.scheduled_time)}
                       {task.daily_local_time ? ` · ${label('每天', '毎日', 'Daily')} ${task.daily_local_time}` : ''}
                     </small>
                   </div>
@@ -744,7 +763,7 @@ export function RemindersPage({
         {/* 4. 待办事项 */}
         <section className="phone-reminders-section">
           {renderSectionHeader(
-            <CheckCircle2 size={15} className="is-todo-icon" />,
+            <CheckCircle2 size={14} className="is-todo-icon" />,
             label('待办事项', 'ToDo', 'To-Dos'),
           )}
           <form className="phone-reminders-add" onSubmit={handleAddTodo}>
@@ -756,7 +775,7 @@ export function RemindersPage({
               aria-label={label('添加新提醒事项', '新しいリマインダーを追加', 'Add new reminder')}
             />
             <button type="submit" disabled={adding || !newTodo.trim()} aria-label={label('添加', '追加', 'Add')}>
-              <Plus size={16} />
+              <Plus size={16} strokeWidth={2.4} />
             </button>
           </form>
           {todos.length > 0 ? (
@@ -770,7 +789,7 @@ export function RemindersPage({
                     aria-label={label('完成待办：', '完了にする：', 'Complete: ') + todo.title}
                     onClick={() => void handleCompleteTodo(todo.id)}
                   >
-                    <Check size={12} />
+                    <Check size={11} strokeWidth={2.8} />
                   </button>
                   <div className="phone-reminders-row-copy">
                     <span>{todo.title}</span>

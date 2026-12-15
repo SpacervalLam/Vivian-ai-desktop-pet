@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -633,10 +633,12 @@ fn spawn_install_worker(
             let proxy_dl = proxy.clone();
             let base_pct = ((remote_index - 1) as f64 / remote_count as f64) * 35.0;
             let span_pct = 35.0 / remote_count as f64;
-            let mut last_pct = base_pct as u32;
+            let mut last_pct = (base_pct as u32).max(2);
+            let mut last_emit = Instant::now();
+            let mut last_bytes = 0u64;
             send_progress(
                 &proxy,
-                Some(last_pct.max(2)),
+                Some(last_pct),
                 "downloading",
                 false,
                 Some(&detail_label),
@@ -649,19 +651,29 @@ fn spawn_install_worker(
                 ch.sha256.as_deref(),
                 &cancel,
                 |done, total| {
-                    if total > 0 {
+                    let pct = if total > 0 {
                         let ratio = (done as f64 / total as f64).clamp(0.0, 1.0);
-                        let pct = (base_pct + ratio * span_pct) as u32;
-                        if pct > last_pct {
-                            last_pct = pct;
-                            send_progress(
-                                &proxy_dl,
-                                Some(pct.min(35)),
-                                "downloading",
-                                false,
-                                Some(&detail_label),
-                            );
-                        }
+                        ((base_pct + ratio * span_pct) as u32).clamp(last_pct, 35)
+                    } else {
+                        last_pct
+                    };
+                    let should_emit = pct > last_pct
+                        || (done != last_bytes && last_emit.elapsed() >= Duration::from_millis(300));
+                    if should_emit {
+                        last_pct = pct;
+                        last_bytes = done;
+                        last_emit = Instant::now();
+                        let label = if total > 0 {
+                            let done_mb = done as f64 / (1024.0 * 1024.0);
+                            let total_mb = total as f64 / (1024.0 * 1024.0);
+                            format!("{detail_label} · {done_mb:.1} / {total_mb:.1} MB")
+                        } else if done > 0 {
+                            let done_mb = done as f64 / (1024.0 * 1024.0);
+                            format!("{detail_label} · {done_mb:.1} MB")
+                        } else {
+                            detail_label.clone()
+                        };
+                        send_progress(&proxy_dl, Some(pct), "downloading", false, Some(&label));
                     }
                 },
             ) {

@@ -252,6 +252,9 @@ pub fn freeze_window_webview(app: AppHandle, label: String) -> Result<(), String
     let Some(win) = app.get_webview_window(&label) else {
         return Err(format!("窗口不存在: {label}"));
     };
+    if win.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
     freeze_webview(&win);
     Ok(())
 }

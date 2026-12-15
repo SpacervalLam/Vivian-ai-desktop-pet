@@ -332,6 +332,14 @@ static YIELD_SUPPRESSION: Lazy<RwLock<std::collections::HashMap<String, f64>>> =
 /// 跨角色发言冷却（秒）：一个角色发言后，其他角色在此窗口内不主动发言
 const CROSS_ROLE_COOLDOWN_SECS: f64 = 15.0;
 
+/// 跨角色对向互发去重窗口（秒）：一方刚向室友发起跨角色交流后，对方在此窗口内
+/// 不再反向发起，避免两个角色的 tick 并行时互相说同一件事。
+const CROSS_MUTUAL_DEDUP_SECS: f64 = 180.0;
+
+/// 最近投递的跨角色发起：key = (发起方, 接收方)，value = 投递时间戳。
+static RECENT_CROSS_INITIATION: Lazy<RwLock<std::collections::HashMap<(String, String), f64>>> =
+    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
+
 /// 行为日志事件节流表：key = "{char_id}_{event_kind}"，value = 上次写入时间戳。
 /// 每类事件至少间隔 1 小时再写一次，避免记忆被反复刷屏。
 static LAST_BEHAVIOR_LOG: Lazy<RwLock<std::collections::HashMap<String, f64>>> =
@@ -1550,6 +1558,29 @@ pub(crate) async fn deliver_cross_character_messages(
                 );
                 continue;
             }
+            // 对向互发去重：室友刚向本角色发起过跨角色交流时，本角色不再反向发起，
+            // 否则两边的 tick 会各自把同一件事当成新鲜事对着说一遍。
+            let claim_ts = chrono::Utc::now().timestamp() as f64;
+            let reverse_initiated = {
+                let mut recent = RECENT_CROSS_INITIATION.write();
+                recent.retain(|_, ts| claim_ts - *ts < CROSS_MUTUAL_DEDUP_SECS);
+                let reverse = recent
+                    .get(&(target_id.clone(), char_id.to_string()))
+                    .is_some();
+                if !reverse {
+                    recent.insert((char_id.to_string(), target_id.clone()), claim_ts);
+                }
+                reverse
+            };
+            if reverse_initiated {
+                source.brain.proactive.ack_outbox(msg);
+                tracing::info!(
+                    "[Proactive:{}] 跳过对向互发：{} 刚向本角色发起过跨角色交流",
+                    char_id,
+                    target_id
+                );
+                continue;
+            }
             let stream_id = generate_cross_stream_id();
             let req = CrossCharacterRequest {
                 source_id: char_id.to_string(),
@@ -1657,6 +1688,15 @@ pub(crate) async fn deliver_cross_character_messages(
                 Err(e) => {
                     // Autonomous send now only accepts into durable mail. An error
                     // means it was not accepted; keep the same draft and identity.
+                    // 同时撤销互发占位：本次未送达，不该压制对方的反向发起。
+                    let mut recent = RECENT_CROSS_INITIATION.write();
+                    if recent
+                        .get(&(char_id.to_string(), target_id.clone()))
+                        .is_some_and(|ts| (*ts - claim_ts).abs() < f64::EPSILON)
+                    {
+                        recent.remove(&(char_id.to_string(), target_id.clone()));
+                    }
+                    drop(recent);
                     deferred.push(msg.clone());
                     tracing::warn!(
                         "[Proactive:{}] 跨角色对话失败 → {}: {}",
