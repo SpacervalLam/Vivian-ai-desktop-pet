@@ -104,7 +104,13 @@ pub fn tick(app: &tauri::AppHandle) {
             messages.push(("weather", text.into(), "remind"));
         }
     }
-    let song = music.filter(|m| m.status == crate::world::PlaybackStatus::Playing && !m.title.trim().is_empty())
+    // 只有被媒体语义确认是音乐（而不是视频/播客/直播）的快照才当作"在听歌"。
+    let song = music
+        .filter(|m| {
+            m.status == crate::world::PlaybackStatus::Playing
+                && !m.title.trim().is_empty()
+                && state.world_provider.media_semantics().confirms_music(m)
+        })
         .map(|m| format!("{} · {}", m.title, m.artist));
     if song != feedback.song || !feedback.music_initialized {
         let initialized = feedback.music_initialized;

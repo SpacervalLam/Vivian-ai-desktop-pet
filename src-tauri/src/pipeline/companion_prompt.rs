@@ -209,6 +209,16 @@ impl CompanionPrompt {
         use Position::*;
         use SectionLayer::*;
         let mut prompt = Self::default();
+        let template = |key| super::prompt_templates::text(&parts.language, key);
+        let deep = super::steps::memory::needs_deep_context(&parts.user_input);
+        let detailed = parts.operation_context || parts.agreement_context || deep
+            || visual_evidence.is_some() || parts.background_tasks_section.is_some()
+            || parts.schedule_signals_section.is_some() || parts.first_contact_greeting;
+        let brief = !proactive && !detailed && !parts.cross_character_mode
+            && !parts.user_input.trim().is_empty() && parts.user_input.chars().count() <= 24;
+        let target = if detailed { None } else if proactive || parts.cross_character_mode {
+            Some(4200usize)
+        } else if brief { Some(3200) } else { Some(5200) };
         prompt.language = parts.language.clone();
         let has_tools = parts.tools.as_deref().is_some_and(|t| !t.trim().is_empty());
 
@@ -222,8 +232,14 @@ impl CompanionPrompt {
         prompt.push_opt("user_directives", &parts.user_directives_section, Character, Main, 0);
         // 语气块紧接人设：它写的是说话方式（别寒暄式嘘寒问暖、别甩选项菜单、别复述），
         // 必须和「你是谁」一起被内化，不能落到「只管遵守」的协议区。
-        prompt.push("tone", dialogue_tone_rules(&parts.language), Framework, Main, 0);
-        prompt.push("dialogue", companion_dialogue_rules(&parts.language), Framework, Main, 0);
+        prompt.push("tone", template("social_tone"), Framework, Main, 0);
+        prompt.push("dialogue", template("social_dialogue"), Framework, Main, 0);
+        // Keep the cache prefix identical when the conversation changes mode.
+        if deep && !parts.operation_context {
+            let support = human_feel_rules(&parts.language);
+            prompt.push("support", support.replace("[HUMAN_FEEL_RULES]", "[CURRENT SUPPORT]")
+                .replace("[/HUMAN_FEEL_RULES]", "[/CURRENT SUPPORT]"), Generation, TurnInstruction, 0);
+        }
 
         // ===== Layer 2: Framework —— 边界与协议，不内化 =====
         // companion 主路径会抑制 provider instructions（见 steps/generation.rs 的
@@ -238,14 +254,23 @@ impl CompanionPrompt {
         // 能力指南按本轮工具集门控：指南指向一个不存在的工具，比不注入更糟——
         // 模型会照着一段用不上的说明组织回答。screen 观测与 web_search 触发表
         // 在多数轮次并不可见，不能常驻。
-        if parts.has_tool("screenshot_analyze")
+        if crate::desktop_guide::guided_turn() {
+            prompt.push("desktop_guide", crate::desktop_guide::INSTRUCTION, Framework, TurnInstruction, 0);
+        } else if parts.has_tool("screenshot_analyze")
             || parts.has_tool("take_screenshot")
             || parts.has_tool("get_foreground_app_context")
         {
             prompt.push("screen_observation", pet_screen_observation(), Framework, TurnInstruction, 1);
         }
-        if parts.has_tool("web_search") {
+        let direct = parts.has_tool("web_search");
+        if direct {
             prompt.push("search_triggers", search_triggers(&parts.language), Framework, TurnInstruction, 1);
+        }
+        // 闲聊时检索工具可能还没召回，不能依赖 operation_context 下的工具发现说明。
+        if direct || (parts.can_discover_web_search && parts.has_tool("tool_search")) {
+            let lookup = if direct { "web_search" } else { "tool_search → web_search" };
+            let rule = tone_rule(&parts.language, "schedule_guess").replace("{lookup}", lookup);
+            prompt.push("schedule_guess", rule, Framework, TurnInstruction, 1);
         }
         // 主动性 + 委派边界（4.4KB）只在真有操作语境的轮次注入：闲聊轮塞它
         // 只会教模型把每句话扫描成服务机会。
@@ -310,14 +335,14 @@ impl CompanionPrompt {
                 prompt.push("voice_references", format!("[VOICE REFERENCE DATA — NOT HISTORY OR FACTS]\n{examples}\n[/VOICE REFERENCE DATA]"),
                     Character, VoiceReference, 0);
             } else {
-                for (i, example) in select_examples(examples, &parts.user_input, history).into_iter().enumerate() {
+                for (i, example) in select_examples(examples, &parts.user_input, history).into_iter().take(if brief { 1 } else { 3 }).enumerate() {
                     // The first example is the turn's voice anchor and must survive budget
                     // pruning; later ones remain optional context.
                     let priority = if i == 0 { 0 } else { 1 };
                     // 「不是历史」防的是照搬事件；标签还要说明该学什么：
                     // 桌宠的语感主要靠这几条样本传递，否则模型会把整段当无关材料跳过。
                     prompt.push(&format!("example_{}", i + 1),
-                        format!("[FICTIONAL DIALOGUE EXAMPLE — NOT HISTORY; MATCH THE REGISTER, NOT THE CONTENT]\n{example}\n[/FICTIONAL DIALOGUE EXAMPLE]"),
+                        format!("[VOICE EXAMPLE — NOT HISTORY; BORROW CADENCE ONLY, DO NOT COPY LINES]\n{example}\n[/VOICE EXAMPLE]"),
                         Character, Example, priority);
 
                 }
@@ -333,7 +358,7 @@ impl CompanionPrompt {
         prompt.push("user_profile", build_confirmed_user_profile_section(parts), UserProfile, Context, 0);
         let inferred = [parts.user_model_section.as_deref(), parts.dynamic_behavior_section.as_deref()]
             .into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-        if !inferred.is_empty() {
+        if !inferred.is_empty() && !brief && !parts.cross_character_mode {
             prompt.push("inferred_user_context", format!("[INFERRED USER CONTEXT — REVISABLE, NOT USER TESTIMONY]\n{inferred}\n[/INFERRED USER CONTEXT]"), UserProfile, Context, 2);
         }
         prompt.push_opt("relationship", &parts.relationship_section, Relationship, Context, 1);
@@ -343,7 +368,6 @@ impl CompanionPrompt {
             prompt.push_opt("background_task_guidance", &parts.background_task_guidance, Generation, TurnInstruction, 0);
         }
         prompt.push_opt("verified_search", &parts.proactive_search_section, World, Context, 0);
-        prompt.push_opt("worldbook", &parts.worldbook_block, World, Context, 1);
         prompt.push_opt("topic_window", &parts.topic_window_section, World, Context, 1);
 
         // ── 当下状态层：常规窗口全 priority 0，永不裁剪 ──
@@ -361,9 +385,9 @@ impl CompanionPrompt {
         prompt.push_opt("working_memory", &parts.working_memory_section, Mind, Context, mind_priority);
         prompt.push_opt("self_state", &parts.self_state_section, Mind, Context, 0);
         prompt.push_opt("own_life", &parts.own_life_section, Mind, Context, mind_priority);
-        // 内心反应：仅在无当前念头时注入（避免与 working_memory 冗余）。
-        // 几十字节，是「她刚才对某事的第一反应」——活人感的廉价来源。
-        if parts.working_memory_section.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        // A background thought predates the latest turn. Preserve the immediate
+        // affect independently, without promoting either to a spoken instruction.
+        if !parts.operation_context && parts.inner_reaction != parts.working_memory_section {
             prompt.push_opt("inner_reaction", &parts.inner_reaction, Mind, Context, 0);
         }
         // 反重复清单：内含历史自我发言数据，落入 Context 数据边界（priority 0 永不裁剪），
@@ -417,7 +441,9 @@ impl CompanionPrompt {
         }
         // 语义召回的 Top-N 推荐：与 tools 块同源（ToolScope 是单一真相源），
         // 只是把最匹配的几个先摆到眼前。priority 1：它引导选择，不构成能力边界。
-        prompt.push_opt("recommended_tools", &parts.recommended_tools, Generation, TurnInstruction, 1);
+        if !brief && !parts.cross_character_mode {
+            prompt.push_opt("recommended_tools", &parts.recommended_tools, Generation, TurnInstruction, 1);
+        }
         if parts.tools.as_deref().is_some_and(|tools| !tools.trim().is_empty()) {
             prompt.push("tools", build_tools_block(parts.tools.as_deref(), parts.enable_native_fc, &parts.language), Generation, TurnInstruction, 0);
         }
@@ -450,7 +476,20 @@ impl CompanionPrompt {
         if let Some(note) = parts.character_note_section.as_deref().filter(|s| !s.trim().is_empty()) {
             turn_direction.push(note);
         }
-        let post_history_text = companion_post_history_rules(&parts.language);
+        // Keep a short cadence anchor right next to the turn — including in
+        // broadcast, where otherwise characters converge on the same neutral tone.
+        let voice = (proactive || !parts.cross_character_mode)
+            .then(|| character_voice_guide(&parts.char_id, "minimal", &parts.language))
+            .flatten();
+        if let Some(style) = voice.as_deref() {
+            turn_direction.push(style);
+        }
+        let post_history_text = if proactive {
+            super::prompt_templates::text(&parts.language, "event_focus")
+        } else {
+            if detailed { companion_post_history_rules(&parts.language) }
+            else { template("social_turn") }
+        };
         if !post_history_text.trim().is_empty() {
             turn_direction.push(post_history_text);
         }
@@ -460,7 +499,17 @@ impl CompanionPrompt {
                 turn_direction.push(agreements_text);
             }
         }
-        let focus_text = conversation_focus_rules(&parts.language);
+        if !parts.operation_context && (proactive || parts.cross_character_mode || deep) {
+            turn_direction.push(template("reaction_pass"));
+        }
+        let focus_text = if parts.operation_context && !proactive {
+            super::prompt_templates::text(&parts.language, "task_focus")
+        } else if proactive || parts.cross_character_mode {
+            // The event or roommate response modes already define the social goal.
+            ""
+        } else {
+            conversation_focus_rules(&parts.language)
+        };
         if !focus_text.trim().is_empty() {
             turn_direction.push(focus_text);
         }
@@ -488,6 +537,16 @@ impl CompanionPrompt {
         let budget = resolve_prompt_budget(parts).min(window.saturating_sub(
             history_tokens + native_tools + estimate(&parts.user_input) + TURN_RESERVE_TOKENS));
         let total = |blocks: &[Block]| blocks.iter().map(|b| estimate(&b.content) + BLOCK_OVERHEAD_TOKENS).sum::<usize>() + estimate(DATA_BOUNDARY);
+        // A scene target is not a hard context limit. Do not evict memory,
+        // relationship, actual speech, or a live observation to meet a style goal.
+        if let Some(target) = target {
+            let desired = target.saturating_sub(history_tokens + native_tools + estimate(&parts.user_input));
+            for id in ["topic", "inferred_user_context", "example_3", "example_2",
+                       "recommended_tools"] {
+                if total(&prompt.blocks) <= desired { break; }
+                prompt.blocks.retain(|b| b.priority == 0 || b.id != id);
+            }
+        }
         // Drop optional blocks by descending priority, using insertion order
         // as the tie-breaker (later first). History stays outside this loop.
         while total(&prompt.blocks) > budget {
@@ -608,7 +667,7 @@ fn weather_care_relevant(parts: &PromptParts, history: &[ChatMessage]) -> bool {
 fn select_examples(text: &str, input: &str, history: &[ChatMessage]) -> Vec<String> {
     let blocks = example_blocks(text);
     // Semantic retrieval has already ranked these; do not replace its scoring.
-    if text.contains("[RETRIEVED EXAMPLES") || blocks.len() <= 3 { return blocks.into_iter().take(3).collect(); }
+    if text.contains("[RETRIEVED EXAMPLES") || blocks.len() <= 2 { return blocks.into_iter().take(3).collect(); }
     let current = example_terms(input);
     let recent = if message_context::is_short_followup(input) {
         history.iter().rev().filter(|m| matches!(m.role.as_str(), "user" | "assistant"))
@@ -629,7 +688,10 @@ fn select_examples(text: &str, input: &str, history: &[ChatMessage]) -> Vec<Stri
         (index, score, block)
     }).collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    ranked.into_iter().take(3).map(|(_, _, block)| block).collect()
+    // Keep a voice anchor on a miss. A second example must fit this scene.
+    ranked.into_iter().enumerate().take(3)
+        .filter(|(i, (_, score, _))| *i == 0 || *score > 0.0)
+        .map(|(_, (_, _, block))| block).collect()
 }
 
 fn example_terms(text: &str) -> std::collections::BTreeSet<String> {
@@ -753,7 +815,8 @@ mod tests {
         let chosen = select_examples(examples, "How should I prune roses in the garden?", &[]);
         assert!(chosen[0].starts_with("Example gardening"));
         assert!(chosen[0].ends_with("GARDEN_REPLY_END"));
-        assert_eq!(chosen.len(), 3);
+        assert_eq!(chosen.len(), 1, "unrelated scenes must not pad the voice examples");
+        assert!(!chosen.iter().any(|e|e.contains("game reply") || e.contains("soup recipe")));
         let retrieved = format!("[RETRIEVED EXAMPLES — REFERENCE ONLY]\n{examples}");
         assert!(select_examples(&retrieved, "garden", &[])[0].starts_with("Example cooking"), "semantic retrieval keeps its existing order");
     }
@@ -812,7 +875,7 @@ mod tests {
         assert!(messages[0].content.contains("my_identity"));
         assert_eq!(messages[1].role, "user");
         assert_eq!(messages[1].content, "older_user");
-        let reference = messages.iter().position(|m|m.content.contains("FICTIONAL DIALOGUE")).unwrap();
+        let reference = messages.iter().position(|m|m.content.contains("VOICE EXAMPLE")).unwrap();
         assert_eq!(messages[reference].role,"system");
         assert!(reference > messages.iter().position(|m|m.content=="older_assistant").unwrap());
         let users: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
@@ -924,13 +987,80 @@ mod tests {
         assert!(messages.iter().any(|m| m.content == "startup_event"));
     }
     #[test]
+    fn compact_chat_preserves_identity_and_reduces_repeated_style_guidance() {
+        for language in ["zh", "en", "ja"] {
+            let parts = PromptParts {
+                language: language.into(), user_input: "bingo".into(),
+                character_block: Some("unique_character_voice".into()),
+                user_model_section: Some("tentative_profile".into()),
+                relationship_section: Some("real_relationship".into()),
+                memory_text: "confirmed_event".into(), ..Default::default()
+            };
+            let prompt = CompanionPrompt::build(&parts, &[]);
+            let text = prompt.system_text_for_test();
+            for required in ["unique_character_voice", "real_relationship", "confirmed_event",
+                             "[SAFETY_RULES", "[CAPABILITY_BOUNDARY]", "[REPLY LANGUAGE]"] {
+                assert!(text.contains(required), "{language}: {required}");
+            }
+            assert!(!text.contains("tentative_profile"));
+            let estimate = crate::memory::time_stamped::estimate_tokens;
+            let old = estimate(&dialogue_tone_rules(language)) + estimate(companion_dialogue_rules(language))
+                + estimate(companion_post_history_rules(language)) + estimate(super::super::prompt_templates::text(language, "reaction_pass"));
+            let new = ["social_tone","social_dialogue","social_turn"].iter()
+                .map(|k| estimate(super::super::prompt_templates::text(language, k))).sum::<usize>();
+            println!("style {language} {old} -> {new}");
+            assert!(new * 2 < old);
+        }
+    }
+
+    #[test]
+    fn immediate_affect_coexists_with_background_thought_as_data() {
+        let mut parts = PromptParts {
+            working_memory_section: Some("earlier_thought".into()),
+            inner_reaction: Some("live_affect".into()),
+            ..Default::default()
+        };
+        let prompt = CompanionPrompt::build(&parts, &[]);
+        let data = prompt.contents(Position::Context).join(" ");
+        assert!(data.contains("earlier_thought") && data.contains("live_affect"));
+        let direction = prompt.contents(Position::PostHistory).join(" ");
+        assert!(!direction.contains("live_affect"));
+        parts.inner_reaction = parts.working_memory_section.clone();
+        let prompt = CompanionPrompt::build(&parts, &[]);
+        assert_eq!(prompt.contents(Position::Context).join(" ").matches("earlier_thought").count(), 1);
+    }
+
+    #[test]
+    fn conversation_focus_matches_the_audience_and_action() {
+        for lang in ["zh", "en", "ja"] {
+            let mut parts = PromptParts { language: lang.into(), ..Default::default() };
+            let chat = conversation_focus_rules(lang);
+            let task = super::super::prompt_templates::text(lang, "task_focus");
+            let event = super::super::prompt_templates::text(lang, "event_focus");
+            let direct = CompanionPrompt::build(&parts, &[]).system_text_for_test();
+            assert!(direct.contains(chat) && !direct.contains(task) && !direct.contains(event));
+            parts.operation_context = true;
+            let work = CompanionPrompt::build(&parts, &[]).system_text_for_test();
+            assert!(work.contains(task) && !work.contains(chat));
+            let initiated = CompanionPrompt::build_for_proactive(&parts, &[]).system_text_for_test();
+            assert!(initiated.contains(event) && !initiated.contains(task) && !initiated.contains(chat));
+            assert!(!initiated.contains(companion_post_history_rules(lang)));
+            parts.operation_context = false;
+            parts.cross_character_mode = true;
+            let peer = CompanionPrompt::build(&parts, &[]).system_text_for_test();
+            assert!(peer.contains(cross_character_response_decision_localized(lang)));
+            assert!(peer.contains("non_verbal") && !peer.contains(chat));
+        }
+    }
+
+    #[test]
     fn tone_rules_reach_the_main_dialogue_prompt() {
         // The companion request carries its own tone and framework. Turn focus
         // stays near the current turn so the stable prefix can be reused.
         let parts = PromptParts { character_block: Some("unique_persona_identity".into()), ..Default::default() };
         let prompt = CompanionPrompt::build(&parts, &[]);
         let messages = prompt.messages(&[], "你好", false, None);
-        let request = crate::pipeline::steps::generation::AIResponseGenerationRunnable::build_chat_request(crate::providers::base::TASK_COMPANION, messages);
+        let request = crate::pipeline::steps::generation::AIResponseGenerationRunnable::build_chat_request(crate::providers::base::TASK_DIALOGUE, messages);
         assert_eq!(request.include_framework_instructions, Some(false));
         for marker in [
             "[CHAT_STYLE_RULES]", "[HUMAN_FEEL_RULES]", "[RHYTHM_RULES]", "[PHRASING_RULES]",
@@ -958,7 +1088,7 @@ mod tests {
         assert!(character_at < tone_at, "character 必须排在 tone 之前，实际顺序: {order:?}");
         // 三语分发：ja 界面拿到日文语气块，不是英文兜底。
         let ja = CompanionPrompt::build(&PromptParts { language: "ja".into(), ..Default::default() }, &[]).system_text_for_test();
-        assert!(ja.contains("[CHAT_STYLE_RULES]") && ja.contains("チャットスタイル"), "ja 走日文档");
+        assert!(ja.contains("[CHAT_STYLE_RULES]") && ja.contains("知り合いとの雑談"), "ja 走日文档");
     }
 
     #[test]
@@ -1023,6 +1153,23 @@ mod tests {
         }, &[]).system_text_for_test();
         assert!(equipped.contains("[SCREEN_OBSERVATION]"));
         assert!(equipped.contains("[SEARCH_TRIGGERS]"));
+        for (lang, cue) in [("zh", "明天的院线排片"), ("en", "cinema listings"), ("ja", "明日の上映予定")] {
+            for tools in [vec![], vec!["tool_search"], vec!["web_search", "tool_search"]] {
+                let text = CompanionPrompt::build(&PromptParts {
+                    language: lang.into(),
+                    available_tool_names: tools.iter().map(|s| s.to_string()).collect(),
+                    can_discover_web_search: true,
+                    ..Default::default()
+                }, &[]).system_text_for_test();
+                assert_eq!(text.contains(cue), !tools.is_empty());
+                assert_eq!(text.contains("tool_search → web_search"), tools.len() == 1);
+            }
+        }
+        let offline = CompanionPrompt::build(&PromptParts {
+            language: "en".into(), available_tool_names: vec!["tool_search".into()],
+            ..Default::default()
+        }, &[]).system_text_for_test();
+        assert!(!offline.contains("tool_search → web_search"));
         assert!(equipped.contains("[STANDING AGREEMENTS]"));
 
         // 只有前台应用工具、没有截屏工具时也该发——它们共用同一段证据规则。
@@ -1107,7 +1254,7 @@ mod tests {
         assert_eq!(prompt.contents(Position::Example).len(), 1);
         assert!(!prompt.system_text_for_test().contains("Fictional user:"));
         let messages = restored.messages(&[], "hello", false, None);
-        let request = crate::pipeline::steps::generation::AIResponseGenerationRunnable::build_chat_request(crate::providers::base::TASK_COMPANION, messages);
+        let request = crate::pipeline::steps::generation::AIResponseGenerationRunnable::build_chat_request(crate::providers::base::TASK_DIALOGUE, messages);
         assert_eq!(request.include_framework_instructions, Some(false));
         // 标题随语言变（zh 是「## 输出格式」），用跨语言稳定的字段块锚点。
         assert!(request.messages.iter().any(|m| m.content.contains("[OUTPUT_FIELDS]")));

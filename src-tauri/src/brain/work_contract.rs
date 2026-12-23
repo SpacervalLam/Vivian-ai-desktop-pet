@@ -109,20 +109,17 @@ pub fn return_schema() -> Value {
                 "description":"completed: the full request is satisfied. partial: work remains. blocked: a concrete blocker needs the user. dropped: you investigated and there is nothing left for anyone to do, so remaining_work is empty — use it for requests that do not reproduce, are not defects, or need no change."},
             "summary":{"type":"string","description":"Self-contained final answer for the user, including limitations. For dropped, say what you checked and why no action is needed."},
             "remaining_work":{"type":"array","items":{"type":"string"}},
-            "evidence_ids":{"type":"array","items":{"type":"string"}},
-            "verification_ids":{"type":"array","items":{"type":"string"}}
+            "evidence_ids":{"type":"array","description":"Current invocation tool_call_id values supporting the answer, including read_file calls.","items":{"type":"string"}},
+            "verification_ids":{"type":"array","description":"Only successful run_command or run_workflow IDs used for verification. Use [] when none apply.","items":{"type":"string"}}
         }, "required":["status","summary","remaining_work","evidence_ids","verification_ids"]})
 }
 
-fn resolve(ids: &[String], receipts: &[Evidence], verification: bool) -> Result<Vec<Evidence>, String> {
+fn resolve(ids: &[String], receipts: &[Evidence]) -> Result<Vec<Evidence>, String> {
     let mut out = Vec::new();
     for id in ids {
         let mut matches = receipts.iter().filter(|r| !id.is_empty() && r.tool_call_id == *id);
         let r = matches.next().ok_or_else(|| format!("Unknown tool_call_id: {id}"))?;
         if matches.next().is_some() { return Err(format!("Ambiguous tool_call_id: {id}")); }
-        if verification && (!r.success || !matches!(r.tool.as_str(), "run_command" | "run_workflow")) {
-            return Err(format!("Verification requires a successful command/workflow receipt: {id}"));
-        }
         if !out.contains(r) { out.push(r.clone()); }
     }
     Ok(out)
@@ -168,10 +165,28 @@ pub fn validate_return(
             if !remaining_work.contains(item) { remaining_work.push(item.clone()); }
         }
     }
+    let mut evidence = resolve(&request.evidence_ids, receipts)?;
+    let mut verification = Vec::new();
+    let mut invalid = Vec::new();
+    for receipt in resolve(&request.verification_ids, receipts)? {
+        match (receipt.success, receipt.tool.as_str()) {
+            (true, "run_command" | "run_workflow") => verification.push(receipt),
+            // Preserve file inspections without counting them as passing checks.
+            (true, "read_file") => {
+                if !evidence.contains(&receipt) { evidence.push(receipt); }
+            }
+            _ => invalid.push(receipt.tool_call_id),
+        }
+    }
+    if !invalid.is_empty() {
+        return Err(format!("Invalid verification_ids: {invalid:?}. Keep only successful run_command/run_workflow IDs in verification_ids (or []). Move other receipts to evidence_ids."));
+    }
+    if evidence.len() > 128 {
+        return Err("Keep at most 128 evidence_ids including read_file references from verification_ids".into());
+    }
     Ok(TaskResult {
         status: request.status, summary: request.summary.trim().into(), remaining_work,
-        evidence: resolve(&request.evidence_ids, receipts, false)?,
-        verification: resolve(&request.verification_ids, receipts, true)?,
+        evidence, verification,
         artifacts, contract_validated: true,
     })
 }
@@ -245,7 +260,7 @@ mod tests {
             Evidence { tool_call_id:"fail".into(), tool:"run_command".into(), success:false },
             Evidence { tool_call_id:"pass".into(), tool:"run_command".into(), success:true },
         ];
-        for id in ["unknown", "read", "fail"] {
+        for id in ["unknown", "fail"] {
             let mut r = request("completed"); r["verification_ids"] = json!([id]);
             assert!(validate_return(r, &receipts, &[], &[], vec![]).is_err());
         }
@@ -253,6 +268,25 @@ mod tests {
         assert_eq!(validate_return(r, &receipts, &[], &[], vec![]).unwrap().verification.len(), 1);
         let mut r = request("completed"); r["evidence_ids"] = json!(["old-turn"]);
         assert!(validate_return(r, &receipts, &[], &[], vec![]).is_err());
+    }
+    #[test]
+    fn mixed_file_inspections_settle_once_without_inflating_verification() {
+        let mut receipts = ["a", "b", "c"].map(|id| Evidence {
+            tool_call_id: id.into(), tool: "read_file".into(), success: true,
+        }).to_vec();
+        receipts.push(Evidence { tool_call_id: "check".into(), tool: "run_command".into(), success: true });
+        let mut r = request("completed");
+        r["evidence_ids"] = json!(["a"]);
+        r["verification_ids"] = json!(["a", "b", "check", "c", "b"]);
+        let result = validate_return(r.clone(), &receipts, &[], &[], vec![]).unwrap();
+        assert_eq!(result.evidence, receipts[..3]);
+        assert_eq!(result.verification, receipts[3..]);
+        r["verification_ids"] = json!(["b"]);
+        assert!(validate_return(r.clone(), &receipts, &[], &[], vec![]).unwrap().verification.is_empty());
+        receipts[1].success = false;
+        assert!(validate_return(r.clone(), &receipts, &[], &[], vec![]).is_err());
+        receipts.push(receipts[1].clone());
+        assert!(validate_return(r, &receipts, &[], &[], vec![]).unwrap_err().contains("Ambiguous"));
     }
     #[test]
     fn ambiguous_ids_and_invalid_contracts_are_rejected() {

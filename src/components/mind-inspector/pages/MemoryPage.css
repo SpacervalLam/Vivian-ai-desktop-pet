@@ -113,6 +113,15 @@
 .memory-thread-title { display: inline-flex; align-items: center; gap: 7px; color: var(--memory-ink); font-size: 13px; font-weight: 750; }
 .memory-thread-title svg { color: var(--codex-accent-deep, #596d7d); }
 .memory-thread-count { color: var(--memory-muted); font-size: 11px; }
+.memory-topic { overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.memory-topic summary { cursor: pointer; }
+.memory-topic summary::before { content: '›'; font-size: 18px; color: var(--memory-muted); }
+.memory-topic[open] summary::before { transform: rotate(90deg); }
+.memory-topic:not([open]) summary { padding-bottom: 0; border: 0; }
+.memory-topic .memory-thread-count { margin-left: auto; }
+.memory-topic .memory-evidence-link { margin: 10px 0; }
+.memory-topic-entry { border-top: 1px solid var(--memory-line); padding: 10px 0; white-space: pre-wrap; }
+.memory-topic-entry time { color: var(--memory-muted); font-size: 11px; }
 .memory-thread-participants { margin-top: 8px; overflow-wrap: anywhere; }
 .memory-thread-header time { margin-left: auto; color: var(--memory-muted); font-size: 11px; white-space: nowrap; }
 .memory-thread-turns { display: flex; flex-direction: column; gap: 11px; padding-top: 13px; }

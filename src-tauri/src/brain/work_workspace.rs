@@ -45,6 +45,10 @@ impl Isolation {
     }
 
     pub fn create(directory: &str) -> Result<Self, String> {
+        Self::create_from(directory, None)
+    }
+
+    pub fn create_from(directory: &str, branch: Option<&str>) -> Result<Self, String> {
         let source = fs::canonicalize(directory).map_err(|e| e.to_string())?;
         let slug = format!("office-{}", uuid::Uuid::new_v4().simple());
         let (working, base, git_source_root, git_worktree_root, git_subdirectory) =
@@ -53,7 +57,14 @@ impl Isolation {
                 let relative = source.strip_prefix(&root).map_err(|e| e.to_string())?;
                 let subdirectory = (!relative.as_os_str().is_empty())
                     .then(|| relative.to_string_lossy().replace('\\', "/"));
-                let base = run_git(directory, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+                let start = match branch {
+                    Some(name) => {
+                        run_git(directory, &["check-ref-format", "--branch", name])?;
+                        format!("refs/heads/{name}^{{commit}}")
+                    }
+                    None => "HEAD^{commit}".to_string(),
+                };
+                let base = run_git(directory, &["rev-parse", "--verify", &start])?;
                 let result = git_worktree_add(directory.into(), slug.clone(), base.clone());
                 if !result.ok {
                     return Err(result.error.unwrap_or_else(|| "无法创建隔离工作树".into()));
@@ -72,6 +83,7 @@ impl Isolation {
                     subdirectory,
                 )
             } else {
+                if branch.is_some() { return Err("所选起始分支不属于可用 Git 仓库".into()); }
                 let working = crate::utils::path::get_user_data_dir()
                     .join("workspaces")
                     .join(slug);
@@ -400,6 +412,34 @@ mod tests {
             fs::read_to_string(source.join("report.txt")).unwrap(),
             "version 2"
         );
+    }
+
+    #[test]
+    fn isolation_uses_selected_start_without_changing_the_local_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("source");
+        fs::create_dir(&repo).unwrap();
+        let root = repo.to_str().unwrap();
+        let git = |args: &[&str]| run_git(root, args).unwrap();
+        git(&["init", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        for value in ["topic", "main"] {
+            fs::write(repo.join("file"), value).unwrap();
+            git(&["add", "file"]);
+            git(&["commit", "--no-gpg-sign", "-m", value]);
+            if value == "topic" { git(&["branch", "topic"]); }
+        }
+        fs::write(repo.join("file"), "local draft").unwrap();
+        let status = git(&["status", "--porcelain"]);
+        assert!(Isolation::create_from(root, Some("missing")).is_err());
+        let worktree = Isolation::create_from(root, Some("topic")).unwrap();
+        assert_eq!(worktree.base.unwrap(), git(&["rev-parse", "topic"]));
+        assert_eq!(fs::read_to_string(Path::new(&worktree.directory).join("file")).unwrap(), "topic");
+        assert_eq!(git(&["branch", "--show-current"]), "main");
+        assert_eq!(git(&["status", "--porcelain"]), status);
+        assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "local draft");
     }
 
     #[test]

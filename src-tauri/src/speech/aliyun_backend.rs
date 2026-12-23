@@ -284,6 +284,13 @@ impl AliyunBackend {
             .await
             .map_err(|e| VivianError::Network(format!("读取 token 响应失败: {e}")))?;
         if !status.is_success() {
+            crate::providers::quota_alerts::record_service_http_error_global(
+                NLS_TOKEN_API,
+                "aliyun-asr",
+                "asr",
+                status.as_u16(),
+                &body,
+            );
             // Mask 错误响应体，避免泄露敏感信息或过长内容到日志
             let masked = truncate_for_log(&body, 100);
             return Err(VivianError::Speech(format!(
@@ -291,6 +298,7 @@ impl AliyunBackend {
                 status, masked
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(NLS_TOKEN_API, "aliyun-asr");
         let v: serde_json::Value = serde_json::from_str(&body)
             .map_err(|e| VivianError::Serialization(format!("解析 token 响应失败: {e}")))?;
         let token = v

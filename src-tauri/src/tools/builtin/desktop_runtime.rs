@@ -1,6 +1,18 @@
 //! Serial desktop input with bounded process lifetime and user-input yielding.
 use crate::desktop_contract::{DesktopConfig, ScreenBounds};
 use tauri::Manager;
+use crate::tools::types::{ToolResult, ToolUseContext};
+
+pub(super) fn takeover_result(ctx: &ToolUseContext) -> ToolResult {
+    if ctx.agent_kind == "work" {
+        ctx.desktop_interrupted.store(true, std::sync::atomic::Ordering::Release);
+    }
+    ToolResult::standard_error(
+        crate::desktop_native::TAKEOVER,
+        Some("ExecutionInterrupted"),
+        Some(serde_json::json!({"user_takeover":true,"retry":false})),
+    )
+}
 
 
 pub fn config() -> DesktopConfig {

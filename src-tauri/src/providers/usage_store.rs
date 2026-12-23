@@ -40,6 +40,10 @@ pub struct ModelUsage {
 /// 一天的用量汇总（含按模型细分）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DayUsage {
+    #[serde(default)]
+    ambient_reserved: u64,
+    #[serde(default)]
+    ambient_calls: Vec<i64>,
     pub input: u64,
     pub output: u64,
     pub hit: u64,
@@ -203,6 +207,84 @@ fn schedule_flush() {
             flush_locked(&state);
         }
     });
+}
+
+// Only autonomous purposes participate. User chat shares the companion route.
+pub(super) fn ambient_output_limit(tag: &str) -> Option<u32> {
+    match tag {
+        "proactive_message" | "ambient_share" | "peer_icebreaker" => Some(384),
+        "inner_monologue" | "ambient_reading" => Some(512),
+        "current_thought" => Some(1800),
+        "quiet_transition" => Some(250),
+        "bystander_judge" => Some(192),
+        "environment_judge" => Some(1100),
+        "app_semantics" => Some(120),
+        "media_semantics" => Some(120),
+        _ => None,
+    }
+}
+
+impl DayUsage {
+    fn next_ambient_total(&self, now: i64, cost: u64, limit: u64) -> Option<u64> {
+        let recent = self.ambient_calls.iter().filter(|at| now.saturating_sub(**at) < 3600).count();
+        let reported = self.tasks.iter()
+            .filter(|(tag, _)| ambient_output_limit(tag).is_some())
+            .fold(0u64, |sum, (_, usage)| sum.saturating_add(usage.input).saturating_add(usage.output)
+                .saturating_add(usage.hit).saturating_add(usage.cache_creation));
+        // Reserve before dispatch, including failed/uncounted attempts and concurrent streams.
+        let spent = reported.max(self.ambient_reserved);
+        if recent >= 3 || cost > limit.saturating_sub(spent) { return None; }
+        Some(spent + cost)
+    }
+
+    fn admit_ambient(&mut self, now: i64, cost: u64, limit: u64) -> bool {
+        let Some(total) = self.next_ambient_total(now, cost, limit) else { return false };
+        self.ambient_calls.retain(|at| now.saturating_sub(*at) < 3600);
+        self.ambient_reserved = total;
+        self.ambient_calls.push(now);
+        true
+    }
+}
+
+// Cheap preflight before retrieval or capture. The router still reserves the full request atomically.
+pub(super) fn ambient_available(limit: u64) -> bool {
+    let Ok(mut state) = STATE.lock() else { return false };
+    ensure_loaded(&mut state);
+    limit >= 384 && state.read_error.is_none() && state.cache.days.get(&today_key())
+        .is_none_or(|day| day.next_ambient_total(chrono::Local::now().timestamp(), 384, limit).is_some())
+}
+
+pub(super) fn reserve_ambient(cost: u64, limit: u64) -> bool {
+    let Ok(mut state) = STATE.lock() else { return false };
+    ensure_loaded(&mut state);
+    if state.read_error.is_some() { return false; }
+    let day = state.cache.days.entry(today_key()).or_default();
+    if !day.admit_ambient(chrono::Local::now().timestamp(), cost, limit) { return false; }
+    schedule_flush();
+    true
+}
+
+#[test]
+fn ambient_budget_survives_reload_and_excludes_chat() {
+    let mut day = DayUsage::default();
+    day.tasks.insert("dialogue".into(), ModelUsage { input: 9000, ..Default::default() });
+    assert!(day.admit_ambient(1, 100, 500));
+    assert!(day.admit_ambient(2, 100, 500));
+    assert!(day.admit_ambient(3, 100, 500));
+    let mut day: DayUsage = serde_json::from_str(&serde_json::to_string(&day).unwrap()).unwrap();
+    assert!(!day.admit_ambient(4, 1, 500));
+    assert!(!day.admit_ambient(3601, 201, 500));
+    assert!(day.admit_ambient(3601, 200, 500));
+    assert!(!day.admit_ambient(7202, 1, 500));
+    assert!(!DayUsage::default().admit_ambient(1, 1, 0));
+    let concurrent = std::sync::Arc::new(Mutex::new(DayUsage::default()));
+    let threads: Vec<_> = (0..10).map(|_| {
+        let ledger = concurrent.clone();
+        std::thread::spawn(move || ledger.lock().unwrap().admit_ambient(1, 200, 500))
+    }).collect();
+    assert_eq!(threads.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count(), 2);
+    assert!(ambient_output_limit("work_callback").is_none());
+    assert!(ambient_output_limit("dialogue").is_none());
 }
 
 /// 把一次模型调用的用量累加到指定日期与模型条目。

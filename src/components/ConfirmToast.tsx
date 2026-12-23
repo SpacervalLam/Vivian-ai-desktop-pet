@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { characterName } from '../characters';
 
 export type ConfirmRiskLevel = 'low' | 'medium' | 'high';
-export type AllowAlwaysScope = 'persistent' | 'session';
+export type AllowAlwaysScope = 'persistent' | 'session' | 'task' | 'once';
 
 export type ConfirmAction = 'deny' | 'allow_once' | 'allow_always';
 
@@ -172,6 +172,8 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
   }, [inline, remaining, respond]);
 
   const accent = riskAccent[riskLevel];
+  const isPlan = tool === 'plan_task';
+  const steps = isPlan ? (args as { steps?: { description: string; tool_hint?: string }[] })?.steps : undefined;
   const isCreateTool = tool === 'create_tool';
   const isCreatePlugin = tool === 'create_plugin';
   const isInstallPlugin = tool === 'install_plugin';
@@ -182,13 +184,19 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
   const pluginArgs: CreatePluginArgs = isCreatePlugin && args && typeof args === 'object'
     ? (args as CreatePluginArgs)
     : {};
-  const argsText = isCapabilityCreate ? '' : formatArgs(args);
-  const alwaysLabel = isCapabilityCreate
+  const argsText = isCapabilityCreate || isPlan ? '' : formatArgs(args);
+  const operation = args as { action?: string; save?: boolean; copy_to_clipboard?: boolean } | undefined;
+  const sessionHint = tool === 'computer_action' && operation?.action === 'scroll'
+    ? t('tool_confirm.session_scroll')
+    : tool === 'take_screenshot' && !operation?.save && !operation?.copy_to_clipboard
+      ? t('tool_confirm.session_capture') : '';
+  const allowRepeat = !isPlan && !isCapabilityCreate && allowAlwaysScope !== 'once';
+  const alwaysLabel = allowAlwaysScope === 'task' ? t('tool_confirm.allow_task') : isCapabilityCreate
     ? t('tool_confirm.allow_session_create')
     : allowAlwaysScope === 'persistent'
       ? t('tool_confirm.trust_app')
       : t('tool_confirm.allow_session');
-  const onceLabel = isCapabilityCreate && !isInstallPlugin ? t('tool_confirm.create_once') : t('tool_confirm.allow_once');
+  const onceLabel = isPlan ? t('tool_confirm.plan_approve') : isCapabilityCreate && !isInstallPlugin ? t('tool_confirm.create_once') : t('tool_confirm.allow_once');
 
   const buttonBase: React.CSSProperties = {
     flex: 1,
@@ -203,31 +211,22 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
     transition: 'opacity 0.15s ease, transform 0.1s ease',
   };
 
-  useEffect(() => {
-    if (!inline) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.repeat || event.ctrlKey || event.metaKey) return;
-      const target = event.target as HTMLElement | null;
-      const inEditable = !!target && (
-        target.tagName === 'INPUT'
-        || target.tagName === 'TEXTAREA'
-        || target.tagName === 'SELECT'
-        || target.isContentEditable
-      );
-      const key = event.key.toLowerCase();
-      if (event.altKey) {
-        if (key === 'y') { event.preventDefault(); respond('allow_once'); }
-        else if (key === 'a' && !isCapabilityCreate) { event.preventDefault(); respond('allow_always'); }
-        else if (key === 'n') { event.preventDefault(); respond('deny'); }
-        return;
-      }
-      if (inEditable) return;
-      if (key === 'y') { event.preventDefault(); respond('allow_once'); }
-      else if (key === 'n') { event.preventDefault(); respond('deny'); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [inline, isCapabilityCreate, respond]);
+  // Keep approval shortcuts inside the focused, visible card. A kept-alive page
+  // must never approve a request from a key pressed elsewhere in the window.
+  const onApprovalKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!inline || !visible || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing
+      || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || !event.currentTarget.contains(document.activeElement)
+      || !event.currentTarget.getClientRects().length
+      || event.currentTarget.closest('[inert], [aria-hidden="true"]')) return;
+    const key = event.key.toLowerCase();
+    const action = key === 'y' ? 'allow_once' : key === 'n' ? 'deny'
+      : key === 'a' && allowRepeat ? 'allow_always' : null;
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    respond(action);
+  };
 
   const kbdStyle: React.CSSProperties = {
     marginLeft: 6,
@@ -242,6 +241,7 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
 
   return (
     <div
+      onKeyDown={inline ? onApprovalKey : undefined}
       onMouseEnter={() => setInspecting(true)}
       onMouseLeave={() => setInspecting(false)}
       onFocusCapture={() => setInspecting(true)}
@@ -300,7 +300,7 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
           />
         </svg>
         <span style={{ fontWeight: 700, fontSize: 13 }}>
-          {isCreatePlugin
+          {isPlan ? t('tool_confirm.plan_title') : isCreatePlugin
             ? t('tool_confirm.create_plugin_title')
             : isCreateTool
               ? t('tool_confirm.create_title')
@@ -341,7 +341,19 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
         {reason}
       </div>
 
-      {isCreateTool ? (
+      {allowAlwaysScope === 'task' && <div style={previewLabel}>{t('tool_confirm.task_input_hint')}</div>}
+      {allowAlwaysScope === 'once' && <div style={previewLabel}>{t('tool_confirm.single_input_hint')}</div>}
+      {sessionHint && allowAlwaysScope === 'session' && <div style={previewLabel}>{sessionHint}</div>}
+      {isPlan && Array.isArray(steps) ? (
+        <div style={{ marginBottom: 10 }}>
+          <ol style={{ paddingLeft: 22, marginBlock: 8, maxHeight: 180, overflowY: 'auto', overflowWrap: 'anywhere' }}>
+            {steps.map((step, index) => <li key={index} style={{ marginBottom: 5 }}>
+              {step.description} {step.tool_hint && <code style={{ color: accent }}>{step.tool_hint}</code>}
+            </li>)}
+          </ol>
+          <div style={previewLabel}>{t('tool_confirm.plan_hint')}</div>
+        </div>
+      ) : isCreateTool ? (
         <div style={{ marginBottom: 10 }}>
           <div style={previewLabel}>{t('tool_confirm.field_name')}</div>
           <div style={{ ...previewValue, fontFamily: 'Consolas, "Courier New", monospace' }}>
@@ -470,7 +482,7 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
         >
           {onceLabel}{inline && <kbd style={kbdStyle}>Alt+Y</kbd>}
         </button>
-        {!isCapabilityCreate && <button
+        {allowRepeat && <button
           type="button"
           style={{ ...buttonBase, background: 'var(--panel-selected-bg)', color: 'var(--panel-selected-text)' }}
           onClick={() => respond('allow_always')}

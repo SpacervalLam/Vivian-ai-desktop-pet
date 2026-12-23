@@ -14,6 +14,7 @@ use crate::{
 
 pub(super) async fn connect(
     endpoint: &str,
+    model: &str,
     proxy: &ProxyConfig,
     provider: &str,
     headers: header::HeaderMap,
@@ -48,12 +49,29 @@ pub(super) async fn connect(
     match response.status() {
         StatusCode::SWITCHING_PROTOCOLS => {}
         StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                endpoint,
+                model,
+                "realtime_voice",
+                status.as_u16(),
+                &body,
+            );
             return Err(VivianError::Network(format!(
                 "{provider} 拒绝连接（HTTP {}），请检查凭证、服务权限和地区",
-                response.status().as_u16()
+                status.as_u16()
             )));
         }
         status => {
+            let body = response.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                endpoint,
+                model,
+                "realtime_voice",
+                status.as_u16(),
+                &body,
+            );
             return Err(VivianError::Network(format!(
                 "{provider} 握手失败（HTTP {}）",
                 status.as_u16()

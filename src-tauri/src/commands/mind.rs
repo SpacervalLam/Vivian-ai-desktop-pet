@@ -64,8 +64,10 @@ pub async fn get_mind_state(
     let social_battery = brain.mind.own_life.social_battery();
     let endocrine = brain.psychology.endocrine_snapshot(social_battery);
     let executive = brain.mind.executive.snapshot();
+    let scratchpad = brain.mind.scratchpad_snapshot(chrono::Utc::now().timestamp(), 12);
     let model_routing = json!({
-        "dialogue": brain.router.resolved_route_info("companion", &instance.id),
+        "dialogue": brain.router.resolved_route_info("dialogue", &instance.id),
+        "pet_reaction": brain.router.resolved_route_info("pet_reaction", &instance.id),
         "inner_monologue": brain.router.resolved_route_info("inner_monologue", &instance.id),
         "diary": brain.router.resolved_route_info("diary", &instance.id),
         "reflection": brain.router.resolved_route_info("reflection", &instance.id),
@@ -81,6 +83,7 @@ pub async fn get_mind_state(
         "inner_monologue_enabled": inner_monologue_enabled,
         "endocrine": endocrine,
         "executive": executive,
+        "scratchpad": scratchpad,
         "model_routing": model_routing,
     }))
 }

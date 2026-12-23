@@ -90,7 +90,8 @@ pub fn tick(app: &tauri::AppHandle, state: &Arc<AppState>) {
     let is_game = known || cached.is_some_and(|(_, game)| game);
     publish(app, is_game.then_some(&window));
     if BUSY.load(Ordering::Acquire) || state.session_coordinator.any_user_turn_active() { return; }
-    let classify = !is_game && cached.is_none() && now - OBSERVER.lock().last_classification >= 30;
+    let classify = !is_game && cached.is_none() && now - OBSERVER.lock().last_classification >= 30
+        && state.config.read().allow_window_llm();
     let capture = is_game && vision && now - OBSERVER.lock().last_capture >= 60
         && !state.tool_system.is_tool_disabled("take_screenshot", crate::tools::registry::AgentSide::Companion);
     let remember = is_game && !companion.game_processes.iter().any(|p| game_policy::same_process(p, &window.process));

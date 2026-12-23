@@ -28,16 +28,22 @@ export class RoamRhythm {
   }
 
   private restDelay(): number {
-    // 用户离开时不乘倍率：离开本身就意味着可以放开巡游，与"别打扰他"无关。
-    if (this.inputIdle) return this.between(1_500, 4_000);
-    const base = this.gravity ? this.between(9_000, 24_000) : this.between(48_000, 120_000);
+    // 用户空闲时略比活跃时轻快，但仍以静止为主，避免读文章/看视频时来回踱步。
+    if (this.inputIdle) {
+      return this.gravity ? this.between(15_000, 32_000) : this.between(24_000, 48_000);
+    }
+    const base = this.gravity ? this.between(18_000, 42_000) : this.between(48_000, 120_000);
     return base * this.cadence;
   }
 
-  schedule(now: number, retry = false): void {
-    this.dueAt = now + (retry
-      ? this.inputIdle ? this.between(750, 1_500) : this.between(8_000, 14_000)
-      : this.restDelay());
+  schedule(now: number, retry = false, moveDurationMs = 0): void {
+    if (retry) {
+      this.dueAt = now + (this.inputIdle ? this.between(1_500, 3_000) : this.between(8_000, 14_000));
+      return;
+    }
+    const moveMs = Number.isFinite(moveDurationMs) && moveDurationMs > 0 ? moveDurationMs : 0;
+    // Ensure resting time comfortably exceeds travel time even on wide / HiDPI screens.
+    this.dueAt = now + Math.max(this.restDelay(), moveMs * 2.5);
   }
 
   ready(now: number): boolean { return now >= this.dueAt; }

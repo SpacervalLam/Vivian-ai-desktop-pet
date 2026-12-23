@@ -857,6 +857,10 @@ impl BaseProvider for Machine {
     fn supports_native_function_calling(&self) -> bool {
         self.program().tools
     }
+    fn compatibility_protocol(&self) -> &str {
+        "program"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

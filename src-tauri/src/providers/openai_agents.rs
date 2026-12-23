@@ -753,6 +753,10 @@ impl BaseProvider for OpenAiAgentsProvider {
         }))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "openai_agents"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

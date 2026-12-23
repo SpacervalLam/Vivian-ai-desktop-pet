@@ -89,7 +89,8 @@ function isProcessMessage(msg: WorkMessage): boolean {
 /** Keep live commentary visible; collect it with tool details once a turn ends. */
 export function groupWorkMessages<T extends WorkMessage>(messages: T[], running: boolean): WorkChatRenderItem<T>[] {
   const rows = reconcileRows(messages).filter(({ message }) => !(message.role === 'notice'
-    && /^(?:历史消息已达|上下文占用已达窗口的).*已自动把.*早期历史压缩为摘要/.test(message.content ?? '')));
+    && (/^(?:历史消息已达|上下文占用已达窗口的).*已自动把.*早期历史压缩为摘要/.test(message.content ?? '')
+      || /^已达到单轮最大工具调用轮数.*自动续轮/.test(message.content ?? ''))));
   const items: WorkChatRenderItem<T>[] = [];
   const ended: boolean[] = new Array(rows.length + 1).fill(false);
   for (let k = rows.length - 1; k >= 0; k--) {

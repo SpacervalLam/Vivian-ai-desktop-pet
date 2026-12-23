@@ -171,3 +171,30 @@ async fn promotion_cancels_an_inflight_policy_decision_before_the_tool_executes(
     assert_eq!(result.error.as_deref(), Some("PermissionChanged"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn user_cancel_reports_canceled_even_after_execution_started() {
+    let (ctx, changes) = snapshot(&context());
+    let wait_cancel = invalidated(
+        changes.clone(),
+        Arc::new(AtomicBool::new(true)),
+        AgentAccessLevel::FsWrite,
+    );
+    invalidate_scope_canceled(&ctx.session_id);
+    let reason = tokio::time::timeout(std::time::Duration::from_secs(1), wait_cancel)
+        .await
+        .unwrap();
+    assert_eq!(reason, InvalidationReason::Canceled);
+
+    let (ctx2, changes2) = snapshot(&context());
+    let wait_perm = invalidated(
+        changes2,
+        Arc::new(AtomicBool::new(false)),
+        AgentAccessLevel::FsWrite,
+    );
+    invalidate_scope(&ctx2.session_id);
+    let reason2 = tokio::time::timeout(std::time::Duration::from_secs(1), wait_perm)
+        .await
+        .unwrap();
+    assert_eq!(reason2, InvalidationReason::PermissionChanged);
+}

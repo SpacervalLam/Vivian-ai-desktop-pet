@@ -11,11 +11,11 @@ const { sumUsage, tokenTotal, dimensionRows, selectedDays, LEGACY_KEY, routeLabe
   = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
 const catalog = JSON.parse(readFileSync('src-tauri/prompts/routing/task_catalog.json', 'utf8'));
 // 每角色的 companion_* 路由由 `characterTaskCatalog` 按已注册角色动态派生：
-// 未注册任何角色时只有通用 companion 路由，其余路由必须与目录逐条对齐。
+// 未注册任何角色时只有通用 dialogue 路由，其余路由必须与目录逐条对齐。
 assert.deepEqual(
   routeLabelKeys,
   Object.fromEntries([...catalog.tiers, ...catalog.tasks]
-    .filter(({ id }) => !id.startsWith('companion_') || id === 'companion')
+    .filter(({ id }) => !id.startsWith('companion_'))
     .map(({ id, labelKey }) => [id, labelKey])),
   'Every tier and task route uses the shared translated label',
 );

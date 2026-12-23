@@ -612,7 +612,7 @@ impl AugmentReplyService {
                 ChatMessage::system(system_prompt),
                 ChatMessage::user(user_prompt),
             ];
-            match router.generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+            match router.generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
                 .with_character_id(req.char_id.clone())).await {
                 Ok(raw) => {
                     return Self::decode_augment_decision(&raw, req);

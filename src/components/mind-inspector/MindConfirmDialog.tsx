@@ -9,6 +9,7 @@ export interface MindConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
+  initialFocus?: 'cancel' | 'confirm';
 }
 
 export interface MindConfirmDialogProps extends MindConfirmOptions {
@@ -24,18 +25,33 @@ export const MindConfirmDialog: React.FC<MindConfirmDialogProps> = ({
   confirmLabel,
   cancelLabel,
   danger = true,
+  initialFocus = 'confirm',
   onConfirm,
   onCancel,
 }) => {
   const { t } = useTranslation();
+  const messageRef = useRef<HTMLParagraphElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const prevFocus = document.activeElement as HTMLElement | null;
-    confirmBtnRef.current?.focus();
+    (initialFocus === 'cancel' ? cancelBtnRef : confirmBtnRef).current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.isComposing) return;
+      if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        const cancel = cancelBtnRef.current;
+        const confirm = confirmBtnRef.current;
+        const message = messageRef.current;
+        if (!cancel || !confirm) return;
+        const stops = message && message.scrollHeight > message.clientHeight
+          ? [message, cancel, confirm] : [cancel, confirm];
+        const current = stops.findIndex(node => document.activeElement === node);
+        const next = current < 0 ? 0 : (current + (event.shiftKey ? -1 : 1) + stops.length) % stops.length;
+        stops[next].focus();
+      } else if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
         onCancel();
@@ -46,7 +62,7 @@ export const MindConfirmDialog: React.FC<MindConfirmDialogProps> = ({
       window.removeEventListener('keydown', onKeyDown, true);
       prevFocus?.focus?.();
     };
-  }, [open, onCancel]);
+  }, [open, onCancel, initialFocus]);
 
   if (!open) return null;
   const host = getMindPortalRoot();
@@ -72,11 +88,12 @@ export const MindConfirmDialog: React.FC<MindConfirmDialogProps> = ({
             {title}
           </h3>
         )}
-        <p id="mind-confirm-message" className="mind-confirm-message">
+        <p ref={messageRef} tabIndex={-1} id="mind-confirm-message" className="mind-confirm-message">
           {message}
         </p>
         <div className="mind-confirm-actions">
           <button
+            ref={cancelBtnRef}
             type="button"
             className="mind-confirm-btn"
             onClick={onCancel}
@@ -138,10 +155,11 @@ export function useMindConfirm() {
       confirmLabel={pending?.confirmLabel}
       cancelLabel={pending?.cancelLabel}
       danger={pending?.danger ?? true}
+      initialFocus={pending?.initialFocus}
       onConfirm={handleConfirm}
       onCancel={handleCancel}
     />
   );
 
-  return { confirm, dialog };
+  return { confirm, dialog, cancel: handleCancel };
 }

@@ -33,6 +33,30 @@ fn item_to_value(item: &crate::memory::types::MemoryItem) -> Value {
     serde_json::to_value(item).unwrap_or(json!({}))
 }
 
+#[tauri::command]
+pub async fn get_memory_topics(state: State<'_, Arc<AppState>>, character_id: Option<String>)
+    -> Result<Vec<crate::memory::topic_manager::Topic>, String> {
+    let memory = state.get_character(character_id.as_deref())?.brain.memory.clone();
+    memory.topics.list().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_topic_muted(state: State<'_, Arc<AppState>>, character_id: String,
+    topic_id: String, muted: bool) -> Result<bool, String> {
+    let memory = state.get_character(Some(&character_id))?.brain.memory.clone();
+    memory.topics.set_muted(&topic_id, muted).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_topic_memories(state: State<'_, Arc<AppState>>, character_id: Option<String>, topic_id: String)
+    -> Result<Vec<Value>, String> {
+    let memory = state.get_character(character_id.as_deref())?.brain.memory.clone();
+    let ids = memory.topics.memory_ids(&topic_id).map_err(err_str)?;
+    Ok(memory.get_memories_by_ids(&ids).into_iter()
+        .filter(|m| crate::memory::provenance::visible_in_memory_page(&m.metadata))
+        .map(|mut m| { m.embedding = None; item_to_value(&m) }).collect())
+}
+
 /// 原始消息按会话投影，包含尚未 flush 的消息；不读取记忆中的对白副本。
 #[tauri::command]
 pub async fn get_memory_conversations(state: State<'_, Arc<AppState>>, character_id: Option<String>)

@@ -47,7 +47,7 @@ async fn export_complete_api_request_example() {
     config.enable_routing_matrix = true; config.ai.provider = "chat_completions".into();
     config.ai.endpoint = Some(endpoint.clone()); config.ai.api_key = Some("local-example-key".into());
     config.ai.model = "example-main".into(); config.network.proxy_mode = "direct".into();
-    for (task, model) in [("simple_judge", "example-judge"), ("reasoning", "example-reasoning"), ("companion", "example-companion")] {
+    for (task, model) in [("simple_judge", "example-judge"), ("reasoning", "example-reasoning"), ("dialogue", "example-companion")] {
         config.routing_matrix.insert(task.into(), crate::config::manager::TaskRouteConfig {
             provider_type:"chat_completions".into(),model:model.into(),endpoint:endpoint.clone(),
             api_key:"local-example-key".into(),..Default::default()
@@ -70,7 +70,7 @@ async fn export_complete_api_request_example() {
     let intent = AIResponseGenerationRunnable::resolve_contextual_intent(&router,&state,"vivian",None).await.unwrap();
     state.metadata["contextual_intent"] = json!(intent);
     let mut run_config = super::base::RunnableConfig::default();
-    run_config.metadata["task_type"] = json!("companion");
+    run_config.metadata["task_type"] = json!("dialogue");
     let state = prompt.ainvoke(state.to_json(), Some(run_config.clone())).await.unwrap();
     let manager = Arc::new(ToolCallManager::new(tools, ToolUseContext {
         char_id:"vivian".into(),working_directory:workspace.to_string_lossy().to_string(),..Default::default()
@@ -105,7 +105,12 @@ async fn export_companion_evaluation_requests() {
     std::fs::create_dir_all(&output).unwrap();
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/prompt-scenarios.json")).unwrap();
     let mut requests = Vec::new();
-    for character in ["vivian", "nana"] {
+    let mut characters = vec!["vivian", "nana"];
+    if let Some(directory) = std::env::var_os("VIVIAN_PROMPT_EVAL_PACKS") {
+        characters.extend(["deepseek", "chatgpt", "claude"]);
+        multi_turn::install_character_packs(std::path::Path::new(&directory), &characters);
+    }
+    for character in characters {
         let persona = Arc::new(PersonaEngine::new(character).unwrap());
         for case in fixture["scenarios"].as_array().unwrap().iter()
             .filter(|case| matches!(case["group"].as_str(), Some("companion" | "proactive"))
@@ -143,12 +148,12 @@ async fn export_companion_evaluation_requests() {
                 let messages = BehaviorDecider::build_messages(ProactiveTrigger::Spontaneous, &context,
                     language, character, &step,
                     &state.memory_text, "", &history, "", case["state"]["repeat"].as_u64().unwrap_or(0) as u32).unwrap();
-                let request = crate::providers::base::LLMRequest::new(crate::providers::base::TASK_COMPANION, messages.clone()).without_framework_instructions();
+                let request = crate::providers::base::LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages.clone()).without_framework_instructions();
                 (messages, request)
             } else {
                 let built = PipelineState::from_json(step.ainvoke(state.to_json(), None).await.unwrap());
                 let messages = AIResponseGenerationRunnable::dialogue_messages(&built).unwrap();
-                let request = AIResponseGenerationRunnable::build_native_chat_request(crate::providers::base::TASK_COMPANION,
+                let request = AIResponseGenerationRunnable::build_native_chat_request(crate::providers::base::TASK_DIALOGUE,
                     messages.clone(), built.tool_definitions);
                 (messages, request)
             };
@@ -194,7 +199,7 @@ async fn configured_model_dialogue_smoke() {
         let messages = serde_json::from_value(entry["request"]["messages"].clone()).unwrap();
         let tools = entry["request"]["tools"].as_array().unwrap().iter()
             .map(|tool| serde_json::from_value(tool["function"].clone()).unwrap()).collect();
-        let request = crate::providers::base::LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+        let request = crate::providers::base::LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
             .with_tools(tools).without_framework_instructions().with_reasoning(false)
             .with_max_tokens(1000).with_usage_tag("dialogue_eval");
         let result = tokio::time::timeout(std::time::Duration::from_secs(45), router.generate_with_tools(request)).await;

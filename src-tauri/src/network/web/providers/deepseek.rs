@@ -176,15 +176,22 @@ impl DeepSeekProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
+            let raw_body = resp.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &endpoint,
+                &self.options.model,
+                "web_search",
+                status.as_u16(),
+                &raw_body,
+            );
             // 尽量提取 provider 错误详情（网关 5xx/429 常是非 JSON 体，失败则只用状态码）
-            let detail = resp
-                .json::<Value>()
-                .await
+            let detail = serde_json::from_str::<Value>(&raw_body)
                 .ok()
                 .and_then(|v| extract_error_message(&v))
                 .unwrap_or_else(|| format!("DeepSeek API 错误 (HTTP {status})"));
             return Err(WebError::provider_error(DEEPSEEK_ID, detail));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&endpoint, &self.options.model);
 
         let payload = resp.json::<Value>().await.map_err(|e| {
             WebError::provider_error(DEEPSEEK_ID, format!("DeepSeek 返回无法解析的响应体: {e}"))

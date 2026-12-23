@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useComposerPopup } from './useComposerPopup';
 import {
   BookOpen, Brain, ClipboardList, Cpu, Download, FileDiff, GitFork, Globe,
   Goal, History, Maximize2, MessageSquare, Pencil, Plug, Plus, Search, Shield, Terminal, Activity,
@@ -30,42 +31,7 @@ interface Props {
 export default function WorkSlashMenu({ anchor, trigger, options, selected, query, language, onHover, onSelect, onClose }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const [layout, setLayout] = useState<{ left: number; edge: number; width: number; height: number; above: boolean }>();
-
-  useLayoutEffect(() => {
-    const editor = anchor.current;
-    if (!editor) return;
-    const place = () => {
-      const rect = editor.getBoundingClientRect();
-      const margin = 8;
-      const width = Math.max(0, Math.min(480, Math.max(300, rect.width), window.innerWidth - margin * 2));
-      const aboveSpace = rect.top - margin * 2;
-      const belowSpace = window.innerHeight - rect.bottom - margin * 2;
-      const above = aboveSpace >= Math.min(360, belowSpace);
-      const next = {
-        left: Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)),
-        edge: above ? window.innerHeight - rect.top + margin : rect.bottom + margin,
-        width,
-        height: Math.max(0, Math.min(420, above ? aboveSpace : belowSpace)),
-        above,
-      };
-      setLayout(previous => previous && previous.left === next.left && previous.edge === next.edge &&
-        previous.width === next.width && previous.height === next.height && previous.above === next.above ? previous : next);
-    };
-    place();
-    const observer = new ResizeObserver(place);
-    observer.observe(editor);
-    window.addEventListener('resize', place);
-    const onScroll = (event: Event) => {
-      if (event.target !== list.current) place();
-    };
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [anchor]);
+  const layout = useComposerPopup(anchor, list);
 
   useLayoutEffect(() => {
     const closeOutside = (event: PointerEvent) => {

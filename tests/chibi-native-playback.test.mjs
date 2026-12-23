@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
-import { characterAssetPath } from './helpers/character-assets.mjs';
+import { characterAssetPath } from './helpers/character-asset-path.mjs';
 
 const release = process.argv.includes('--release');
 const releaseRoot = release ? 'tmp/character-release/vivian' : 'character-packs/vivian';
@@ -46,12 +46,28 @@ try {
     }
     if (url.pathname.startsWith('/chibi/')) {
       if (release) return route.fulfill({ status: 404 });
-      return route.fulfill({ contentType: 'image/webp', body: await readFile(characterAssetPath('public' + url.pathname)) });
+      const body = await readFile(characterAssetPath('public' + url.pathname)).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      return route.fulfill(body ? { contentType: 'image/webp', body } : { status: 404 });
     }
     return route.fulfill({ contentType: 'text/html', body: `<style>body{margin:0;background:#efedf4}${css}</style><div id="root"></div><script type="module">${js}</script>` });
   });
   await page.goto('http://native-playback.test/?id=vivian');
   await page.waitForFunction(() => window.ready && window.pet.current);
+
+  // Guide flights use the movement handle, including packs with no float atlas.
+  await page.evaluate(async () => {
+    window.stopFlight = await window.pet.current.startVerticalMove();
+    if (!window.stopFlight) throw new Error('Could not start the native float motion');
+  });
+  await page.waitForFunction(() => {
+    const image = document.querySelector('.chibi-pet-native');
+    return image?.src.includes('float-animated.webp') && image.naturalWidth > 0;
+  }, undefined, { timeout: 5000 });
+  await page.evaluate(() => window.stopFlight());
+  await page.waitForFunction(() => !document.querySelector('.chibi-pet-native'));
 
   await page.locator('.chibi-pose-blink[data-artwork-ready="true"]').waitFor({ state: 'attached' });
   const blink = await page.evaluate(() => {

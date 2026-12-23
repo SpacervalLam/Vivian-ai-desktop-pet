@@ -22,8 +22,13 @@ use serde::Serialize;
 pub async fn git_changed_files(
     working_directory: String,
     scope: String,
+    target: Option<String>,
 ) -> Result<crate::utils::git_changes::ChangesSnapshot, String> {
     tokio::task::spawn_blocking(move || {
+        if matches!(scope.as_str(), "commit" | "base") {
+            return crate::utils::git_changes::history::changes(&working_directory, &scope,
+                target.as_deref().unwrap_or_default());
+        }
         crate::utils::git_changes::changes(&working_directory, &scope)
     })
     .await
@@ -35,9 +40,33 @@ pub async fn git_file_diff(
     working_directory: String,
     path: String,
     scope: String,
+    target: Option<String>,
 ) -> Result<crate::utils::git_changes::FileDiff, String> {
     tokio::task::spawn_blocking(move || {
+        if matches!(scope.as_str(), "commit" | "base") {
+            return crate::utils::git_changes::history::diff(&working_directory, &path, &scope,
+                target.as_deref().unwrap_or_default());
+        }
         crate::utils::git_changes::diff(&working_directory, &path, &scope)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_apply_review(
+    working_directory: String,
+    path: String,
+    scope: String,
+    action: String,
+    revision: String,
+    hunk: Option<usize>,
+    confirmed: bool,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::utils::git_changes::actions::apply(
+            &working_directory, &path, &scope, &action, &revision, hunk, confirmed,
+        )
     })
     .await
     .map_err(|e| e.to_string())?

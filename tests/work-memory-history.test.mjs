@@ -75,7 +75,7 @@ let loadActiveModel = async () => 'global-model';
 const selectionContext = {
   deletedSessionIds: { current: new Set() },
   useCallback: callback => callback, sessionSelection: { current: 0 },
-  switchComposerDraft: () => {},
+  switchComposerDraft: () => {}, switchPreview: () => {},
   loadActiveModelId: () => loadActiveModel(),
   invoke: async (_, { sessionId }) => new Promise((resolve, reject) => pending.set(sessionId, { resolve, reject })),
   setSessions: updater => { rows = updater(rows); }, setActiveId: id => { selectedId = id; },

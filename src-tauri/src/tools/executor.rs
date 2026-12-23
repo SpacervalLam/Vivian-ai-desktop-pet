@@ -96,16 +96,32 @@ pub fn update_runtime_config(cfg: &ToolRuntimeConfig) {
 }
 
 /// 读取当前运行时配置快照
-fn current_runtime_config() -> ToolRuntimeConfig {
+pub(crate) fn current_runtime_config() -> ToolRuntimeConfig {
     RUNTIME_CONFIG.read().clone()
 }
 
-pub(crate) fn text_page_budget(requested: usize) -> usize {
+const WORK_TEXT_PAGE_MAX_CHARS: usize = 12_000;
+const WORK_TEXT_PAGE_ENVELOPE_BUDGET: usize = 16_000;
+
+pub(crate) fn text_page_budget_for(requested: usize, is_work_agent: bool) -> usize {
     let budget = current_runtime_config().max_result_chars;
-    // Stay below the conversation's soft-trim threshold as well as the executor budget.
     if budget == 0 { return requested; }
+    if is_work_agent {
+        // 工作智能体拥有大上下文且历史投影会完整保留分页回执；
+        // 放宽单页上限，避免 5k~10k 的报告/列表被迫拆成 4~6 页拉爆轮次。
+        return requested.min(WORK_TEXT_PAGE_MAX_CHARS);
+    }
+    // 陪伴侧仍低于会话 soft-trim 阈值及执行器预算。
     let page_envelope_budget = budget.min(2800);
     requested.min(page_envelope_budget.saturating_sub(1000).max(100))
+}
+
+fn effective_result_budget(tool_name: &str, max_chars: usize, is_work_agent: bool) -> usize {
+    if is_work_agent && max_chars > 0 && matches!(tool_name, "read_file" | "read_spilled_result") {
+        max_chars.max(WORK_TEXT_PAGE_ENVELOPE_BUDGET)
+    } else {
+        max_chars
+    }
 }
 
 /// 会话级工具放行列表（内存态，应用重启后重置）
@@ -153,9 +169,53 @@ fn action_key(tool:&str,args:&Value,ctx:&ToolUseContext)->ActionKey {
     let version = APPROVED_TOOL_REVISION.try_with(|revision| *revision).ok().flatten();
     (approval_key(family,ctx),format!("{}:{version:?}:{target}",ctx.policy_epoch))
 }
+/// Only an explicit session grant covers a new observation question or scroll
+/// position. Keep the capture region, output destinations and window identity.
+fn grant_key(tool: &str, args: &Value, ctx: &ToolUseContext) -> ActionKey {
+    if ctx.session_id.is_empty() || ctx.subagent_depth != 0 || ctx.unattended {
+        return action_key(tool, args, ctx);
+    }
+    let transient: &[&str] = match tool {
+        "take_screenshot" if args["save"] != true && args["copy_to_clipboard"] != true => &["question"],
+        "computer_action" if args["action"] == "scroll"
+            && args["window"]["pid"].as_u64().is_some_and(|pid| pid > 0)
+            && args["window"]["id"].as_i64().is_some_and(|id| id != 0) =>
+                &["screenshot_id", "x", "y", "steps", "element_index"],
+        _ => return action_key(tool, args, ctx),
+    };
+    let mut scope = args.clone();
+    if let Some(fields) = scope.as_object_mut() {
+        for key in transient { fields.remove(*key); }
+    }
+    let (owner, target) = action_key(tool, &scope, ctx);
+    (owner, format!("interactive:{}:{target}", ctx.channel))
+}
+
+fn task_input(tool: &str, args: &Value) -> bool {
+    (tool == "computer_action" && args["action"] != "scroll")
+        || matches!(tool, "click_mouse" | "type_text" | "hotkey")
+        || tool == "global_input"
+}
+
+async fn reviewed_input_scope(tool: &str, args: &Value, ctx: &ToolUseContext) -> Option<String> {
+    use crate::desktop_native::{Action, Request};
+    if tool != "computer_action" || ctx.unattended || ctx.subagent_depth != 0 { return None; }
+    let action: Action = serde_json::from_value(args.clone()).ok()?;
+    if !action.routine_input() { return None; }
+    let window = action.window?;
+    let review = crate::desktop_native::request(format!("{}:{}", ctx.char_id, ctx.session_id),
+        Request::ReviewInput(action), super::builtin::desktop_runtime::config()).await.ok()?;
+    if review.data != true { return None; }
+    let revision = APPROVED_TOOL_REVISION.try_with(|v| *v).ok().flatten();
+    Some(serde_json::json!([approval_key(tool, ctx), ctx.channel, ctx.policy_epoch, revision,
+        window.pid, window.id, args["observe_after"].as_bool().unwrap_or(true),
+        args["include_screenshot"].as_bool().unwrap_or(true), args["include_text"].as_bool().unwrap_or(true)]).to_string())
+}
+
 fn is_action_allowed(tool:&str,args:&Value,ctx:&ToolUseContext)->bool {
+    if task_input(tool, args) { return false; }
     !crate::plugin_advisor_contract::needs_concrete_preview(tool)
-        && (is_session_allowed(tool,ctx) || ACTION_GRANTS.read().contains(&action_key(tool,args,ctx)))
+        && (is_session_allowed(tool,ctx) || ACTION_GRANTS.read().contains(&grant_key(tool,args,ctx)))
 }
 
 /// 把 `Value` 序列化为紧凑 JSON 字符串，失败时回退到 String 化
@@ -164,12 +224,13 @@ fn value_to_compact_string(v: &Value) -> String {
 }
 
 /// 已知的大结果形态各自保留可读证据；识别不了的再统一走预览 + spill。
-fn compact_known_result(tool_name: &str, data: Value, max_chars: usize) -> Option<Value> {
+fn compact_known_result(tool_name: &str, data: Value, max_chars: usize, is_work_agent: bool) -> Option<Value> {
     match tool_name {
         "web_search" | "read_content" => return Some(compact_web_evidence(data, max_chars)),
         "tool_search" => return compact_tool_search(&data, max_chars),
         "read_file" | "read_spilled_result" => {
-            if let Some(page) = compact_text_page(data.clone(), max_chars.min(2800)) {
+            let page_cap = if is_work_agent { max_chars } else { max_chars.min(2800) };
+            if let Some(page) = compact_text_page(data.clone(), page_cap) {
                 return Some(page);
             }
         }
@@ -183,8 +244,15 @@ fn compact_known_result(tool_name: &str, data: Value, max_chars: usize) -> Optio
     compact_process_output(data, max_chars)
 }
 
-/// Keep whole schema entries. If even one cannot fit, use the normal spill path.
+/// Preserve the discovery list even when the first schema exceeds the budget.
 fn compact_tool_search(data: &Value, max_chars: usize) -> Option<Value> {
+    // standard_success wraps the actual search payload under data.
+    if let Some(payload) = data.get("data").filter(|v| v.get("matches").is_some()) {
+        let mut envelope = serde_json::json!({"success": true, "data": null});
+        let overhead = envelope.to_string().chars().count() - 4;
+        envelope["data"] = compact_tool_search(payload, max_chars.checked_sub(overhead)?)?;
+        return Some(envelope);
+    }
     let block = data.get("functions_block")?.as_str()?;
     let names = data.get("matches")?.as_array()?;
     let mut result = serde_json::json!({
@@ -199,16 +267,19 @@ fn compact_tool_search(data: &Value, max_chars: usize) -> Option<Value> {
         .filter(|line| line.starts_with("<function>") && line.ends_with("</function>"))
         .collect();
     if entries.len() != names.len() {
-        return None;
+        entries.clear();
     }
-    while entries.len() > 1 {
-        entries.pop();
+    while entries.pop().is_some() {
         result["functions_block"] = Value::String(format!(
             "<functions>\n{}\n</functions>", entries.join("\n")
         ));
         if result.to_string().chars().count() <= max_chars {
             return Some(result);
         }
+    }
+    let minimal = serde_json::json!({"matches": names, "_truncated": true});
+    if minimal.to_string().chars().count() <= max_chars {
+        return Some(minimal);
     }
     None
 }
@@ -221,6 +292,10 @@ fn compact_tool_search(data: &Value, max_chars: usize) -> Option<Value> {
 ///
 /// `max_chars == 0` 表示不限制（设置中填 -1）：跳过预算检查原样返回。
 fn enforce_result_budget(tool_name: &str, data: Value, max_chars: usize) -> Value {
+    enforce_result_budget_for(tool_name, data, max_chars, false)
+}
+
+fn enforce_result_budget_for(tool_name: &str, data: Value, max_chars: usize, is_work_agent: bool) -> Value {
     if max_chars == 0 {
         return data;
     }
@@ -228,7 +303,7 @@ fn enforce_result_budget(tool_name: &str, data: Value, max_chars: usize) -> Valu
     if serialized.chars().count() <= max_chars {
         return data;
     }
-    if let Some(compact) = compact_known_result(tool_name, data.clone(), max_chars) {
+    if let Some(compact) = compact_known_result(tool_name, data.clone(), max_chars, is_work_agent) {
         return compact;
     }
     let preview: String = serialized.chars().take(max_chars).collect();
@@ -333,7 +408,7 @@ fn remember_confirmation(tool: &str, args: &Value, response: ConfirmationRespons
         ACTION_DENIALS.write().insert(action_key(tool,args,ctx));
         return;
     }
-    if response != ConfirmationResponse::AllowAlways || crate::plugin_advisor_contract::needs_concrete_preview(tool) {
+    if task_input(tool, args) || response != ConfirmationResponse::AllowAlways || crate::plugin_advisor_contract::needs_concrete_preview(tool) {
         return;
     }
     if tool == "open_application" {
@@ -341,7 +416,7 @@ fn remember_confirmation(tool: &str, args: &Value, response: ConfirmationRespons
             super::trust::add_trusted_app(app);
         }
     } else {
-        ACTION_GRANTS.write().insert(action_key(tool,args,ctx));
+        ACTION_GRANTS.write().insert(grant_key(tool,args,ctx));
     }
 }
 
@@ -525,9 +600,25 @@ pub fn get_tool_timeout(tool_name: &str) -> Duration {
     )
 }
 
+/// Classify historical calls before scheduling them or checking their permissions.
+pub(super) fn dispatch_name<'a>(tool_name: &'a str, arguments: &Value) -> &'a str {
+    match tool_name {
+        "computer_state" if matches!(arguments["action"].as_str(),
+            Some("global_click" | "global_type" | "global_hotkey")) => "global_input",
+        _ => tool_name,
+    }
+}
+
+#[test]
+fn legacy_writes_use_the_destination_tool_before_scheduling() {
+    use serde_json::json;
+    assert_eq!(dispatch_name("computer_state", &json!({"action":"global_click"})), "global_input");
+    assert_eq!(dispatch_name("computer_state", &json!({"action":"observe"})), "computer_state");
+}
+
 /// Repair unique name differences while preserving exact keys and ambiguous input.
 fn normalize_arguments(tool: &dyn super::types::Tool, arguments: Value) -> Value {
-    super::arguments::normalize_tool_arguments(&tool.parameters_schema(), arguments)
+    super::arguments::normalize_tool_arguments(&tool.parameters_schema(), arguments, tool.is_read_only())
 }
 
 /// 执行工具调用 - 完整的执行管线
@@ -566,6 +657,8 @@ pub(crate) async fn execute_bound_tool_use(
     if crate::pipeline::execution_control::interrupted() {
         return ToolResult::standard_error("A newer user input or stop request invalidated this decision", Some("ExecutionInterrupted"), None);
     }
+    // Never reuse a bound work approval for a different implementation.
+    let tool_name = dispatch_name(tool_name, &arguments);
     let resolved = tool_system.find_tool_versioned(tool_name);
     if let Some((expected, _)) = work {
         if !resolved.as_ref().is_some_and(|(current, _)| Arc::ptr_eq(current, expected)) {
@@ -596,8 +689,12 @@ pub(crate) async fn execute_bound_tool_use(
     let revision = work.and(resolved.as_ref().map(|(_, revision)| *revision));
     let outcome = tokio::select! {
         biased;
-        _ = super::access::invalidated(permission_changes, executing, context.access_level.unwrap_or(AgentAccessLevel::FsWrite)) => Ok(ToolResult::standard_error(
-            "权限已热切换，旧授权已失效；请按当前权限继续。正在执行的操作可能已有部分结果，勿盲目重复写入。", Some("PermissionChanged"), None)),
+        reason = super::access::invalidated(permission_changes, executing, context.access_level.unwrap_or(AgentAccessLevel::FsWrite)) => Ok(match reason {
+            super::access::InvalidationReason::Canceled => ToolResult::standard_error(
+                "操作已被用户取消。", Some("Canceled"), None),
+            super::access::InvalidationReason::PermissionChanged => ToolResult::standard_error(
+                "权限已热切换，旧授权已失效；请按当前权限继续。正在执行的操作可能已有部分结果，勿盲目重复写入。", Some("PermissionChanged"), None),
+        }),
         result = std::panic::AssertUnwindSafe(APPROVED_TOOL_REVISION.scope(revision, execute_tool_use_inner(
             tool_name, arguments, tool_system, context, can_use_tool, &mut observed.trace, resolved, work,
         ))).catch_unwind() => result,
@@ -683,8 +780,25 @@ async fn execute_tool_use_inner(
         }
     };
 
+    let mut arguments = normalize_arguments(tool.as_ref(), arguments);
+    if let Some(action) = super::builtin::legacy_action(tool_name, tool.name()) {
+        let Some(fields) = arguments.as_object_mut() else {
+            return ToolResult::standard_error("Expected an object of tool arguments", Some("InvalidArguments"), None);
+        };
+        if fields.get("action").is_some_and(|v| !v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case(action))) {
+            return ToolResult::standard_error("Action conflicts with legacy tool name", Some("InvalidAction"), None);
+        }
+        if tool.name() == "local_audio" && !fields.contains_key("path") {
+            if let Some(path) = fields.remove("track_id") { fields.insert("path".into(), path); }
+        }
+        fields.insert("action".into(), Value::from(action));
+    }
     let tool_name = tool.name();
     trace.phase = "availability";
+    if crate::desktop_guide::guided_turn() && (tool_name != "computer_state"
+        || !matches!(arguments["action"].as_str(), Some("list" | "observe" | "guide"))) {
+        return ToolResult::standard_error("桌宠引导仅可观察和标记，请等待用户操作。", Some("GuideOnly"), None);
+    }
     if !tool.is_read_only() && !crate::spoken_turn::allows_execution(&context.char_id) {
         return ToolResult::standard_error("本轮广播没有分配该操作给当前角色。", Some("SpokenTurnNotAssigned"), None);
     }
@@ -713,7 +827,7 @@ async fn execute_tool_use_inner(
     {
         dependencies.push("work_delegate");
     }
-    if let Some(dependency) = dependencies.into_iter().find(|name| tool_system.is_tool_disabled(name, agent_side)) {
+    if let Some(dependency) = dependencies.iter().copied().find(|name| tool_system.is_tool_disabled(name, agent_side)) {
         return ToolResult::standard_error(&format!("{tool_name} 依赖的 {dependency} 已在本侧禁用，无法执行。"), Some("DependencyDisabled"), None);
     }
     if tool_system.is_tool_disabled(tool_name, agent_side) {
@@ -760,11 +874,6 @@ async fn execute_tool_use_inner(
         );
     }
 
-    // 1.1 记录工具调用时间戳（用于 ToolScene::from_full_context 判定 Chat/Task 场景）
-    tool_system.record_tool_call();
-
-    // 1.5 参数名归一化（LLM 经常用错参数名，如 app_path → application）
-    let mut arguments = normalize_arguments(tool.as_ref(), arguments);
     // Resolve built-in file arguments before validation, sandbox, hooks and permissions
     // so every stage (including read-only mounts) checks the same path that is used.
     let path_key = match tool_name {
@@ -805,6 +914,7 @@ async fn execute_tool_use_inner(
         .sandbox
         .check_tool_safety(if tool.is_custom() { "run_command" } else { tool_name }, &validated_args, Some(context));
     let mut action_confirmed = false;
+    let mut check_input_target = false;
     if !safety.allowed {
         if safety.requires_confirmation {
             let bounded_file = context.is_work_agent() && matches!(tool_name, "write_file" | "edit_file")
@@ -937,6 +1047,14 @@ async fn execute_tool_use_inner(
             super::types::PermissionResult::ask("请审核本次能力创建/安装的完整内容后确认")
         } else { permission };
 
+        let input = task_input(tool_name, &validated_args);
+        let task_scope = if input && permission.requires_confirmation() && !action_confirmed {
+            reviewed_input_scope(tool_name, &validated_args, context).await
+        } else { None };
+        if task_scope.as_ref().is_some_and(|key| context.input_grants.lock().contains(key)) {
+            action_confirmed = true;
+            check_input_target = true;
+        }
         if permission.requires_confirmation() && !action_confirmed && !is_action_allowed(tool_name, &validated_args, context) {
             if context.subagent_depth > 0 && !is_action_allowed(tool_name, &validated_args, context) {
                 return ToolResult::standard_error("子任务需要新的用户授权，请交回主智能体确认。", Some("ParentApprovalRequired"), None);
@@ -974,7 +1092,11 @@ async fn execute_tool_use_inner(
                 } else {
                     // 通过 Tauri 事件向前端请求三态确认
                     let (risk_level, reason) = confirmation_info(tool_name, &validated_args);
-                    let scope = if tool_name == "open_application" {
+                    let scope = if task_scope.is_some() {
+                        "task"
+                    } else if input {
+                        "once"
+                    } else if tool_name == "open_application" {
                         "persistent"
                     } else {
                         "session"
@@ -1001,7 +1123,14 @@ async fn execute_tool_use_inner(
                             // 仅批准当前参数的这一次调用，不扩大为同类工具会话授权。
                         }
                         Some(ConfirmationResponse::AllowAlways) => {
-                            remember_confirmation(tool_name, &validated_args, ConfirmationResponse::AllowAlways, context);
+                            if let Some(key) = task_scope {
+                                context.input_grants.lock().insert(key);
+                                check_input_target = true;
+                            } else if !input {
+                                remember_confirmation(tool_name, &validated_args, ConfirmationResponse::AllowAlways, context);
+                            } else {
+                                return ToolResult::standard_error("此操作必须单独确认", Some("PermissionRequired"), None);
+                            }
                         }
                         Some(ConfirmationResponse::Deny) => {
                             remember_confirmation(tool_name,&validated_args,ConfirmationResponse::Deny,context);
@@ -1093,24 +1222,32 @@ async fn execute_tool_use_inner(
     if crate::pipeline::execution_control::interrupted() {
         return ToolResult::standard_error("A newer user input or stop request invalidated this decision", Some("ExecutionInterrupted"), None);
     }
-    if work.is_some() && (!tool_system.find_tool(tool_name).is_some_and(|current| Arc::ptr_eq(&current, &tool))
-        || tool_system.is_tool_disabled(tool_name, agent_side)) {
+    // Settings can change while either side waits for an approval.
+    if tool_system.is_tool_disabled(tool_name, agent_side)
+        || dependencies.iter().any(|name| tool_system.is_tool_disabled(name, agent_side)) {
+        return ToolResult::standard_error("工具或依赖在确认期间被禁用，操作已取消。", Some("PermissionChanged"), None);
+    }
+    if context.access_level.is_none() && access_level != current_runtime_config().access_level {
+        return ToolResult::standard_error("访问级别已变化，请重新发起操作。", Some("PermissionChanged"), None);
+    }
+    if work.is_some() && !tool_system.find_tool(tool_name).is_some_and(|current| Arc::ptr_eq(&current, &tool)) {
         return changed_tool();
     }
     // Caches never bypass the current permission, hook or policy gates.
     trace.phase = "cache";
     let cacheable = tool.is_read_only() && tool.is_cacheable();
-    let cache_scope = cacheable.then(|| {
+    let cache_key = cacheable.then(|| {
         let mut caller = serde_json::to_value(context).expect("serializable tool context");
         caller.as_object_mut().unwrap().remove("timestamp");
-        serde_json::json!({
+        let scope = serde_json::json!({
             "caller": caller, "registry_revision": registry_revision,
             "epoch": tool_system.cache.generation(),
             "access_level": access_level.as_str(), "max_result_chars": runtime_cfg.max_result_chars,
-        })
+        });
+        super::cache::CacheKey::new(tool_name, &validated_args, Some(&scope))
     });
-    let cached = cache_scope.as_ref().and_then(|scope| {
-        tool_system.cache.get_scoped(tool_name, &validated_args, scope)
+    let cached = cache_key.as_ref().and_then(|key| {
+        tool_system.cache.lookup_key(key)
             .and_then(|value| serde_json::from_value::<ToolResult>(value).ok())
     });
     trace.cache_hit = cached.is_some();
@@ -1136,7 +1273,10 @@ async fn execute_tool_use_inner(
             }
         }
         trace.executing.store(true, std::sync::atomic::Ordering::Release);
-        let outcome = tokio::time::timeout(timeout, tool.call(validated_args.clone(), context)).await;
+        let checked_context = check_input_target.then(|| ToolUseContext {
+            check_input_target: true, ..context.clone()
+        });
+        let outcome = tokio::time::timeout(timeout, tool.call(validated_args.clone(), checked_context.as_ref().unwrap_or(context))).await;
         drop(mutation);
         match outcome {
             Ok(result) => result,
@@ -1149,8 +1289,9 @@ async fn execute_tool_use_inner(
         }
     };
     trace.phase = "result";
+    let result_budget = effective_result_budget(tool_name, runtime_cfg.max_result_chars, context.is_work_agent());
     if let Some(data) = result.data.take() {
-        result.data = Some(enforce_result_budget(tool_name, data, runtime_cfg.max_result_chars));
+        result.data = Some(enforce_result_budget_for(tool_name, data, result_budget, context.is_work_agent()));
     }
     if result.success && tool.signals_goal_completion() { result.goal_completed = true; }
     if let (Some(effect), Some(_dispatch)) = (effect, effect_dispatch) {
@@ -1165,8 +1306,8 @@ async fn execute_tool_use_inner(
     // Closures and image parts cannot survive JSON serialization; always execute those tools.
     if cacheable && !trace.cache_hit && result.success
         && result.context_modifier.is_none() && result.images.is_none() {
-        if let (Some(scope), Ok(payload)) = (cache_scope.as_ref(), serde_json::to_value(&result)) {
-            tool_system.cache.set_scoped(tool_name, &validated_args, scope, payload);
+        if let (Some(key), Ok(payload)) = (cache_key, serde_json::to_value(&result)) {
+            tool_system.cache.insert_key(key, payload, None);
         }
     }
 
@@ -1208,7 +1349,7 @@ async fn execute_tool_use_inner(
         };
         if let Some(pe) = policy_ctx.emit_waterfall(pe).await {
             if let Some(mut rewritten) =
-                pe.into_result(current_runtime_config().max_result_chars)
+                pe.into_result(result_budget)
             {
                 // 保留 goal_completed 语义，避免 post 改写破坏任务完成判定
                 rewritten.goal_completed = rewritten.success && result.goal_completed;
@@ -1264,7 +1405,7 @@ pub async fn execute_tool_calls_parallel(
     let mut results = Vec::with_capacity(calls.len());
     let mut reads = Vec::new();
     for (name, args) in calls {
-        if tool_system.find_tool(&name).is_some_and(|tool| tool.is_read_only()) {
+        if tool_system.find_tool(dispatch_name(&name, &args)).is_some_and(|tool| tool.is_read_only()) {
             reads.push((name, args));
         } else {
             flush_reads(&mut reads, &mut results, &tool_system, &context, &can_use_tool).await;
@@ -1304,6 +1445,16 @@ mod paged_budget_tests {
         assert!(compact.to_string().chars().count()<=1200);
     }
     use serde_json::json;
+
+    #[test]
+    fn music_tool_search_preserves_wrapped_matches_after_truncation() {
+        let names = json!(["media_control", "computer_state", "computer_action"]);
+        let data = json!({"success":true, "data":{"matches": names,
+            "functions_block": format!("<functions>\n<function>{}</function>\n</functions>", "x".repeat(7000))}});
+        let compact = enforce_result_budget("tool_search", data, 200);
+        assert_eq!(compact["data"]["matches"], names);
+        assert!(compact.to_string().chars().count() <= 200);
+    }
 
     #[test]
     fn tool_search_preserves_names_and_only_complete_entries() {
@@ -1445,6 +1596,51 @@ mod initiative_confirmation_tests {
         assert_eq!(records.len(), 1);
         assert!(!records[0].success);
         assert_eq!(records[0].phase, "sandbox");
+    }
+
+    #[test]
+    fn task_input_is_not_a_session_grant() {
+        let ctx = ToolUseContext::default().with_session_id("task-test");
+        let other = ToolUseContext::default().with_session_id("task-test");
+        ctx.input_grants.lock().insert("window".into());
+        assert!(ctx.clone().input_grants.lock().contains("window"));
+        assert!(other.input_grants.lock().is_empty());
+        for action in ["click", "key", "type", "set_value", "secondary"] {
+            let args = serde_json::json!({"action":action});
+            remember_confirmation("computer_action", &args, ConfirmationResponse::AllowAlways, &ctx);
+            assert!(!is_action_allowed("computer_action", &args, &ctx));
+        }
+    }
+
+    #[test]
+    fn session_grants_cover_only_equivalent_interactive_observations() {
+        use serde_json::json;
+        let ctx = ToolUseContext::default().with_session_id(uuid::Uuid::new_v4().to_string());
+        let shot = json!({"question":"first", "region":{"x":0,"y":0,"width":60,"height":30}});
+        let mut next = shot.clone();
+        next["question"] = json!("second");
+        remember_confirmation("take_screenshot", &shot, ConfirmationResponse::AllowOnce, &ctx);
+        assert!(!is_action_allowed("take_screenshot", &next, &ctx));
+        remember_confirmation("take_screenshot", &shot, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(is_action_allowed("take_screenshot", &next, &ctx));
+        assert!(!is_action_allowed("take_screenshot", &next, &ctx.clone().with_channel("remote")));
+        assert!(!is_action_allowed("take_screenshot", &json!({}), &ctx));
+        for (field, value) in [("save",json!(true)), ("analyze",json!(false)), ("copy_to_clipboard",json!(true))] {
+            let mut changed = next.clone();
+            changed[field] = value;
+            assert!(!is_action_allowed("take_screenshot", &changed, &ctx));
+        }
+        let mut scroll = json!({"action":"scroll","window":{"pid":5,"id":9},"x":3,"y":1,"steps":2,"screenshot_id":"old"});
+        remember_confirmation("computer_action", &scroll, ConfirmationResponse::AllowAlways, &ctx);
+        scroll["screenshot_id"] = json!("fresh");
+        scroll["steps"] = json!(-4);
+        assert!(is_action_allowed("computer_action", &scroll, &ctx));
+        assert!(!is_action_allowed("computer_action", &scroll, &ctx.clone().with_session_id("other")));
+        for (field, value) in [("window",json!({"pid":5,"id":10})),("action",json!("click")),("include_text",json!(false))] {
+            let mut changed = scroll.clone();
+            changed[field] = value;
+            assert!(!is_action_allowed("computer_action", &changed, &ctx));
+        }
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use vivian_lib::character_packages;
+
 #[path = "../src/chat_partner_memory.rs"]
 mod chat_partner_memory;
 #[path = "../src/chat_partner_policy.rs"]

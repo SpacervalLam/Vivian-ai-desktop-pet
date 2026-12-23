@@ -4,3 +4,10 @@ export { conversationThreads, sharedEventTimeline, isMemorySummary, isVisibleMem
 export { splitActionText } from './utils/ActionText';
 
 export { registerCharacters } from './characters';
+
+import { factEventLabel, type MemoryRecord } from './components/mind-inspector/pages/memoryPresentation';
+import { recordText } from './i18n/records.js';
+export function factEventText(item: MemoryRecord, now?: Date) {
+  const key = factEventLabel(item, now);
+  return key ? recordText(key.slice('records.'.length)) : '';
+}

@@ -38,6 +38,8 @@ const bridge = await readFile(source('tools/builtin/work_agent_tools.rs'), 'utf8
 const bridgeHelpers = bridge.slice(bridge.indexOf('fn latest_work_summary('), bridge.indexOf('// ===== delegate_to_work_agent'));
 const proactive = await readFile(source('proactive/mod.rs'), 'utf8');
 const delivery = proactive.slice(proactive.indexOf('    fn push_action(&self,'), proactive.indexOf('    /// 推进触发器冷却时间'));
+const actionHelpers = proactive.match(/    fn (?:is_solicited|is_unprompted)\([\s\S]*?\n    \}/g);
+const contactAllows = proactive.match(/    fn contact_allows\([\s\S]*?\n    \}/)?.[0];
 const actionAdmission = proactive.match(/    fn allows_contact\([\s\S]*?\n    \}/)?.[0];
 const attention = await readFile(source('world/attention.rs'), 'utf8');
 const contactWindow = attention.match(/#\[derive\(Clone, Copy, Debug, PartialEq, Eq\)\]\r?\npub\(crate\) enum ContactWindow[\s\S]*?\n\}(?=\r?\n\r?\nfn contact_window)/)?.[0];
@@ -61,6 +63,7 @@ pub mod error {
  impl std::fmt::Display for VivianError { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { write!(f,"{:?}",self) } }
  pub type VivianResult<T> = Result<T,VivianError>;
 }
+#[path="${source('providers/usage_store.rs')}"] mod usage_store;
 pub mod utils {
  pub mod path {
   pub fn get_user_data_dir()->std::path::PathBuf { std::env::var("VIVIAN_ACTIVITY_TEST_DATA").unwrap().into() }
@@ -182,7 +185,7 @@ pub mod delivery_fixture {
  use parking_lot::RwLock;
  #[derive(Debug,Copy,Clone,PartialEq)] enum DeliveryChannel { Bubble }
  #[derive(Clone)] struct ProactiveAction {work_notice_id:Option<String>,wakeup_id:Option<String>,content:String,delivery_channel:DeliveryChannel,trigger:String,attention_evidence_at:Option<f64>}
- impl ProactiveAction { ${actionAdmission} }
+ impl ProactiveAction { ${actionHelpers.join(' ')} ${actionAdmission} }
  struct OutboxRecord { action: ProactiveAction, state: String, attempts: u32, not_before: f64, error: Option<String> }
  fn outbox_pending_state()->String{"pending".into()}
  fn outbox_key(action:&ProactiveAction)->String{action.content.clone()}
@@ -195,17 +198,18 @@ pub mod delivery_fixture {
   attention_day:String,attention_count_today:u32,attention_window_start:f64,attention_delivered_window:u32,attention_responded_window:u32}
  #[derive(Clone)] struct ProactiveConfig {backoff_max_level:u32,attention_budget_enabled:bool,attention_daily_min:u32,attention_daily_max:u32}
  #[derive(Default)] struct Learner(std::sync::atomic::AtomicUsize);
- impl Learner {fn record_trigger_fired(&self,_:ProactiveTrigger){self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}}
+ impl Learner {fn delivered_in(&self,_:ProactiveTrigger,_:&str){self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}}
  struct Personal; impl Personal {fn contact_allowed(&self,_:&str)->bool{true}}
  struct Mind {personal:Personal}
- struct Orchestrator {mind:RwLock<Option<Mind>>,pending_messages:RwLock<Vec<OutboxRecord>>,recent_sent_contents:RwLock<Vec<(String,DeliveryChannel)>>,config:RwLock<ProactiveConfig>,state:RwLock<ProactiveState>,preference_learner:Learner,speech_desire:RwLock<f64>,char_id:String,contact:RwLock<ContactWindow>,drained_attempts:RwLock<std::collections::HashMap<String,u32>>}
- impl Default for Orchestrator {fn default()->Self {Self{mind:RwLock::new(None),pending_messages:RwLock::new(vec![]),recent_sent_contents:RwLock::new(vec![]),
+ struct Orchestrator {last_app_category:RwLock<String>,mind:RwLock<Option<Mind>>,pending_messages:RwLock<Vec<OutboxRecord>>,recent_sent_contents:RwLock<Vec<(String,DeliveryChannel)>>,config:RwLock<ProactiveConfig>,state:RwLock<ProactiveState>,preference_learner:Learner,speech_desire:RwLock<f64>,char_id:String,contact:RwLock<ContactWindow>,drained_attempts:RwLock<std::collections::HashMap<String,u32>>}
+ impl Default for Orchestrator {fn default()->Self {Self{last_app_category:Default::default(),mind:RwLock::new(None),pending_messages:RwLock::new(vec![]),recent_sent_contents:RwLock::new(vec![]),
   config:RwLock::new(ProactiveConfig{backoff_max_level:5,attention_budget_enabled:false,attention_daily_min:2,attention_daily_max:5}),
   state:Default::default(),preference_learner:Learner::default(),speech_desire:RwLock::new(0.9),char_id:"test".into(),
   contact:RwLock::new(ContactWindow::Open),drained_attempts:Default::default()}}}
  ${dedupThreshold}
  ${dedup}
  impl Orchestrator {
+  ${contactAllows}
   // This adapter has no DialogueManager; owned history is empty, as in production without one.
   fn recent_own_utterances(&self,_:f64)->Vec<String>{Vec::new()}
   fn contact_window(&self)->ContactWindow{*self.contact.read()}

@@ -284,16 +284,16 @@ mod tests {
     fn donor_selection_requires_a_configured_entry_with_the_same_model() {
         let entries = [
             ("work_agent", ""),
-            ("companion", "model-a"),
+            ("dialogue", "model-a"),
             ("judge", "model-a"),
             ("memory", "model-b"),
         ];
-        assert_eq!(donor_task(entries, "model-a", "work_agent"), Some("companion"));
+        assert_eq!(donor_task(entries, "model-a", "work_agent"), Some("dialogue"));
         assert_eq!(donor_task(entries, "model-b", "work_agent"), Some("memory"));
         assert_eq!(donor_task(entries, "missing", "work_agent"), None);
         assert_eq!(donor_task(entries, "  ", "work_agent"), None);
         // 目标条目自身不能当模板，空模型也不算。
-        assert_eq!(donor_task(entries, "model-a", "companion"), Some("judge"));
+        assert_eq!(donor_task(entries, "model-a", "dialogue"), Some("judge"));
         assert_eq!(donor_task([("work_agent", "")], "model-a", "work_agent"), None);
     }
 

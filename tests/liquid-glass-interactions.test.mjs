@@ -14,14 +14,14 @@ const built = await build({
       <label className="phone-app-search phone-liquid-glass"><input placeholder="Search"/></label>
       <div className="phone-home-dock phone-liquid-glass"><button className="phone-app"><span className="phone-app-art">LINE</span></button><button className="phone-app"><span className="phone-app-art">Settings</span></button></div>
       <div className="chat-app-navigation"><div><button>Back</button><button>More</button></div></div>
-      <div className="phone-gallery-page"><button className="phone-gallery-circle phone-liquid-glass"><span>Import</span></button><button className="phone-gallery-circle phone-liquid-glass" disabled>Disabled</button>
-        <nav className="phone-gallery-tabbar phone-liquid-glass"><button className="is-active" aria-current="page">Library</button><button>Collections</button></nav>
+      <div className="phone-app-page phone-gallery-page" style={{position:"relative",inset:"auto",height:90,width:320}}><button className="phone-gallery-circle phone-liquid-glass"><span>Import</span></button><button className="phone-gallery-circle phone-liquid-glass" disabled>Disabled</button>
+        <nav className="phone-gallery-tabbar phone-liquid-glass" style={{position:"static",transform:"none",height:42}}><button className="is-active" aria-current="page">Library</button><button>Collections</button></nav>
       </div>
       <div className="phone-liquid-glass floating" style={{position:'absolute',right:10,top:550,borderRadius:20}}><button>Floating</button></div>
       <button id="plain">Plain content</button>
     </div>};window.clicks=0;createRoot(document.getElementById('root')).render(<React.StrictMode><App/></React.StrictMode>);
   `, resolveDir: process.cwd(), loader: 'tsx' },
-  bundle: true, write: false, outfile: 'glass.js', format: 'esm', jsx: 'automatic', external: ['/wallpapers/*'],
+  bundle: true, write: false, outfile: 'glass.js', format: 'esm', jsx: 'automatic', external: ['/wallpapers/*', '/fonts/*'],
 });
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 try {
@@ -43,14 +43,14 @@ try {
   const light = locator => locator.evaluate(el => Number(getComputedStyle(el, '::after').opacity));
   const galleryButton = page.getByRole('button', { name: 'Import', exact: true });
   await galleryButton.locator('span').hover();
-  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.phone-gallery-circle'), '::after').opacity) > .7);
+  assert.equal(await galleryButton.getAttribute('data-glass-hovered'), null, 'gallery controls do not use system glass');
   assert.equal(await galleryButton.getAttribute('data-glass-pressed'), null, 'hover alone does not press a gallery button');
   await page.getByRole('button', { name: 'Disabled', exact: true }).hover();
   assert.equal(await page.getByRole('button', { name: 'Disabled', exact: true }).getAttribute('data-glass-hovered'), null);
   const library = page.getByRole('button', { name: 'Library', exact: true });
   await library.hover();
-  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[aria-current="page"]'), '::after').opacity) > .7);
-  assert.equal(await page.locator('.phone-gallery-tabbar').getAttribute('data-glass-hovered'), null, 'only the hovered tab lights up');
+  assert.equal(await library.getAttribute('data-glass-hovered'), null, 'app tabs stay flat');
+  assert.equal(await page.locator('.phone-gallery-tabbar').getAttribute('data-glass-hovered'), null, 'app tab bars stay flat');
   await page.locator('#plain').hover();
   assert.equal(await page.locator('#plain').getAttribute('data-glass-hovered'), null);
   await galleryButton.dispatchEvent('pointerover', { pointerType: 'touch' });
@@ -115,7 +115,7 @@ try {
   await page.locator('.chat-app-navigation button').first().click();
   const navButton = page.locator('.chat-app-navigation button').last();
   await navButton.hover();await page.mouse.down();
-  assert.equal(await navButton.getAttribute('data-glass-pressed'), '', 'focus leaving the previous control does not cancel the new press');
+  assert.equal(await navButton.getAttribute('data-glass-pressed'), null, 'LINE navigation stays outside system glass');
   await page.mouse.up();
   await page.locator('#plain').click();
   assert.equal(await page.locator('#plain').getAttribute('data-glass-control'), null, 'ordinary content is left alone');

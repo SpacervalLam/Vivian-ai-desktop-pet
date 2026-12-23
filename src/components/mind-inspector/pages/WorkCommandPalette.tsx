@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import {
   Command, FolderOpen, Plus, Terminal as TerminalIcon, FileDiff,
   Maximize2, StickyNote, Search, Sparkles, Loader2, CircleAlert, HelpCircle, Folder, CornerDownLeft,
@@ -45,10 +46,13 @@ interface Props {
   onToggleFocus: () => void;
   onTogglePinned: () => void;
   onOpenFullSearch: () => void;
+  onOpenFileSearch: () => void;
+  onNextAttention: () => void;
   onCompactContext: () => void;
 }
 
 export default function WorkCommandPalette(props: Props) {
+  const { t } = useTranslation();
   const { open, onClose } = props;
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -68,35 +72,46 @@ export default function WorkCommandPalette(props: Props) {
       {
         id: 'act-new',
         group: 'action',
-        label: '新建任务会话',
-        subtitle: '在当前默认工作区创建新会话',
+        label: t('workbench.cmdNew'),
+        subtitle: t('workbench.cmdNewHint'),
+        shortcut: 'Ctrl+N',
         icon: <Plus size={14} />,
         keywords: 'new session create 新建',
         onSelect: props.onNewSession,
       },
       {
+        id: 'act-file', group: 'action', label: t('workbench.openFileMenu'), shortcut: 'Ctrl+P',
+        subtitle: t('workbench.cmdFileHint'), keywords: 'file open search 文件 搜索',
+        icon: <Search size={14} />, onSelect: props.onOpenFileSearch,
+      },
+      {
+        id: 'act-attention', group: 'action', label: t('workbench.cmdNext'), shortcut: 'Ctrl+Alt+A',
+        subtitle: t('workbench.cmdNextHint'), keywords: 'next attention unread 待处理 任务',
+        icon: <CircleAlert size={14} />, onSelect: props.onNextAttention,
+      },
+      {
         id: 'act-pick-ws',
         group: 'action',
-        label: '选择项目工作区…',
-        subtitle: '打开文件夹并在该目录启动任务',
+        label: t('workbench.cmdPick'),
+        subtitle: t('workbench.cmdPickHint'),
         icon: <FolderOpen size={14} />,
         keywords: 'workspace folder directory project 工作区 目录',
         onSelect: props.onPickWorkspace,
       },
       {
-        id: 'act-term',
+        id: 'act-term', shortcut: 'Ctrl+`',
         group: 'action',
-        label: '打开终端',
-        subtitle: '在右侧面板打开工作区终端',
+        label: t('workbench.cmdTerminal'),
+        subtitle: t('workbench.cmdTerminalHint'),
         icon: <TerminalIcon size={14} />,
         keywords: 'terminal shell cmd powershell 终端',
         onSelect: props.onOpenTerminal,
       },
       {
-        id: 'act-changes',
+        id: 'act-changes', shortcut: 'Ctrl+Shift+G',
         group: 'action',
-        label: '查看代码变更 (Git Diff)',
-        subtitle: '检查未提交改动与行内审查',
+        label: t('workbench.cmdReview'),
+        subtitle: t('workbench.cmdReviewHint'),
         icon: <FileDiff size={14} />,
         keywords: 'git diff changes review 变更 审查',
         onSelect: props.onOpenChanges,
@@ -104,8 +119,8 @@ export default function WorkCommandPalette(props: Props) {
       {
         id: 'act-compact',
         group: 'action',
-        label: '压缩当前上下文 (/compact)',
-        subtitle: '整理历史对话，释放上下文窗口空间',
+        label: t('workbench.cmdCompact'),
+        subtitle: t('workbench.cmdCompactHint'),
         icon: <Sparkles size={14} />,
         keywords: 'compact context token 压缩 上下文',
         onSelect: props.onCompactContext,
@@ -113,8 +128,8 @@ export default function WorkCommandPalette(props: Props) {
       {
         id: 'act-focus',
         group: 'action',
-        label: props.focusMode ? '退出专注模式' : '进入专注模式',
-        subtitle: '收起侧栏，聚焦当前对话',
+        label: props.focusMode ? t('workbench.cmdFocusOff') : t('workbench.cmdFocusOn'),
+        subtitle: t('workbench.cmdFocusHint'),
         icon: <Maximize2 size={14} />,
         keywords: 'focus zen mode 专注',
         onSelect: props.onToggleFocus,
@@ -122,8 +137,8 @@ export default function WorkCommandPalette(props: Props) {
       {
         id: 'act-pinned',
         group: 'action',
-        label: props.pinnedVisible ? '隐藏置顶摘要 (Git / 来源)' : '显示置顶摘要 (Git / 来源)',
-        subtitle: '查看分支、提交推送、插件与 MCP 状态',
+        label: props.pinnedVisible ? t('workbench.cmdHide') : t('workbench.cmdShow'),
+        subtitle: t('workbench.cmdSummaryHint'),
         icon: <StickyNote size={14} />,
         keywords: 'pinned summary git mcp plugin 摘要',
         onSelect: props.onTogglePinned,
@@ -131,8 +146,8 @@ export default function WorkCommandPalette(props: Props) {
       {
         id: 'act-full-search',
         group: 'action',
-        label: '全文搜索历史消息…',
-        subtitle: '在所有历史会话消息内容中检索关键词',
+        label: t('workbench.cmdHistory'),
+        subtitle: t('workbench.cmdHistoryHint'),
         icon: <Search size={14} />,
         keywords: 'search history message 全文 搜索',
         onSelect: props.onOpenFullSearch,
@@ -142,7 +157,7 @@ export default function WorkCommandPalette(props: Props) {
     const workspaceEntries: PaletteEntry[] = props.workspaces.slice(0, 6).map(path => ({
       id: `ws-${path}`,
       group: 'workspace',
-      label: `在「${props.workspaceName(path)}」新建任务`,
+      label: t('workbench.cmdProject', { name: props.workspaceName(path) }),
       subtitle: path,
       icon: <Folder size={14} />,
       keywords: `workspace project ${path}`,
@@ -155,8 +170,8 @@ export default function WorkCommandPalette(props: Props) {
       .map(s => ({
         id: `ses-${s.session_id}`,
         group: 'session',
-        label: s.title || '未命名任务',
-        subtitle: s.working_directory ? props.workspaceName(s.working_directory) : '未绑定工作区',
+        label: s.title || t('workbench.cmdUntitled'),
+        subtitle: s.working_directory ? props.workspaceName(s.working_directory) : t('workbench.cmdUnbound'),
         icon: s.status === 'running'
           ? <Loader2 size={14} className="codex-spin" />
           : s.stage === 'blocked'
@@ -164,7 +179,7 @@ export default function WorkCommandPalette(props: Props) {
             : s.stage === 'answer'
               ? <HelpCircle size={14} className="wcp-accent" />
               : <Command size={13} />,
-        badge: s.session_id === props.activeId ? <span className="wcp-pill">当前</span> : undefined,
+        badge: s.session_id === props.activeId ? <span className="wcp-pill">{t('workbench.cmdCurrent')}</span> : undefined,
         keywords: `${s.title} ${s.working_directory}`,
         onSelect: () => props.onSelectSession(s.session_id),
       }));
@@ -177,7 +192,7 @@ export default function WorkCommandPalette(props: Props) {
       || (item.subtitle?.toLowerCase().includes(q) ?? false)
       || (item.keywords?.toLowerCase().includes(q) ?? false),
     );
-  }, [props, query]);
+  }, [props, query, t]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -186,7 +201,8 @@ export default function WorkCommandPalette(props: Props) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || (e.shiftKey && e.key.toLowerCase() === 'p')))) {
         e.preventDefault();
         onClose();
       } else if (e.key === 'ArrowDown') {
@@ -216,30 +232,30 @@ export default function WorkCommandPalette(props: Props) {
   if (!open) return null;
 
   const groupLabels: Record<PaletteEntry['group'], string> = {
-    action: '快捷操作',
-    workspace: '工作区',
-    session: '任务会话',
+    action: t('workbench.cmdActions'),
+    workspace: t('workbench.cmdWorkspaces'),
+    session: t('workbench.cmdSessions'),
   };
 
   let lastGroup: PaletteEntry['group'] | null = null;
 
   return createPortal(
     <div className="wcp-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="wcp-dialog" role="dialog" aria-modal="true" aria-label="命令面板">
+      <div className="wcp-dialog" role="dialog" aria-modal="true" aria-label={t('workbench.cmdPalette')}>
         <div className="wcp-input-row">
           <Search size={15} className="wcp-search-icon" />
           <input
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="输入命令、切换会话或工作区…"
-            aria-label="搜索命令或会话"
+            placeholder={t('workbench.cmdPlaceholder')}
+            aria-label={t('workbench.cmdSearch')}
           />
           <kbd className="wcp-kbd">Esc</kbd>
         </div>
         <div className="wcp-list" ref={listRef}>
           {entries.length === 0 ? (
-            <div className="wcp-empty">未找到匹配的命令或会话</div>
+            <div className="wcp-empty">{t('workbench.cmdEmpty')}</div>
           ) : entries.map((entry, idx) => {
             const showGroup = entry.group !== lastGroup;
             lastGroup = entry.group;
@@ -258,6 +274,7 @@ export default function WorkCommandPalette(props: Props) {
                     <span className="wcp-item-label">{entry.label}</span>
                     {entry.subtitle && <span className="wcp-item-sub">{entry.subtitle}</span>}
                   </span>
+                  {entry.shortcut && <kbd className="wcp-kbd">{entry.shortcut}</kbd>}
                   {entry.badge}
                   {idx === activeIndex && <CornerDownLeft size={12} className="wcp-enter-hint" />}
                 </button>
@@ -266,9 +283,9 @@ export default function WorkCommandPalette(props: Props) {
           })}
         </div>
         <div className="wcp-footer">
-          <span><kbd>↑↓</kbd> 选择</span>
-          <span><kbd>Enter</kbd> 执行</span>
-          <span><kbd>Ctrl+K</kbd> 随时唤起</span>
+          <span><kbd>↑↓</kbd> {t('workbench.cmdSelect')}</span>
+          <span><kbd>Enter</kbd> {t('workbench.cmdRun')}</span>
+          <span><kbd>Ctrl+K</kbd> {t('workbench.cmdOr')} <kbd>Ctrl+Shift+P</kbd> {t('workbench.cmdOpen')}</span>
         </div>
       </div>
     </div>,

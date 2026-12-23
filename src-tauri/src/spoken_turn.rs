@@ -6,6 +6,7 @@ pub enum Role {
     Conversation,
     Clarify { continues_task: bool },
     FollowUp,
+    Guide { task: String, continues_task: bool },
     Execute { task: String, continues_task: bool, repeat_launches: bool },
 }
 
@@ -16,6 +17,19 @@ pub enum Plan {
 }
 
 impl Plan {
+    pub(crate) fn joint_greeting(message: &str, listeners: &[String]) -> Option<Self> {
+        if listeners.len() != 2 { return None; }
+        let text = message.trim().trim_end_matches(['!', '！', '?', '？', '。', '.']);
+        let rest = ["你们两个", "你们俩", "你俩", "你们", "两位", "大家"]
+            .iter().find_map(|prefix| text.strip_prefix(*prefix))?
+            .trim_start_matches(['，', ',', ' ']);
+        let rest = rest.strip_prefix('都').unwrap_or(rest);
+        matches!(rest, "好" | "好呀" | "好啊" | "早" | "早安" | "早上好" | "中午好"
+            | "下午好" | "晚上好" | "晚安" | "在吗" | "在干嘛" | "在做什么"
+            | "怎么样" | "还好吗" | "怎么看" | "怎么想" | "觉得呢")
+            .then(|| Self::Conversation { speakers: listeners.to_vec(), require_all: true })
+    }
+
     /// Only complete, unambiguous social utterances may bypass task routing.
     pub(crate) fn direct_chat(message: &str, roster: &[serde_json::Value]) -> Option<Self> {
         let text = message.trim().trim_end_matches(['!', '！', '?', '？', '。', '.']);
@@ -84,14 +98,17 @@ impl Plan {
                     selected.push(listener.clone());
                 }
             }
-            return Some(Self::Conversation { speakers: selected, require_all: false });
+            // A named pair or a discussion in a two-pet room invites both.
+            // In larger discussions a host-selected extra speaker may still pass.
+            let require_all = mode == "discussion" && (speakers.len() == 2 || listeners.len() == 2);
+            return Some(Self::Conversation { speakers: selected, require_all });
         }
         if !speakers.is_empty() {
             return None;
         }
         let room_first = listeners.first()?;
         match mode {
-            "one" | "clarify" | "everyone" if assignments.len() == 1 => {}
+            "one" | "guide" | "clarify" | "everyone" if assignments.len() == 1 => {}
             "assigned" if assignments.len() >= 2 => {}
             _ => return None,
         }
@@ -103,6 +120,8 @@ impl Plan {
             let continues_task = assignment.get("continues_task")?.as_bool()?;
             let repeat_launches = assignment.get("repeat_launches")?.as_bool()?;
             let role = match mode {
+                "guide" if !task.is_empty() && !repeat_launches => Role::Guide { task: task.into(), continues_task },
+                "guide" => return None,
                 "clarify" if task.is_empty() => Role::Clarify { continues_task },
                 "one" if task.is_empty() && continues_task => Role::FollowUp,
                 "clarify" => return None,
@@ -215,7 +234,7 @@ pub(crate) fn apply_room_audience(metadata: &mut serde_json::Value) {
 
 pub(crate) fn assignment_id() -> Option<String> {
     if REPLY_ONLY.try_with(|_| ()).is_ok() { return None; }
-    CURRENT.try_with(|turn| matches!(turn.role, Role::Execute { .. }).then(|| turn.reply_id.clone())).ok().flatten()
+    CURRENT.try_with(|turn| matches!(turn.role, Role::Execute { .. } | Role::Guide { .. }).then(|| turn.reply_id.clone())).ok().flatten()
 }
 
 pub(crate) fn allows_execution(actor: &str) -> bool {
@@ -256,9 +275,10 @@ pub fn require_reply() -> bool {
 
 pub fn instruction() -> String {
     let decision = match role() {
+        Some(Role::Guide { .. }) => "Guide the user through one visible step. Let them do it. Never send input or claim a marker appeared without a receipt.",
         Some(Role::Clarify { .. }) => "You are responsible for this public request. Ask one focused question for the information needed to proceed, in character. If the named pet is absent, say so. Reply aloud with nonempty text.",
         Some(Role::Execute { .. } | Role::FollowUp) => "You are responsible for your assigned part of this public request. Reply aloud in character with nonempty text. Describe actual results only when supported by tool receipts. If the user selected a specific app and it cannot launch, report the result before trying a different app.",
-        _ if require_reply() => "Give your own natural verbal reply to this public utterance with nonempty text, intent=reply and response_mode=speak. Do not mention these instructions.",
+        _ if require_reply() => "Give your own natural verbal reply to this public utterance with nonempty text, intent=reply and response_mode=speak. Speak only for yourself. If another pet already replied, respond in your own voice without repeating their answer. Do not mention these instructions.",
         _ => "Add a brief, distinct perspective to the public discussion if you have one. If the existing reply covers your point, remain silent (intent=no_reply).",
     };
     let scene = CURRENT.try_with(|turn| match turn.room.as_deref() {
@@ -309,7 +329,7 @@ mod tests {
             }), "{input}");
         }
         for input in ["你觉得DeepSeek像鱼吗", "DeepSeek，晚上好，帮我打开终端", "你不是DeepSeek，你是小龙",
-            "有人说“你不是DeepSeek，你是鱼”", "DeepSeek，继续", "你们好", "DeepSeek，查下天气"] {
+            "有人说“你不是DeepSeek，你是鱼”", "DeepSeek，继续", "你们谁帮我打开终端", "DeepSeek，查下天气"] {
             assert_eq!(Plan::direct_chat(input, &roster), None, "{input}");
         }
         roster[0]["present"] = false.into();
@@ -317,6 +337,23 @@ mod tests {
         roster[0]["name"] = "小龙".into();
         assert!(Plan::direct_chat("小龙，晚上好", &roster).is_none());
     }
+    #[tokio::test]
+    async fn joint_address_requires_both_replies_even_after_the_first_spoke() {
+        let pair = ["a", "c"].map(str::to_owned);
+        let plan = conversation("discussion", &[], &pair).unwrap();
+        for input in ["你们好", "你俩在干嘛？", "你们两个，晚安！", "大家晚上好", "你们都怎么看？"] {
+            assert_eq!(Plan::joint_greeting(input, &pair).as_ref(), Some(&plan), "{input}");
+        }
+        assert!(Plan::joint_greeting("你们好，帮我查天气", &pair).is_none());
+        assert!(Plan::joint_greeting("你们好", &pair[..1]).is_none());
+        let room = ["a", "b", "c"].map(str::to_owned);
+        let named = conversation("discussion", &["c", "a"], &room).unwrap();
+        for (plan, order) in [(plan, ["a", "c"]), (named, ["c", "a"])] {
+            let replies = dispatch(plan, |_, required, _| async move { required }, |spoke| *spoke).await;
+            assert_eq!(replies, order.map(|id| (id.to_owned(), true)));
+        }
+    }
+
     #[tokio::test]
     async fn ordinary_chat_dispatches_only_one_of_five_listeners() {
         let room = ["a", "b", "c", "d", "e"].map(str::to_owned);
@@ -365,6 +402,26 @@ mod tests {
         serde_json::json!({"mode":mode,"speakers":[],"assignments":[{
             "actor":actor,"task":task,"continues_task":continues_task,"repeat_launches":false
         }]})
+    }
+
+    #[tokio::test]
+    async fn guidance_is_single_speaker_and_never_authorizes_execution() {
+        let room = vec!["a".to_string(), "b".to_string()];
+        let mut value = judgment("guide", None, "Show Save", true);
+        let plan = Plan::from_judgment(&value, &room, Some("b")).unwrap();
+        let replies = dispatch(plan, |id, _, role| async move {
+            assert_eq!(id, "b");
+            assert!(matches!(role, Role::Guide { .. }));
+            let context = Context::new("turn".into(), id, "reply".into(), true, vec![], role);
+            CURRENT.scope(context, async {
+                assert_eq!(assignment_id().as_deref(), Some("reply"));
+                assert!(!allows_execution("b"));
+            }).await
+        }, |_| true).await;
+        assert_eq!(replies.len(), 1);
+        value["assignments"][0]["repeat_launches"] = serde_json::json!(true);
+        assert!(Plan::from_judgment(&value, &room, Some("b")).is_none());
+        assert!(Plan::from_judgment(&judgment("guide", None, "", false), &room, None).is_none());
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 //! Route-level schema negotiation and stream admission, independent of desktop UI.
 use super::base::{scope_provider_call, BaseProvider, ProviderCallOptions, StreamEvent};
+use super::compatibility::{self, Attempt, Feature, Features, Rejection, Source, Support, Target};
 use crate::error::{VivianError, VivianResult};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -14,43 +15,279 @@ pub(crate) const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) const FIRST_OUTPUT_TIMEOUT_MESSAGE: &str = "Provider first-output timeout";
 const MAX_LEADING_EVENTS: usize = 64;
 
+// Request-local, never shared between concurrent characters or fallback candidates.
+tokio::task_local! {
+    static COMPACT: bool;
+    static CAN_COMPACT: std::cell::Cell<bool>;
+    static VALIDATE_SCHEMA: Option<Arc<Value>>;
+    static RECOVERY: Recovery;
+}
+
+#[derive(Default)]
+struct Recovery {
+    used: std::cell::Cell<u8>,
+    rejected: std::cell::RefCell<Vec<(Target, Feature)>>,
+}
+
+type Observations = Vec<(Target, Features)>;
+fn save_observations(observations: Observations) {
+    for (target, changes) in observations {
+        target.record(changes, Source::Learned);
+    }
+}
+
+pub(super) fn limit_repairs<T>(call: impl Future<Output = T>) -> impl Future<Output = T> {
+    // Keep the nested routing future off the Windows desktop/UI thread stack.
+    RECOVERY.scope(Recovery::default(), Box::pin(call))
+}
+
+pub(super) fn downgraded_schema() -> Option<Arc<Value>> {
+    VALIDATE_SCHEMA.try_with(Clone::clone).ok().flatten()
+}
+
+/// Only compact a complete prefix of old dialogue, never an active tool exchange,
+/// framework instructions, or a single oversized current turn.
+pub(super) fn candidate_messages(
+    messages: &[crate::types::response::ChatMessage],
+) -> Vec<crate::types::response::ChatMessage> {
+    let first = messages.iter().take_while(|m| m.role == "system").count();
+    let split = messages
+        .iter()
+        .rposition(|m| m.role == "user")
+        .unwrap_or(first);
+    if split > first
+        && messages[split - 1].role == "assistant"
+        && messages[first..split].iter().all(|m| {
+            matches!(m.role.as_str(), "user" | "assistant")
+                && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
+                && m.tool_call_id.is_none()
+                && m.images.as_ref().is_none_or(Vec::is_empty)
+                && !m.is_memory_disabled()
+        })
+    {
+        let _ = CAN_COMPACT.try_with(|flag| flag.set(true));
+        if COMPACT.try_with(|flag| *flag).unwrap_or(false) {
+            return messages[..first]
+                .iter()
+                .chain(&messages[split..])
+                .cloned()
+                .collect();
+        }
+    }
+    messages.to_vec()
+}
+
 pub async fn with_candidate_schema<T, F, Fut>(
     provider: &dyn BaseProvider,
     broken: &RwLock<HashSet<String>>,
     persist: impl Fn(&HashSet<String>),
     schema: Option<Value>,
-    mut operation: F,
+    operation: F,
 ) -> VivianResult<T>
 where
     F: FnMut(Option<Value>) -> Fut,
     Fut: Future<Output = VivianResult<T>>,
 {
+    negotiate(
+        provider,
+        broken,
+        persist,
+        schema,
+        operation,
+        false,
+        |result, observations| {
+            save_observations(observations);
+            result
+        },
+    )
+    .await
+}
+
+async fn negotiate<T, F, Fut>(
+    provider: &dyn BaseProvider,
+    broken: &RwLock<HashSet<String>>,
+    persist: impl Fn(&HashSet<String>),
+    schema: Option<Value>,
+    mut operation: F,
+    streaming: bool,
+    commit: impl FnOnce(T, Observations) -> T,
+) -> VivianResult<T>
+where
+    F: FnMut(Option<Value>) -> Fut,
+    Fut: Future<Output = VivianResult<T>>,
+{
+    let target = Target::provider(provider);
+    let mut profile = target.profile();
     let identity = provider.provider_identity();
-    let schema_requested = schema.is_some();
-    let mut schema = schema.filter(|_| !broken.read().contains(&identity));
-    loop {
+    // Legacy, non-addressable adapters still use an in-memory fallback flag. Real
+    // endpoints use expiring, hashed observations, never a permanent model ban.
+    let legacy = provider.get_endpoint().is_empty();
+    let original = schema.map(Arc::new);
+    let mut no_format = (legacy && broken.read().contains(&identity))
+        || (!provider.supports_structured_output() && !profile.allows(Feature::JsonMode));
+    let mut learned = Features::new();
+    let mut compact = false;
+    let mut remember_legacy = false;
+    for retry in 0..=2 {
+        let downgrade = no_format
+            || (!legacy && !provider.supports_structured_output())
+            || !profile.allows(Feature::StructuredOutput);
+        let use_json =
+            !no_format && provider.supports_json_mode() && profile.allows(Feature::JsonMode);
+        let schema = original.clone().filter(|_| !downgrade || use_json);
         let options = ProviderCallOptions {
-            json_schema: schema.clone().map(Arc::new),
+            json_schema: schema.clone(),
             disable_json_schema: schema.is_none(),
-            // Schema downgrade must not hit an answer cached with strict enabled.
-            response_cache_allowed: schema_requested.then_some(false),
+            response_cache_allowed: (original.is_some() || retry > 0).then_some(false),
             ..Default::default()
         };
-        let result = scope_provider_call(options, operation(schema.clone())).await;
-        if schema.is_some() && result.as_ref().err().is_some_and(is_strict_error) {
-            // Invalid user schemas are not evidence that the model lacks
-            // structured-output support. Only remember explicit rejection.
-            if result.as_ref().err().is_some_and(is_schema_unsupported) {
+        let validate = if downgrade { original.clone() } else { None };
+        let call = async {
+            let response = operation(schema.as_deref().cloned()).await;
+            (response, CAN_COMPACT.with(|flag| flag.get()))
+        };
+        let ((result, can_compact), sent) = Attempt::run(
+            profile.clone(),
+            COMPACT.scope(
+                compact,
+                CAN_COMPACT.scope(
+                    std::cell::Cell::new(false),
+                    VALIDATE_SCHEMA.scope(validate, scope_provider_call(options, call)),
+                ),
+            ),
+        )
+        .await;
+        let Err(error) = &result else {
+            if remember_legacy && legacy {
                 let mut broken = broken.write();
                 if broken.insert(identity.clone()) {
                     persist(&broken);
                 }
             }
-            schema = None;
-            continue;
+            let mut observations: Observations = RECOVERY
+                .try_with(|recovery| {
+                    recovery
+                        .rejected
+                        .take()
+                        .into_iter()
+                        .filter(|(prior, _)| prior != &target)
+                        .map(|(prior, feature)| {
+                            (prior, Features::from([(feature, Support::Unsupported)]))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !legacy && !learned.is_empty() {
+                observations.push((target, learned));
+            }
+            if !observations.is_empty() {
+                return result.map(|value| commit(value, observations));
+            }
+            return result;
+        };
+        if retry == 2
+            || !target.stateless()
+            || ProviderCallOptions::current()
+                .request_budget
+                .is_some_and(|budget| budget.exhausted())
+        {
+            return result;
         }
-        return result;
+
+        let rejection = compatibility::classify(error);
+        let mut disable = Vec::new();
+        match rejection {
+            // No same-model retry without the required capability. Remember only
+            // after a different configured candidate completes this exact request.
+            Some(Rejection::Required(feature)) if !legacy => {
+                let feature = match feature {
+                    Feature::Tools
+                        if sent.contains(&Feature::Tools)
+                            && !sent.contains(&Feature::StructuredOutput) =>
+                    {
+                        if streaming {
+                            Feature::StreamingTools
+                        } else {
+                            Feature::Tools
+                        }
+                    }
+                    Feature::Streaming if streaming && sent.contains(&Feature::Tools) => {
+                        Feature::StreamingTools
+                    }
+                    Feature::Streaming if streaming => Feature::Streaming,
+                    _ => return result,
+                };
+                if !profile.pinned(feature) {
+                    let _ = RECOVERY.try_with(|r| r.rejected.borrow_mut().push((target, feature)));
+                }
+                return result;
+            }
+            Some(Rejection::Optional(feature)) if sent.contains(&feature) => disable.push(feature),
+            Some(Rejection::Penalties) => {
+                disable.extend(
+                    [Feature::PresencePenalty, Feature::FrequencyPenalty]
+                        .into_iter()
+                        .filter(|f| sent.contains(f)),
+                );
+                if disable.is_empty() {
+                    return result;
+                }
+            }
+            Some(Rejection::Context) if !compact && can_compact => compact = true,
+            Some(Rejection::Schema | Rejection::Format) if original.is_some() && !no_format => {
+                if rejection == Some(Rejection::Schema)
+                    && sent.contains(&Feature::StructuredOutput)
+                    && use_json
+                {
+                    disable.push(Feature::StructuredOutput);
+                } else {
+                    no_format = true;
+                    if sent.contains(&Feature::StructuredOutput) || legacy {
+                        disable.push(Feature::StructuredOutput);
+                    }
+                    if sent.contains(&Feature::JsonMode) || rejection == Some(Rejection::Format) {
+                        disable.push(Feature::JsonMode);
+                    }
+                }
+                remember_legacy = true;
+            }
+            // Malformed output schemas get one request-local fallback, never a learned rule.
+            None if original.is_some()
+                && !no_format
+                && is_strict_error(error)
+                && !profile.pinned(Feature::StructuredOutput)
+                && !profile.pinned(Feature::JsonMode) =>
+            {
+                no_format = true;
+                remember_legacy = is_schema_unsupported(error);
+            }
+            _ => return result,
+        }
+        for feature in disable {
+            if profile.pinned(feature) || !profile.allows(feature) {
+                return result;
+            }
+            profile.set(feature, Support::Unsupported, Source::Learned);
+            learned.insert(feature, Support::Unsupported);
+        }
+        if RECOVERY
+            .try_with(|recovery| {
+                let n = recovery.used.get();
+                recovery.used.set(n.saturating_add(1));
+                n >= 2
+            })
+            .unwrap_or(false)
+        {
+            return result;
+        }
+        tracing::info!(
+            model = provider.get_model(),
+            ?rejection,
+            retry = retry + 1,
+            "Retrying rejected model request with compatibility adjustments"
+        );
     }
+    unreachable!()
 }
 
 /// A candidate gets one deadline for opening, schema negotiation and first output.
@@ -92,18 +329,61 @@ where
     let candidate_deadline = Instant::now() + first_output_timeout;
     let deadline = ProviderCallOptions::current()
         .request_budget
-        .map_or(candidate_deadline, |budget| candidate_deadline.min(budget.deadline()));
+        .map_or(candidate_deadline, |budget| {
+            candidate_deadline.min(budget.deadline())
+        });
     let timeout = || VivianError::Timeout(FIRST_OUTPUT_TIMEOUT_MESSAGE.into());
     if deadline <= Instant::now() {
         return Err(timeout());
     }
-    let operation = with_candidate_schema(provider, broken, persist, schema, |schema| {
-        let opening = open(schema);
-        async { prime_stream(opening.await?).await }
-    });
+    let operation = negotiate(
+        provider,
+        broken,
+        persist,
+        schema,
+        |schema| {
+            let opening = open(schema);
+            async { prime_stream(opening.await?).await }
+        },
+        true,
+        observe_repaired_stream,
+    );
     tokio::time::timeout_at(deadline, operation)
         .await
         .map_err(|_| timeout())?
+}
+
+fn observe_repaired_stream(
+    mut source: mpsc::Receiver<StreamEvent>,
+    observations: Observations,
+) -> mpsc::Receiver<StreamEvent> {
+    let (tx, rx) = mpsc::channel(32);
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {
+                _ = tx.closed() => return,
+                event = source.recv() => event,
+            };
+            match event {
+                None | Some(StreamEvent::Done { .. }) => {
+                    if !tx.is_closed() {
+                        save_observations(observations);
+                        if let Some(done) = event {
+                            let _ = tx.send(done).await;
+                        }
+                    }
+                    return;
+                }
+                Some(event) => {
+                    let failed = matches!(event, StreamEvent::Error { .. });
+                    if tx.send(event).await.is_err() || failed {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    rx
 }
 
 async fn prime_stream(
@@ -193,18 +473,27 @@ fn is_strict_error(err: &VivianError) -> bool {
         "structured_output",
         "invalid schema",
         "schema validation",
-        "strict",
+        "strict mode",
         "$ref",
         "$defs",
     ];
     let lower = msg.to_lowercase();
-    SCHEMA_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    ![
+        "tools[",
+        "tools.",
+        "tool schema",
+        "function_declarations",
+        "input_schema",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+        && SCHEMA_KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::base::RequestBudget;
+    use super::*;
     use serde_json::json;
 
     struct Mock;
@@ -360,19 +649,27 @@ mod tests {
             with_candidate_stream(&Mock, &broken, |_| {}, None, |_| std::future::pending()),
         )
         .await;
-        assert!(matches!(result, Err(VivianError::Timeout(message)) if message.contains("first-output")));
+        assert!(
+            matches!(result, Err(VivianError::Timeout(message)) if message.contains("first-output"))
+        );
     }
 
     #[tokio::test]
     async fn metadata_does_not_admit_a_stalled_stream_and_timeout_closes_its_receiver() {
         let (tx, rx) = mpsc::channel(4);
-        tx.send(StreamEvent::Thinking { content: " \n".into() }).await.unwrap();
+        tx.send(StreamEvent::Thinking {
+            content: " \n".into(),
+        })
+        .await
+        .unwrap();
         tx.send(StreamEvent::ToolCallDelta {
             index: 0,
             id: Some("call-id".into()),
             name: None,
             arguments_delta: Some(String::new()),
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let mut rx = Some(rx);
         let broken = RwLock::new(HashSet::new());
         let result = scope_provider_call(
@@ -380,19 +677,27 @@ mod tests {
                 request_budget: Some(Arc::new(RequestBudget::new(Duration::from_millis(30), 1))),
                 ..Default::default()
             },
-            with_candidate_stream(&Mock, &broken, |_| {}, None, |_| {
-                std::future::ready(Ok(rx.take().unwrap()))
-            }),
+            with_candidate_stream(
+                &Mock,
+                &broken,
+                |_| {},
+                None,
+                |_| std::future::ready(Ok(rx.take().unwrap())),
+            ),
         )
         .await;
-        assert!(matches!(result, Err(VivianError::Timeout(message)) if message.contains("first-output")));
+        assert!(
+            matches!(result, Err(VivianError::Timeout(message)) if message.contains("first-output"))
+        );
         assert!(tx.is_closed());
     }
 
     #[tokio::test]
     async fn reasoning_and_tool_output_admit_the_stream_and_replay_leading_deltas() {
         for output in [
-            StreamEvent::Thinking { content: "working".into() },
+            StreamEvent::Thinking {
+                content: "working".into(),
+            },
             StreamEvent::ToolCallDelta {
                 index: 0,
                 id: None,
@@ -401,12 +706,22 @@ mod tests {
             },
         ] {
             let (tx, rx) = mpsc::channel(4);
-            tx.send(StreamEvent::Text { content: "\n".into() }).await.unwrap();
+            tx.send(StreamEvent::Text {
+                content: "\n".into(),
+            })
+            .await
+            .unwrap();
             tx.send(output).await.unwrap();
             let mut rx = prime_stream(rx).await.unwrap();
-            assert!(matches!(rx.recv().await, Some(StreamEvent::Text { content }) if content == "\n"));
+            assert!(
+                matches!(rx.recv().await, Some(StreamEvent::Text { content }) if content == "\n")
+            );
             assert!(rx.recv().await.unwrap().has_model_output());
-            tx.send(StreamEvent::Done { finish_reason: None }).await.unwrap();
+            tx.send(StreamEvent::Done {
+                finish_reason: None,
+            })
+            .await
+            .unwrap();
             assert!(matches!(rx.recv().await, Some(StreamEvent::Done { .. })));
         }
     }

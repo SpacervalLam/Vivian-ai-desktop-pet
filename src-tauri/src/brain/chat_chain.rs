@@ -919,7 +919,7 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
             let mut history = self.dialogue.get_user_visible_history();
             let default_window = self.prompt_step.default_context_window;
             let companion_window = self.prompt_step.task_context_windows
-                .get(crate::providers::base::TASK_COMPANION).copied().unwrap_or(default_window);
+                .get(crate::providers::base::TASK_DIALOGUE).copied().unwrap_or(default_window);
             let window = if crate::types::channel::is_private(&current_ch) {
                 default_window.min(companion_window)
             } else {
@@ -984,6 +984,7 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                 .take(200)
                 .collect();
             let ctx = ToolUseContext::default()
+                .with_session_id(state.conversation_id.clone())
                 .with_emotion(emotion)
                 .with_intimacy_stage(stage)
                 .with_memory_summary(memory_summary)
@@ -1071,7 +1072,7 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
         user_input: &str,
     ) -> VivianResult<(PipelineState, AiResponse)> {
         let mut config = RunnableConfig::default();
-        config.metadata = serde_json::json!({"task_type": crate::providers::base::TASK_COMPANION});
+        config.metadata = serde_json::json!({"task_type": crate::providers::base::TASK_DIALOGUE});
         if stream { config.tags.push("stream".into()); }
         let config = Some(config);
 
@@ -1243,7 +1244,11 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                 WorkingMemorySource::AiReply,
             );
             // 对话结束后触发 current_thought 刷新（下次 cognitive tick 用 LLM 重新合成）
-            mind.request_thought_refresh();
+            if is_peer_turn || final_state.user_emotion_intensity >= 0.7 {
+                mind.request_thought_refresh();
+            } else {
+                mind.queue_routine_thought(true);
+            }
         }
 
         // ── 话题信号慢存储：记录本轮 topics，稳定后写入记忆 ──
@@ -1438,6 +1443,20 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                     timestamp: message.timestamp.map(|t| t.timestamp_millis() as f64 / 1000.0).unwrap_or_else(crate::memory::types::current_timestamp),
                     session_id: self.dialogue.get_session_id(), metadata: metadata.clone(),
                 });
+            }
+            if !is_cross_character_input && matches!(channel.as_str(), "direct" | "broadcast")
+                && final_state.metadata["skip_memory_save"] != true && final_state.metadata["execution_interrupted"] != true
+                && !final_state.is_command && !final_state.is_system_directive()
+                && !final_state.is_proactive_greeting() && !clean_ai.trim().is_empty()
+            {
+                if let Err(error) = self.memory.topics.record(
+                    &final_state.conversation_id, &raw_input,
+                    &extraction_sources[0].id, &extraction_sources[1].id,
+                    final_state.metadata["growth_source_memory_id"].as_str(),
+                    chrono::Utc::now().timestamp(),
+                ) {
+                    tracing::warn!(%error, "Could not index dialogue topic");
+                }
             }
             if let Some(preview) = final_state.metadata.get("recall_preview") {
                 ai_metadata["recall_preview"] = preview.clone();

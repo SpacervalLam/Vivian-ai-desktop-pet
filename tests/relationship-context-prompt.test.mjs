@@ -14,16 +14,23 @@ try{
  const helper=path.resolve('src-tauri/src/utils/prompt_time.rs').replaceAll('\\','/');
  await writeFile(input,`
 #[path=${JSON.stringify(helper)}]pub mod prompt_time;
-mod utils{pub use crate::prompt_time;}
+mod utils{pub use crate::prompt_time;
+${(await readFile('src-tauri/src/utils/mod.rs','utf8')).match(/pub fn normalize_lang\([\s\S]*?\n\}/)[0]}
+}
 mod pipeline{pub mod prompt_modules{pub fn normalize_lang(s:&str)->&str{s} pub fn section_heading(_: &str,_:&str)->&'static str{"## 近期互动参考"}}}
 #[derive(PartialEq)]enum RelationshipDirection{UserAgent,AgentAgent}
-struct RelationshipLogEntry{date:String,created_at:f64,user_mood:String,relationship_signal:String,important_moment:Option<String>,next_care_cue:String,direction:RelationshipDirection,target_agent_id:Option<String>,source_agent_id:Option<String>}
-struct RelationshipDailySummary{date:String,dominant_mood:String,signal_summary:String,highlight:Option<String>}
+struct RelationshipLogEntry{character_id:Option<String>,date:String,created_at:f64,user_mood:String,relationship_signal:String,important_moment:Option<String>,next_care_cue:String,direction:RelationshipDirection,target_agent_id:Option<String>,source_agent_id:Option<String>}
+struct RelationshipDailySummary{character_id:Option<String>,date:String,dominant_mood:String,signal_summary:String,highlight:Option<String>}
 struct Inner{entries:Vec<RelationshipLogEntry>,daily_summaries:Vec<RelationshipDailySummary>}
 struct Lock(Inner);impl Lock{fn read(&self)->&Inner{&self.0}}
 struct RelationshipLogEngine{inner:Lock}
-impl RelationshipLogEngine{${context}}
-fn entry()->RelationshipLogEntry{RelationshipLogEntry{date:"2026-10-08".into(),created_at:1791430800.,user_mood:"平静".into(),relationship_signal:"愿意分享日常".into(),important_moment:None,next_care_cue:"给简短建议".into(),direction:RelationshipDirection::UserAgent,target_agent_id:None,source_agent_id:None}}
+impl RelationshipLogEngine{
+${source.match(/    fn entry_visible_to\([\s\S]*?\n    \}/)[0]}
+${source.match(/    fn summary_visible_to\([\s\S]*?\n    \}/)[0]}
+${context}
+${source.match(/    pub fn build_context_for\([\s\S]*?\n    \}/)[0]}
+}
+fn entry()->RelationshipLogEntry{RelationshipLogEntry{character_id:None,date:"2026-10-08".into(),created_at:1791430800.,user_mood:"平静".into(),relationship_signal:"愿意分享日常".into(),important_moment:None,next_care_cue:"给简短建议".into(),direction:RelationshipDirection::UserAgent,target_agent_id:None,source_agent_id:None}}
 fn engine(e:RelationshipLogEntry)->RelationshipLogEngine{RelationshipLogEngine{inner:Lock(Inner{entries:vec![e],daily_summaries:vec![]})}}
 #[test]fn user_inferences_are_not_requests(){let e=engine(entry());let text=e.build_context(5,3,"zh");for phrase in ["系统解读","推测用户情绪","回应参考（非用户要求）","角色未记录","不是用户原话","UTC"]{assert!(text.contains(phrase),"{text}");}for field in ["UserAgent","signal=","mood=","next_cue="]{assert!(!text.contains(field));}assert!(e.build_context(0,0,"zh").is_empty());}
 #[test]fn contact_uses_known_participants(){let mut e=entry();e.direction=RelationshipDirection::AgentAgent;e.source_agent_id=Some("vivian".into());e.target_agent_id=Some("nana".into());let text=engine(e).build_context(5,3,"zh");assert!(text.contains("vivian → nana"));assert!(text.contains("联系记录摘要"));assert!(!text.contains("推测用户情绪："));}

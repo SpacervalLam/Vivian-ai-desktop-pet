@@ -107,7 +107,7 @@ pub(crate) fn sanitize_parameters(params: &Value) -> Option<Value> {
 }
 
 /// 对工具输入执行受限 JSON Schema 校验。
-fn validate_schema_value(schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), String> {
+pub(crate) fn validate_schema_value(schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), String> {
     if depth > 32 {
         return Err(format!("{path}: schema 嵌套过深"));
     }

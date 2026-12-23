@@ -4,6 +4,7 @@ pub mod characters;
 pub mod apartment;
 pub mod optional_resources;
 pub mod app_update;
+pub mod model_compatibility;
 pub mod backup;
 pub mod storage;
 pub mod browser;

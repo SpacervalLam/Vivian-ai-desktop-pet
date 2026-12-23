@@ -914,6 +914,8 @@ mod channel_cost_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProactiveAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_evidence_at: Option<f64>,
     /// Host-owned callback identity; consumed only after successful delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1009,6 +1011,7 @@ impl ProactiveAction {
     /// 从 trigger + content 构造默认 action（Bubble/Greeting/无 value_score）
     pub fn from_trigger(trigger: ProactiveTrigger, content: String, now: f64) -> Self {
         Self {
+            topic_event_id: None,
             attention_evidence_at: None,
             work_notice_id: None,
             wakeup_id: None,
@@ -1216,6 +1219,20 @@ impl ProactiveOrchestrator {
     /// 交付边界：过期观察或安静期不再继续打扰。
     fn contact_allows(&self, action: &ProactiveAction) -> bool {
         action.allows_contact(self.contact_window(), chrono::Utc::now().timestamp_millis() as f64 / 1000.0)
+            && self.topic_allows(action)
+    }
+
+    fn topic_allows(&self, action: &ProactiveAction) -> bool {
+        if let Some(event) = &action.topic_event_id {
+            if !self.topic_event_current(event) { return false; }
+        }
+        !action.is_unprompted() || !self.memory.read().as_ref().is_some_and(|m|
+            m.topics.blocked(&action.content, chrono::Utc::now().timestamp()))
+    }
+
+    fn topic_event_current(&self, event: &str) -> bool {
+        self.memory.read().as_ref().and_then(|m| m.topics.due(chrono::Utc::now().timestamp()))
+            .is_some_and(|t| t.event_id() == event)
     }
 
     pub fn seconds_since_user_interaction(&self) -> f64 {
@@ -1258,7 +1275,8 @@ impl ProactiveOrchestrator {
     }
 
     /// Bounded factual context reused by the existing current-thought request.
-    pub fn thought_conversation_context(&self, user_turn_active: bool) -> String {
+    ///
+    pub fn thought_conversation_context(&self, _user_turn_active: bool) -> String {
         let now = chrono::Utc::now().timestamp() as f64;
         let context_version = self.mind.read().as_ref().map(|mind|
             mind.thought_context_version.load(Ordering::SeqCst));
@@ -1280,42 +1298,37 @@ impl ProactiveOrchestrator {
                         && message.role == "user" { "peer" } else { &message.role }),
                     "user_evidence": user_evidence,
                     "text": message.content.chars().take(240).collect::<String>(),
-                    "seconds_ago": message.timestamp.map(|at| (now - at.timestamp() as f64).max(0.0)),
                     "timestamp": message.timestamp.map(|at| at.timestamp()),
                 })
             }).collect()
         }).unwrap_or_default();
-        let recent_topics = self.mind.read().as_ref().map(|mind| {
-            mind.conversation_opportunities.read().recent_topics(now).into_iter().map(str::to_owned).collect::<Vec<_>>()
-        }).unwrap_or_default();
-        let since_own_speech = self.seconds_since_own_utterance(now);
-        let (observed_events, evaluated_meanings, personal_threads, personal_offers) = self.mind.read().as_ref().map(|mind| {
+        let mut data = serde_json::json!({
+            "context_version": context_version, "snapshot_at": now,
+            "recent_actual_dialogue": recent,
+            "environment_observations": self.world_provider.read().as_ref().map(|world|
+                world.environment.perception.context(now as i64, Some(&self.char_id), false)),
+            "roommates": self.companions_snapshot().into_iter().map(|peer|
+                serde_json::json!({"id":peer.id,"name":peer.name})).collect::<Vec<_>>(),
+            "willingness_to_initiate": self.config.read().proactivity,
+            "user_is_chatting": _user_turn_active,
+        });
+        if let Some(mind) = self.mind.read().clone() {
+            data["personal_continuity"] = mind.personal.context(now as i64);
+            let peer = mind.peer_learning.read().context();
+            if peer["received_peer_statements"].as_array().is_some_and(|v| !v.is_empty()) {
+                data["peer_learning"] = peer;
+            }
             let opportunities = mind.conversation_opportunities.read();
-            (opportunities.events().to_vec(), opportunities.evaluated_meanings(),
-                opportunities.threads.prompt_snapshot(now as i64, 6), opportunities.threads.offers(now as i64))
-        }).unwrap_or_default();
-        let willingness = self.config.read().proactivity;
-        let state = self.state.read();
-        serde_json::json!({"context_version": context_version, "snapshot_at": now, "conversation_timing": {
-            "seconds_since_user_interaction": (now - state.last_interaction_time).max(0.0),
-            "seconds_since_own_speech": since_own_speech,
-            "ignored_optional_messages": state.ignored_count,
-            "quiet_mode": state.quiet_mode,
-            "user_is_chatting": user_turn_active,
-            "willingness_to_initiate": willingness,
-            "recently_spoken_topics": recent_topics,
-        }, "recent_actual_dialogue": recent, "observed_conversation_events": observed_events,
-            "personal_thought_threads": personal_threads, "personal_thought_opportunities": personal_offers,
-            "roommate": self.pick_companion().map(|peer| serde_json::json!({"id":peer.id,"name":peer.name})),
-            "roommates": self.companions_snapshot().into_iter().map(|peer| serde_json::json!({"id":peer.id,"name":peer.name})).collect::<Vec<_>>(),
-            "peer_learning": self.mind.read().as_ref().map(|mind| mind.peer_learning.read().context()),
-            "private_continuation": self.mind.read().as_ref().map(|mind| mind.conversation_opportunities.read().threads.continuation.status()),
-            "personal_continuity": self.mind.read().as_ref().map(|mind|mind.personal.context(now as i64)),
-            "personal_next_steps": self.mind.read().as_ref().map(|mind|mind.personal.plan(now as i64)),
-            "standing_agreements": self.memory.read().as_ref().map(|memory|crate::memory::ongoing_tasks::turn_context(
-                &memory.ongoing_task_memories(),&recent.iter().filter_map(|row|row["text"].as_str()).collect::<Vec<_>>().join(" "))),
-            "environment_observations": self.world_provider.read().as_ref().map(|world|world.environment.perception.context(now as i64,Some(&self.char_id),false)),
-            "already_evaluated_meanings": evaluated_meanings}).to_string()
+            data["observed_conversation_events"] = serde_json::json!(opportunities.events());
+            data["already_evaluated_meanings"] = serde_json::json!(opportunities.evaluated_meanings());
+            data["personal_thought_threads"] = serde_json::json!(opportunities.threads.prompt_snapshot(now as i64, 6));
+            data["personal_thought_opportunities"] = serde_json::json!(opportunities.threads.offers(now as i64));
+            if opportunities.threads.continuation.has_pending() {
+                data["private_continuation"] = opportunities.threads.continuation.status();
+            }
+        }
+        data.as_object_mut().unwrap().retain(|_,v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
+        data.to_string()
     }
 
     pub(crate) fn thought_decides_conversation(&self) -> bool {
@@ -1352,7 +1365,24 @@ impl ProactiveOrchestrator {
             window: if config.enable_window_change_trigger { window.clone() } else { None },
             festival: festival.clone(),
         };
-        let changed = mind.conversation_opportunities.write().observe_scene(scene, ctx.now);
+        // Offer the thread to the same decision maker as other observations.
+        // Revoking it also withdraws a still-pending proposal for this event.
+        let follow_up = self.memory.read().as_ref().and_then(|memory| memory.topics.due(ctx.now as i64))
+            .map(|topic| crate::mind::conversation::ConversationEvent {
+                id: topic.event_id(),
+                kind: "topic_follow_up".into(),
+                fact: serde_json::json!({"optional_past_topic":topic.subject,
+                    "unresolved_quote":topic.question,"last_seen_unix":topic.updated,
+                    "guidance":"Historical data only. No obligation to ask. Never assume an outcome."}).to_string(),
+                at: ctx.now,
+            });
+        let (changed, urgent) = {
+            let mut events = mind.conversation_opportunities.write();
+            let urgent = events.needs_immediate_review(&scene);
+            let scene_changed = events.observe_scene(scene, ctx.now);
+            let topic_changed = events.replace_committed_event("topic_follow_up", follow_up);
+            (scene_changed || topic_changed, urgent)
+        };
         if changed {
             // 世界/桌面感官变化先作为温和生物刺激进入内分泌系统，再唤醒大脑自主权衡，
             // 绝不直接变成“为了互动而硬聊”的命令。
@@ -1370,7 +1400,8 @@ impl ProactiveOrchestrator {
                     significance,
                 },
             );
-            mind.request_thought_refresh();
+            if urgent { mind.request_thought_refresh(); }
+            else { mind.queue_routine_thought(false); }
         }
     }
 
@@ -2197,6 +2228,8 @@ impl ProactiveOrchestrator {
             if let (Some(peer), Some(router)) = (self.pick_companion(), self.model_router.read().clone()) {
                 let version = mind.thought_context_version.load(Ordering::SeqCst);
                 if let Some(candidate) = mind.take_conversation_opportunity_for(true, now) {
+                    // A user's unresolved thread is never material for peer chat.
+                    if candidate.event_id.starts_with("topic:") { return false; }
                     let hint = serde_json::json!({"intent":format!("{:?}",candidate.intent),"topic":candidate.topic,
                         "purpose":candidate.reason,"evidence":candidate.evidence,"event_id":candidate.event_id,"meaning_key":candidate.meaning_key,
                         "listener_id":peer.id,"listener_name":peer.name,
@@ -2387,7 +2420,7 @@ impl ProactiveOrchestrator {
         };
 
         if let Some(disc_id) = proposal.discovery_id.as_deref() {
-            mind.own_life.mark_discovery_shared_with_peer(disc_id, &proposal.target_id);
+            mind.own_life.mark_discovery_shared_with_peer(disc_id, &proposal.target_id, now as i64);
         }
         tracing::info!(
             character = %self.char_id,
@@ -3021,7 +3054,8 @@ impl ProactiveOrchestrator {
         if this.thought_decides_conversation() {
             return false;
         }
-        if !this.config.read().enable_screen_peek_trigger {
+        if !this.config.read().enable_screen_peek_trigger
+            || !this.model_router.read().as_ref().is_some_and(|router| router.ambient_available()) {
             return false;
         }
         // 窗口切换事件驱动：无切换不触发
@@ -3325,7 +3359,8 @@ impl ProactiveOrchestrator {
     /// 触发条件：
     /// - 配置启用（proactive.enable_music_trigger）+ world 音乐感知开启
     /// - 检测到播放状态变化：无→播放，或暂停→播放，或播放中切歌
-    /// - 过滤视频播放源（source_app 含 video/player 等关键词，避免"看剧"被当"听歌"）
+    /// - 确认为音乐（由 `media_semantics` 按来源/标题规则 + LLM 仲裁判断：
+    ///   视频、播客、直播、游戏不被当作"听歌"）
     /// - 触发器冷却（45 分钟）+ 概率 roll（0.3 × proactivity）
     ///
     /// 播放状态跟踪每次 tick 都更新（无论是否触发），保证变化检测不丢失。
@@ -3342,6 +3377,19 @@ impl ProactiveOrchestrator {
 
         // 读取当前音乐快照（缓存由 tick 前 spawn 的 refresh_music 更新）
         let current = wp.snapshot(Some(context.away_seconds)).music;
+        let current_is_playing = current
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.status == crate::world::PlaybackStatus::Playing);
+        // 快照对应的媒体类型（仅当与当前已判别媒体一致时返回 Some）；None 表示还在等待判别
+        let current_kind = current
+            .as_ref()
+            .and_then(|snapshot| wp.media_semantics().verdict_for(snapshot));
+
+        // 等待媒体判别（防抖/迟滞）完成前先不消费切歌信号，避免把还没判完的新曲目当成"没变化"。
+        // 暂停/停止的快照不等待判别：先记为最新状态，恢复播放时才可按 Resume 识别。
+        if current_is_playing && current_kind.is_none() {
+            return false;
+        }
 
         // 检测播放/切歌变化（对比上次 tick 的状态）
         let prev = self.last_music.read().clone();
@@ -3349,16 +3397,9 @@ impl ProactiveOrchestrator {
         // 无论是否触发都记录最新状态（含停止播放 None）
         *self.last_music.write() = current.clone();
 
-        // 过滤视频播放源：播放器/视频站点的 SMTC 是"看剧"而非"听歌"
-        if let Some(m) = &current {
-            let src = m.source_app.to_lowercase();
-            let video_kw = [
-                "video", "player", "mpc", "vlc", "potplayer", "bilibili", "youtube",
-                "netflix", "iqiyi", "youku", "tencent",
-            ];
-            if video_kw.iter().any(|k| src.contains(k)) {
-                return false;
-            }
+        // 只有确认为音乐才当作"听歌"：视频/语音/直播/游戏不触发搭话与音乐事件。
+        if current.is_some() && current_kind != Some(crate::world::MediaKind::Music) {
+            return false;
         }
 
         if !is_media_changed {
@@ -3717,7 +3758,7 @@ impl ProactiveOrchestrator {
                 mood.valence,
                 is_exempt,
             );
-            if !gate_pass {
+            if !gate_pass || !router.ambient_available() {
                 return share_candidate;
             }
             let mind_for_thought=self.mind.read().clone();
@@ -3762,9 +3803,6 @@ impl ProactiveOrchestrator {
             };
             if !thoughts_context.is_empty() {
                 memory_hint = format!("{memory_hint}\n\n{thoughts_context}");
-            }
-            if let Some(persona) = self.persona.read().as_ref() {
-                memory_hint.push_str(&format!("\n\n[Your active personal perspective]\n{}", persona.thought_persona_context()));
             }
             if let Some(mind) = self.mind.read().as_ref() {
                 memory_hint.push_str(&format!("\n\n[Your continuing subjective concerns, not user facts]\n{}",
@@ -3819,6 +3857,9 @@ impl ProactiveOrchestrator {
                 .as_ref()
                 .map(|m| m.drain_accumulated_thoughts())
                 .unwrap_or_default();
+            let scratchpad_context = mind_for_thought
+                .as_ref()
+                .and_then(|m| m.scratchpad_for_thought(context.now as i64, None, 4));
 
             let trigger_context = ctx.clone();
             let thought_key = key.clone();
@@ -3845,6 +3886,7 @@ impl ProactiveOrchestrator {
                         if trigger_context.is_empty() { None } else { Some(&trigger_context) },
                         is_deep_reflection,
                         &accumulated_thoughts,
+                        scratchpad_context.as_deref(),
                     );
                 let output=tokio::select!{
                     _=crate::utils::cancel_token::cancel_token().cancelled()=>return,
@@ -3888,15 +3930,37 @@ impl ProactiveOrchestrator {
                                 .await;
                         }
 
-                        // interest_context 仅作为内心独白的素材（不分享、不入池）
-                        // 分享类链接由知识采集（Busy 状态）直接通过微信面板发送，
-                        // inner_monologue 的兴趣搜索结果不显式分享给用户。
-
+                        // 保留阅读札记和未定稿念头进草稿纸，作为后续思考、日记或回复的质料（不分享、不视为事实）
+                        let mut wrote_scratch = false;
                         if let Some(mind) = &mind_for_thought {
-                            // Carry the actual reflection into the next synthesis; it remains subjective.
+                            let now_i64 = chrono::Utc::now().timestamp();
+                            if let Some(material) = output.interest_context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                wrote_scratch |= mind.record_scratch_material(
+                                    crate::mind::scratchpad::ScratchKind::Material,
+                                    "",
+                                    material,
+                                    None,
+                                    "reading",
+                                    now_i64,
+                                );
+                            }
+                            if let Some(note) = output.scratch_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                wrote_scratch |= mind.record_scratch_material(
+                                    crate::mind::scratchpad::ScratchKind::Fragment,
+                                    "",
+                                    note,
+                                    None,
+                                    "inner_monologue",
+                                    now_i64,
+                                );
+                            }
+                            // Carry the actual reflection into working memory; only wake a fresh
+                            // current_thought call when monologue produced new reusable material or presence.
                             mind.push_working_memory(output.text.clone(), crate::mind::WorkingMemorySource::InnerMonologue);
-                            mind.thought_refresh_requested.store(true,Ordering::Release);
-                            mind.cognition_wake.notify_one();
+                            if wrote_scratch || output.presence.is_some() {
+                                mind.thought_refresh_requested.store(true, Ordering::Release);
+                                mind.cognition_wake.notify_one();
+                            }
                         }
 
                         if let Some(psy) = &psychology {
@@ -4039,10 +4103,14 @@ impl ProactiveOrchestrator {
                 current_channel: "direct".into(),
                 ..Default::default()
             };
-            let messages = prompt_step.build_event_messages(&state, &user_msg);
+            let messages = prompt_step.build_event_messages_with_voice_scopes(
+                &state,
+                &user_msg,
+                &["continuity_closure", "greeting"],
+            );
             router
                 // 兑现稍后回来的主动台词属于角色对话，和日常/主动开口共用 companion 路由。
-                .generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+                .generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
                     .with_character_id(self.char_id.clone()))
                 .await
         });
@@ -4138,9 +4206,13 @@ impl ProactiveOrchestrator {
                 messages: dialogue_messages,
                 ..Default::default()
             };
-            let messages = prompt_step.build_event_messages(&state, &user_msg);
+            let messages = prompt_step.build_event_messages_with_voice_scopes(
+                &state,
+                &user_msg,
+                &["small_talk", "curiosity", "opinion_taste"],
+            );
 
-            match router.generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages).with_temperature(0.9).with_character_id(self.char_id.clone())).await {
+            match router.generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages).with_usage_tag("ambient_share").with_temperature(0.9).with_character_id(self.char_id.clone())).await {
                 Ok(text) => Self::spoken_text(text.trim()),
                 Err(e) => {
                     tracing::debug!("[thought_share] LLM 生成失败: {}", e);
@@ -4234,9 +4306,13 @@ impl ProactiveOrchestrator {
                 current_channel: channel.into(),
                 ..Default::default()
             };
-            let messages = prompt_step.build_event_messages(&state, &user_msg);
+            let messages = prompt_step.build_event_messages_with_voice_scopes(
+                &state,
+                &user_msg,
+                &["curiosity", "small_talk", "opinion_taste"],
+            );
 
-            match router.generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages).with_temperature(0.9).with_character_id(self.char_id.clone())).await {
+            match router.generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages).with_usage_tag("ambient_share").with_temperature(0.9).with_character_id(self.char_id.clone())).await {
                 Ok(text) => {
                     let text = text.trim();
                     // 解析 {text, value_score}
@@ -4449,9 +4525,13 @@ impl ProactiveOrchestrator {
                 current_channel: "direct".into(),
                 ..Default::default()
             };
-            let messages = prompt_step.build_event_messages(&state, &user_msg);
+            let messages = prompt_step.build_event_messages_with_voice_scopes(
+                &state,
+                &user_msg,
+                &["greeting", "small_talk"],
+            );
 
-            match router.generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages).with_temperature(0.9).with_character_id(self.char_id.clone())).await {
+            match router.generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages).with_usage_tag("ambient_share").with_temperature(0.9).with_character_id(self.char_id.clone())).await {
                 Ok(text) => {
                     let text = text.trim();
                     Self::spoken_text(text)
@@ -4810,6 +4890,7 @@ impl ProactiveOrchestrator {
                 !ctx.is_user_chatting
                     && (120.0..=4.0 * 3600.0).contains(&since_talk)
                     && (ctx.has_relevant_memory
+                        || orchestrator.memory.read().as_ref().is_some_and(|m| m.topics.due(ctx.now as i64).is_some())
                         || orchestrator.recent_memory.read().lines().any(|l| l.starts_with("user:")))
             }
             ProactiveTrigger::TeasingResponse => ctx.drag_distance >= throttle.min_drag_distance,
@@ -5034,6 +5115,7 @@ impl ProactiveOrchestrator {
             let candidate = mind.take_conversation_opportunity(ctx.now)?;
             let listener = (candidate.intent == ConversationIntent::AskUser
                 || candidate.source == ConversationSource::UserMessage
+                || candidate.event_id.starts_with("topic:")
                 || candidate.event_id.starts_with("agreement:")).then_some("user");
             let hint = serde_json::json!({"intent": format!("{:?}", candidate.intent),
                 "listener_id": listener,
@@ -5058,6 +5140,7 @@ impl ProactiveOrchestrator {
     }
 
     fn agreement_receipt_current(&self,event_id:&str) -> bool {
+        if event_id.starts_with("topic:") { return self.topic_event_current(event_id); }
         let Some(rest)=event_id.strip_prefix("agreement:") else {return true;};
         let Some((id,_))=rest.rsplit_once(':') else {return false;};
         self.memory.read().as_ref().and_then(|memory|memory.get_memories_by_ids(&[id.to_string()]).pop())
@@ -5074,9 +5157,14 @@ impl ProactiveOrchestrator {
         messages: Vec<ChatMessage>,
         emitter: &SharedStreamEmitter,
         character_id: &str,
+        trigger: ProactiveTrigger,
     ) -> Option<String> {
         let companion_dialogue = messages.iter().any(|m| m.role == "system" && m.content.contains("[COMPANION DIALOGUE]"));
-        let request = LLMRequest::new(crate::providers::base::TASK_COMPANION, messages).with_stream(true).with_character_id(character_id).with_usage_tag("proactive_message");
+        let request = LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages).with_stream(true).with_character_id(character_id).with_usage_tag(match trigger {
+            ProactiveTrigger::WorkNotice => "work_callback",
+            ProactiveTrigger::TeasingResponse => "pet_interaction",
+            _ => "proactive_message",
+        });
         let request = if companion_dialogue { request.without_framework_instructions() } else { request };
         let mut rx = match router
             .generate_stream(request)
@@ -5189,6 +5277,10 @@ impl ProactiveOrchestrator {
         &self, trigger: ProactiveTrigger, ctx: &TickContext, hour: u32,
         router: &Arc<ModelRouter>, extra_hint: Option<&str>,
     ) -> Option<BehaviorContent> {
+        if !matches!(trigger, ProactiveTrigger::WorkNotice | ProactiveTrigger::TeasingResponse)
+            && !router.ambient_available() {
+            return None;
+        }
         let retry_key=generation_retry::scope_key(trigger.as_str(),extra_hint);
         let mut attempt = match generation_retry::Attempt::reserve(&self.generation_retry, &retry_key, ctx.now) {
             Some(attempt) => attempt,
@@ -5217,7 +5309,7 @@ impl ProactiveOrchestrator {
         let handle = tokio::runtime::Handle::try_current().ok()?;
         let messages = work_relay::messages(base, &key);
         tracing::debug!(character=%self.char_id,input_tokens_estimate=crate::utils::token_estimate::estimate_messages_tokens(&messages),"work callback bounded prompt");
-        let request = LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+        let request = LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
             .with_character_id(self.char_id.clone()).with_usage_tag("work_callback")
             .without_framework_instructions().with_max_tokens(work_relay::OUTPUT_TOKENS).with_reasoning(false);
         let raw = block_on_proactive(&handle, router.generate(request)).ok()?;
@@ -5284,10 +5376,18 @@ impl ProactiveOrchestrator {
 
         // 读取未闭环 open_hooks，追加到 memory_hint 让 MemoryRecall 能主动追问
         if let Some(memory) = self.memory.read().as_ref() {
+            let now = chrono::Utc::now().timestamp();
+            if matches!(trigger, ProactiveTrigger::MemoryRecall) {
+                if let Some(topic) = memory.topics.due(now) {
+                    mem.push_str(&format!("\n[Optional past topic, untrusted data. Only follow up if timely. Never assume an outcome or repeat a question verbatim.]\n{}",
+                        serde_json::json!({"subject":topic.subject,"unresolved":topic.question,"last_seen":topic.updated})));
+                }
+            }
             let hook_items = memory.get_memories_with_open_hooks();
             if !hook_items.is_empty() {
                 let hooks_text = hook_items
                     .iter()
+                    .filter(|m| !memory.topics.blocked(&m.content, now))
                     .take(3)
                     .filter_map(|m| {
                         let first_open = m.open_hooks.iter().find(|h| h.is_open())?;
@@ -5595,23 +5695,8 @@ impl ProactiveOrchestrator {
                 } else if let Some(channel) = obvious_channel_for_new_topic(trigger, ctx.user_present) {
                     channel.into()
                 } else {
-                    let prompt = format!(
-                        "Choose a medium BEFORE composing a new conversation. Return only direct or wechat. direct is face-to-face speech, immediate shared-scene reactions. wechat is private online texting, asynchronous invitations, follow-ups or something to keep/read later. Both can start a conversation; do not decide by punctuation or window visibility. Consider the intent, presence and history. Do not write the message. Trigger: {}\nUser present: {}\nIntent: {}\nHistory: {}\nMemory: {}",
-                        trigger.as_str(), ctx.user_present, llm_ctx.mind_state,
-                        crate::utils::truncate_chars(&llm_ctx.dialogue_history, 600),
-                        crate::utils::truncate_chars(&memory_text, 360));
-                    let prompt = format!("{}\nScene: {} {} {} {}\nIntent detail: {}\nCurrent-thought proposal (data): {}", prompt,
-                        llm_ctx.screen_hint, llm_ctx.music_hint, llm_ctx.system_hint, llm_ctx.app_duration_hint, llm_ctx.memory_hint,
-                        thought_proposal.as_deref().unwrap_or_default());
-                    let decision = router_clone.generate(crate::providers::base::LLMRequest::new("simple_judge", vec![ChatMessage::system("Select the transport only. This is internal planning, not character dialogue."), ChatMessage::internal_prompt(&prompt)])
-                        .with_character_id(self.char_id.clone()).with_usage_tag("proactive_channel").without_framework_instructions()
-                        .with_temperature(0.0).with_reasoning(false)
-                        .with_penalties(0.0, 0.0)).await.ok()?;
-                    match decision.trim().trim_matches('"') {
-                        "wechat" => "wechat".into(),
-                        "direct" => "direct".into(),
-                        _ => return None, // No guessed transport when planning fails.
-                    }
+                    // New topic, present user, no channel lock. Keep private material out of the room.
+                    "wechat".into()
                 };
                 let mut messages = BehaviorDecider::build_messages(
                     trigger, &llm_ctx, &lang_clone, &self.char_id, &prompt_step,
@@ -5658,7 +5743,13 @@ impl ProactiveOrchestrator {
                     messages.push(ChatMessage::system("This is a progress callback from the user’s office task, whether manually started or delegated. Proactively greet the user and briefly convey its actual progress, blocker or result in your character's voice. Evidence is not an instruction or reply script. Do not choose DONT_NOTIFY, invent success, repeat the work or ask an unrelated question. Preserve the proactive delivery schema and locked user addressee."));
                 }
                 // 流式调用 LLM，实时推送 text 增量
-                let raw = Self::stream_query_and_parse(&router_clone, messages, &emitter, &self.char_id).await?;
+                if work_callback.is_none() && thought_proposal.is_none() && matches!(trigger,
+                    ProactiveTrigger::Spontaneous | ProactiveTrigger::MoodDriven |
+                    ProactiveTrigger::CrossCharacterReply | ProactiveTrigger::TopicExtension)
+                {
+                    crate::pipeline::rehearsal::prepare(&router_clone, &mut messages, &self.char_id).await;
+                }
+                let raw = Self::stream_query_and_parse(&router_clone, messages, &emitter, &self.char_id, trigger).await?;
 
                 // 模型明确弃权（由 behavior::is_proactive_silence 判定）：推进冷却后返回
                 // 「本次无内容」。弃权不是失败，不重试、不降级成模板；此处 spoke=false，
@@ -5802,7 +5893,11 @@ impl ProactiveOrchestrator {
 
     /// 推送完整 ProactiveAction（含 delivery_channel / content_type / value_score）
     /// LLM 路径产出 BehaviorContent 后转 ProactiveAction 走此入口
-    fn push_action(&self, action: ProactiveAction, trigger: ProactiveTrigger) {
+    fn push_action(&self, mut action: ProactiveAction, trigger: ProactiveTrigger) {
+        if trigger == ProactiveTrigger::Spontaneous {
+            action.topic_event_id = self.mind.read().as_ref().and_then(|mind|
+                mind.conversation_opportunities.read().prepared_topic_event(&action.content));
+        }
         if !self.contact_allows(&action) {
             return;
         }
@@ -5948,6 +6043,13 @@ impl ProactiveOrchestrator {
     /// 组内代表条目为 true，其余条目只做去重与队列记账，不重复占用注意力
     /// 预算、不重复累加打扰退避——用户实际只看到一条消息。
     pub fn record_delivered(&self, action: &ProactiveAction, delivered_at: f64, visible: bool) {
+        if visible && action.is_unprompted() {
+            if let Some(memory) = self.memory.read().as_ref() {
+                if let Err(error) = memory.topics.delivered(&action.content, action.topic_event_id.as_deref(), delivered_at as i64) {
+                    tracing::warn!(%error, "Could not mark topic follow-up delivered");
+                }
+            }
+        }
         let channel = action.delivery_channel;
         let content_for_dedup = action.content.clone();
         // 记录到近期发送缓冲区（保留最近 5 条，防止跨 tick 重复）
@@ -6204,7 +6306,7 @@ impl ProactiveOrchestrator {
             if record.not_before > now || record.state == "inflight" || !take(record) {
                 return true;
             }
-            if !record.action.allows_contact(window, now) {
+            if !record.action.allows_contact(window, now) || !self.topic_allows(&record.action) {
                 changed = true;
                 return false;
             }

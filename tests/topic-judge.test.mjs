@@ -1,4 +1,4 @@
-// Exercise the current production topic buffer, without model calls.
+// Exercise the production topic buffer, window and persistent index without model calls.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -11,6 +11,11 @@ version="0.1.0"
 edition="2021"
 [dependencies]
 parking_lot="0.12"
+serde={version="1",features=["derive"]}
+rusqlite={version="0.32",features=["bundled"]}
+uuid={version="1",features=["v4"]}
+jieba-rs="0.7"
+once_cell="1"
 serde_json="1"
 tracing="0.1"
 tokio={version="1",features=["macros","rt-multi-thread","time"]}
@@ -28,6 +33,13 @@ pub mod types {pub mod response {
     }
 }}
 #[path="${path.join(root, 'src-tauri/src/brain/topic_signal.rs').replaceAll('\\', '/')}"] pub mod topic_signal;
+pub mod world {
+    #[path="${path.join(root, 'src-tauri/src/world/topic_window.rs').replaceAll('\\', '/')}"] pub mod topic_window;
+}
+pub mod memory {
+    #[path="${path.join(root, 'src-tauri/src/memory/tokenize.rs').replaceAll('\\', '/')}"] pub mod tokenize;
+    #[path="${path.join(root, 'src-tauri/src/memory/topic_manager.rs').replaceAll('\\', '/')}"] pub mod topic_manager;
+}
 #[cfg(test)] mod integration {
     use super::topic_signal::TopicSignalBuffer;
     #[test] fn stable_topics_flush_once_and_changes_restabilize() {

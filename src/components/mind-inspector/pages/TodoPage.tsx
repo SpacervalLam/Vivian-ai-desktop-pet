@@ -178,6 +178,17 @@ const TodoPage: React.FC = () => {
     setShowForm(true);
   }, []);
 
+  const followUp = nav?.pageParams.workFollowUp;
+  useEffect(() => {
+    if (typeof followUp !== 'string' || !followUp.trim() || !nav) return;
+    const [title, ...details] = followUp.trim().split(/\r?\n/);
+    openForm();
+    setFormTitle(title);
+    setFormDescription(details.join('\n').trim());
+    setTab('pending');
+    nav.clearPageParams();
+  }, [followUp, nav, openForm]);
+
   const handleSave = useCallback(async () => {
     const title = formTitle.trim();
     if (!title || saving) return;
@@ -290,6 +301,10 @@ const TodoPage: React.FC = () => {
                 <div className="record-plan-row-main">
                   <span className="record-plan-title">{it.title}</span>
                   {it.description && <span className="record-plan-desc">{it.description}</span>}
+                  {!it.completed && nav && <button type="button" className="agreement-link"
+                    onClick={() => nav.navigateTo('code', { todoPlan: it.title })}>
+                    {t('tool_confirm.todo_plan')}
+                  </button>}
                   {it.agreement && <button type="button" className="agreement-link" onClick={() => nav?.navigateTo('planner', agreementHrefParams(it.agreement!))}>
                     {say('来自约定：', 'Agreement: ', '関連する約束：')}{agreements.find(view => view.id === it.agreement?.id && view.owner === it.agreement?.character_id)?.task.title ?? it.agreement.title}
                     {(() => { const parent = agreements.find(view => view.id === it.agreement?.id && view.owner === it.agreement?.character_id);

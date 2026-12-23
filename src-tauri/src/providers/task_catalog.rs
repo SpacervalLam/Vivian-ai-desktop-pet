@@ -63,7 +63,7 @@ fn catalog()->&'static Catalog {
  let key=crate::character_packages::active().iter().map(|p|p.id.clone()).collect::<Vec<_>>().join(",");let mut cache=CACHE.lock().unwrap();
  if let Some((k,value))=&*cache{if *k==key{return *value;}}
     let mut value: serde_json::Value = serde_json::from_str(include_str!("../../prompts/routing/task_catalog.json")).expect("valid shared task route catalog");
-    let template = value["tasks"].as_array().unwrap().iter().find(|t|t["id"]=="companion").unwrap().clone();
+    let template = value["tasks"].as_array().unwrap().iter().find(|t|t["id"]=="dialogue").unwrap().clone();
     let declared: std::collections::HashSet<String> = value["tasks"].as_array().unwrap().iter()
         .filter_map(|t|t["id"].as_str().map(str::to_owned)).collect();
     for package in crate::character_packages::active() {
@@ -125,8 +125,8 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn companion_contract_does_not_turn_ordinary_speech_into_execution() {
-        let contract = prompt(find("companion").unwrap());
+    fn dialogue_contract_does_not_turn_ordinary_speech_into_execution() {
+        let contract = prompt(find("dialogue").unwrap());
         assert!(!contract.contains("Speak only after verified results"));
         assert!(!contract.contains("delegate_to_work_agent"));
         assert!(!contract.contains("always-visible tool_search"));
@@ -173,13 +173,13 @@ mod tests {
         }
         assert_eq!(ids.len(), defaults.routing_matrix.len());
         assert_eq!(tiers().len(), defaults.routing_tiers.len());
-        assert_eq!(route_keys("pet_reaction"), ["pet_reaction", "companion"]);
-        assert!(find("companion").unwrap().spoken);
+        assert_eq!(route_keys("pet_reaction"), ["pet_reaction", "dialogue"]);
+        assert!(find("dialogue").unwrap().spoken);
         assert!(!find("reasoning").unwrap().spoken);
         assert!(!find("vision_describe").unwrap().spoken);
         assert_eq!(route_keys("persona_evolution"), ["persona_evolution", "reasoning"]);
         assert!(!find("persona_evolution").unwrap().spoken);
-        assert_eq!(tier_of("companion"), Some("dialogue"));
+        assert_eq!(tier_of("dialogue"), Some("dialogue"));
         assert_eq!(tier_of("persona_evolution"), Some("cognition"));
         assert_eq!(tier_of("simple_judge"), Some("judge"));
         assert_eq!(tier_of("image_gen"), None);

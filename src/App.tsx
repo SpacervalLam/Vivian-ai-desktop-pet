@@ -5,7 +5,7 @@ import CHARACTER_WINDOW_SIZE from './chibi/windowSize.json';
 import ClipboardHint from './components/ClipboardHint';
 import { useCompanionFeedback } from './hooks/useCompanionFeedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCurrentWindow, currentMonitor, LogicalSize, LogicalPosition, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
+import { getAllWindows, getCurrentWindow, currentMonitor, LogicalSize, LogicalPosition, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
 import type { Effect } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { listen, emit, type UnlistenFn } from '@tauri-apps/api/event';
@@ -36,6 +36,7 @@ import { useHiding } from './hooks/useHiding';
 import type { Corner, HideReason } from './hooks/useHiding';
 import { useSmartPositioning } from './hooks/useSmartPositioning';
 import { usePassivePetHover } from './hooks/usePassivePetHover';
+import { useGuideFlight } from './hooks/useGuideFlight';
 import { useGameCompanion } from './hooks/useGameCompanion';
 import { positioningCoordinator } from './hooks/positioningCoordinator';
 import { FLEE_TAKEOVER_HOLD_MS } from './chibi/fleeTrack';
@@ -184,7 +185,7 @@ interface ToolConfirmPayload {
   reason: string;
   risk_level: 'low' | 'medium' | 'high';
   char_id: string;
-  allow_always_scope: 'persistent' | 'session';
+  allow_always_scope: 'persistent' | 'session' | 'task' | 'once';
 }
 
 /**
@@ -731,6 +732,8 @@ export default function App() {
   /** 视频动画演出层是否在播放（播放期间隐藏 桌宠本体） */
   const [videoActive, setVideoActive] = useState(false);
   const game = useGameCompanion(modelReady);
+  const guiding = useGuideFlight(petRef, modelReady && !game.active && !videoActive &&
+    dockState === 'Off' && presenceState !== 'offline' && presenceState !== 'rest');
   useEffect(() => { if (game.active) setVideoActive(false); }, [game.active]);
   /** Ollama 就绪 toast 是否已弹出（每个应用生命周期只弹一次） */
   const ollamaToastedRef = useRef(false);
@@ -772,9 +775,9 @@ export default function App() {
     restoreFromSleep,
     hideForOffline,
     restoreFromOffline,
-  } = useHiding(petRef, modelReady, smartPositioningEnabled && presenceState === 'online' && !game.active, petHideHookRef, quietModeRef);
-  useSmartPositioning(petRef, modelReady, smartPositioningEnabled && presenceState === 'online' && dockState === 'Off' && !desktopPhysicsEnabled && !game.active);
-  const passiveHover = usePassivePetHover(modelReady && !hiddenCorner);
+  } = useHiding(petRef, modelReady, smartPositioningEnabled && presenceState === 'online' && !game.active && !guiding, petHideHookRef, quietModeRef);
+  useSmartPositioning(petRef, modelReady, smartPositioningEnabled && presenceState === 'online' && dockState === 'Off' && !desktopPhysicsEnabled && !game.active && !guiding);
+  const passiveHover = usePassivePetHover(modelReady && !hiddenCorner && !guiding);
 
   useEffect(() => {
     let disposed = false;
@@ -1134,12 +1137,26 @@ export default function App() {
       const monitor = await currentMonitor();
       if (!monitor) return null;
 
+      // Use the requesting pet's scale for all physical bounds, even across monitors.
+      const windows = await getAllWindows();
+      const peers = windows.filter(w => w.label.endsWith('_bubble') && w.label !== charScopedLabel('bubble'));
+      const bounds = await Promise.all(peers.map(async peer => {
+        try {
+          if (!await peer.isVisible()) return [];
+          const [origin, extent] = await Promise.all([peer.outerPosition(), peer.outerSize()]);
+          return [{ x: origin.x / factor, y: origin.y / factor,
+            width: extent.width / factor, height: extent.height / factor }];
+        } catch {
+          return []; // A character can close during the query.
+        }
+      }));
+
       return { ...placeBubble({
         x: pos.x / factor, y: pos.y / factor, width: size.width / factor, height: size.height / factor,
       }, {
         x: monitor.position.x / factor, y: monitor.position.y / factor,
         width: monitor.size.width / factor, height: monitor.size.height / factor,
-      }, BUBBLE_WINDOW_WIDTH, height), factor };
+      }, BUBBLE_WINDOW_WIDTH, height, bounds.flat()), factor };
     } catch {
       return null;
     }
@@ -1204,28 +1221,33 @@ export default function App() {
         const monitor = await currentMonitor();
         const factor = await getCurrentWindow().scaleFactor();
         sync.height = Math.max(48, Math.min(requestedHeight, (monitor?.size.height ?? 1080) / factor - 8));
-        const posInfo = await computeBubbleWindowPosition(sync.height);
-        if (!posInfo) continue;
-        const sizeKey = `${BUBBLE_WINDOW_WIDTH}:${sync.height}:${posInfo.factor}`;
-        const positionKey = `${posInfo.x}:${posInfo.y}:${posInfo.factor}`;
-        if (sync.appliedSize !== sizeKey) {
-          await bubbleWin.setSize(new PhysicalSize(Math.round(BUBBLE_WINDOW_WIDTH * posInfo.factor), Math.round(sync.height * posInfo.factor)));
-          sync.appliedSize = sizeKey;
-        }
-        if (sync.appliedPosition !== positionKey) {
-          await bubbleWin.setPosition(new PhysicalPosition(Math.round(posInfo.x * posInfo.factor), Math.round(posInfo.y * posInfo.factor)));
-          sync.appliedPosition = positionKey;
-        }
-        await bubbleWin.emit('bubble:sync', {
-          text: state.currentBubble,
-          settled: state.settledBubbles,
-          position: posInfo.position,
-          anchor_x: posInfo.anchorX,
-          character_id: getCharacterId(),
-          cross_character: state.bubbleCrossCharacter,
-          listener_name: state.bubbleListenerName,
-        });
-        if (!quietModeRef.current) await bubbleWin.show();
+        // Hold the shared lock through show so simultaneous speakers see each other.
+        const layout = async () => {
+          const posInfo = await computeBubbleWindowPosition(sync.height);
+          if (!posInfo) return;
+          const sizeKey = `${BUBBLE_WINDOW_WIDTH}:${sync.height}:${posInfo.factor}`;
+          const positionKey = `${posInfo.x}:${posInfo.y}:${posInfo.factor}`;
+          if (sync.appliedSize !== sizeKey) {
+            await bubbleWin.setSize(new PhysicalSize(Math.round(BUBBLE_WINDOW_WIDTH * posInfo.factor), Math.round(sync.height * posInfo.factor)));
+            sync.appliedSize = sizeKey;
+          }
+          if (sync.appliedPosition !== positionKey) {
+            await bubbleWin.setPosition(new PhysicalPosition(Math.round(posInfo.x * posInfo.factor), Math.round(posInfo.y * posInfo.factor)));
+            sync.appliedPosition = positionKey;
+          }
+          await bubbleWin.emit('bubble:sync', {
+            text: state.currentBubble,
+            settled: state.settledBubbles,
+            position: posInfo.position,
+            anchor_x: posInfo.anchorX,
+            character_id: getCharacterId(),
+            cross_character: state.bubbleCrossCharacter,
+            listener_name: state.bubbleListenerName,
+          });
+          if (!quietModeRef.current) await bubbleWin.show();
+        };
+        if (navigator.locks) await navigator.locks.request('pet-bubble-layout', layout);
+        else await layout();
       }
     } catch (error) {
       console.warn('[BubbleWindow] sync failed', error);
@@ -1896,7 +1918,7 @@ export default function App() {
           const messageKey = event.payload?.message_key;
           const rawError = event.payload?.error ?? '';
           const taskLabelMap: Record<string, string> = {
-            companion: t('config.routing_companion'),
+            dialogue: t('config.routing_dialogue'),
             reasoning: t('config.routing_reasoning'),
             diary: t('config.routing_diary'),
             persona_evolution: t('config.routing_persona_evolution'),
@@ -4035,18 +4057,18 @@ export default function App() {
       >
         <ModelCanvas
           ref={petRef}
-          mouseFollowMode={game.active ? 'off' : mouseFollowMode}
+          mouseFollowMode={game.active || guiding ? 'off' : mouseFollowMode}
           onScaleChange={handleScaleChange}
           onResetScale={() => { void handleResetScale(); }}
-          ambientMotionEnabled={presenceState === 'online' && dockState === 'Off' && !game.active}
+          ambientMotionEnabled={presenceState === 'online' && dockState === 'Off' && !game.active && !guiding}
           // 重力只由配置开关决定，不能绑死在 'online' 上：presence 查询是异步的
           // （首帧是 null），后台任务/用户离开还会切到 rest/busy，这些状态下桌宠
           // 依然站在桌面上，物理必须继续跑，否则重力会静默失效。
           // 只有真正贴边停靠（窗口被裁剪到屏幕外）和离线隐藏时才暂停物理。
-          desktopPhysicsEnabled={desktopPhysicsEnabled && dockState === 'Off' && presenceState !== 'offline' && !game.active}
+          desktopPhysicsEnabled={desktopPhysicsEnabled && dockState === 'Off' && presenceState !== 'offline' && !game.active && !guiding}
           // 自主贴边只看"在线 + 不在游戏"，与 dockState 无关：贴上去之后还得靠这条
           // 通路把它收回来。
-          autoDockWhenFocused={presenceState === 'online' && !game.active}
+          autoDockWhenFocused={presenceState === 'online' && !game.active && !guiding}
           gameMode={game.active}
           onInteraction={handleChibiInteraction}
           onReady={() => {

@@ -36,6 +36,9 @@ impl<T> Default for InputQueue<T> {
 
 impl<T> InputQueue<T> {
     pub fn add(&mut self, id: String, payload: T) -> Result<(), String> {
+        self.add_with_kind(id, payload, InputKind::FollowUp)
+    }
+    pub fn add_with_kind(&mut self, id: String, payload: T, kind: InputKind) -> Result<(), String> {
         if self.recent_ids.contains(&id) || self.items.iter().any(|item| item.id == id) {
             return Ok(());
         }
@@ -46,11 +49,7 @@ impl<T> InputQueue<T> {
         if self.recent_ids.len() > 2048 {
             self.recent_ids.remove(0);
         }
-        self.items.push(QueuedInput {
-            id,
-            kind: InputKind::FollowUp,
-            payload,
-        });
+        self.items.push(QueuedInput { id, kind, payload });
         self.revision += 1;
         Ok(())
     }

@@ -151,7 +151,7 @@ pub async fn generate_expressions(char_id: &str, profile: &InterestProfile, item
         serde_json::to_string(&content_items).unwrap_or_default(),
     );
 
-    let Some(content) = super::complete_on_route("companion", system, &user, Some(0.7), Some(char_id)).await else {
+    let Some(content) = super::complete_on_route("dialogue", system, &user, Some(0.7), Some(char_id)).await else {
         return fallback;
     };
     let Some(value) = super::parse_json_tolerant(&content) else {

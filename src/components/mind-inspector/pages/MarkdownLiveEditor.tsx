@@ -175,10 +175,11 @@ export const MarkdownLiveEditor: React.FC<{
   content: string;
   /** 落盘（宿主注入 `coding_write_file`）；抛错会被展示出来 */
   onSave: (next: string) => Promise<void>;
+  onDraft?: (next: string) => void;
   /** 超大文件分页未完时禁用编辑：写盘会把没加载的部分截断 */
   disabled?: boolean;
   disabledNote?: string;
-}> = ({ content, onSave, disabled = false, disabledNote }) => {
+}> = ({ content, onSave, onDraft, disabled = false, disabledNote }) => {
   const mdCtx = useContext(MarkdownFileContext);
   const onOpenFile = mdCtx.onOpenFile;
 
@@ -235,9 +236,14 @@ export const MarkdownLiveEditor: React.FC<{
    * 再重建一次会把光标和滚动位置一起丢掉。
    */
   const lastPropRef = useRef(content);
+  const savingText = useRef<string | null>(null);
+  const unsaved = useRef(false);
+  const saveQueue = useRef(Promise.resolve());
   useEffect(() => {
     if (content === lastPropRef.current) return;
     lastPropRef.current = content;
+    // A slow acknowledgement must not replace text entered since the save started.
+    if (unsaved.current || content === savingText.current) return;
     const norm = (s: string) => s.replace(/\n+$/, '');
     if (norm(content) === norm(srcRef.current)) return;
     srcRef.current = content;
@@ -252,25 +258,34 @@ export const MarkdownLiveEditor: React.FC<{
     paintRef.current(null);
   }, []);
 
-  const flushSave = useCallback(async () => {
-    const next = trailingNewline.current && !srcRef.current.endsWith('\n')
-      ? `${srcRef.current}\n`
-      : srcRef.current;
-    setSaving(true);
-    setError(null);
-    try {
-      await onSave(next);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
-    }
+  const readDraft = () => trailingNewline.current && !srcRef.current.endsWith('\n')
+    ? `${srcRef.current}\n` : srcRef.current;
+  const flushSave = useCallback(() => {
+    if (!unsaved.current || composingRef.current) return;
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    const next = readDraft();
+    unsaved.current = false;
+    saveQueue.current = saveQueue.current.then(async () => {
+      savingText.current = next;
+      setSaving(true);
+      setError(null);
+      try { await onSave(next); }
+      catch (e) { setError(String(e)); }
+      finally { setSaving(false); }
+    });
   }, [onSave]);
 
   const scheduleSave = useCallback(() => {
+    unsaved.current = true;
+    onDraft?.(readDraft());
     if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => { void flushSave(); }, SAVE_DEBOUNCE_MS);
-  }, [flushSave]);
+    saveTimer.current = window.setTimeout(flushSave, SAVE_DEBOUNCE_MS);
+  }, [flushSave, onDraft]);
+
+  useEffect(() => () => {
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    if (renderTimer.current !== null) window.clearTimeout(renderTimer.current);
+  }, []);
 
   /**
    * 语法构造可能变了 → 决定要不要重建 DOM。
@@ -351,6 +366,12 @@ export const MarkdownLiveEditor: React.FC<{
   const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (!e.repeat && !e.nativeEvent.isComposing) flushSave();
+      return;
+    }
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       undo(e.shiftKey ? 1 : -1);
@@ -367,7 +388,7 @@ export const MarkdownLiveEditor: React.FC<{
       insertPlainText('\n');
       handleInput();
     }
-  }, [disabled, undo, handleInput]);
+  }, [disabled, undo, handleInput, flushSave]);
 
   const onPaste = useCallback((e: React.ClipboardEvent<HTMLDivElement>) => {
     if (disabled) return;

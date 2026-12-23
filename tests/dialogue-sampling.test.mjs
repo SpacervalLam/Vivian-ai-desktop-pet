@@ -26,7 +26,7 @@ path="main.rs"
 `);
   await writeFile(path.join(dir, 'main.rs'), `#![allow(dead_code)]
 use serde_json::{json,Value};
-mod providers { pub mod base { pub const TASK_COMPANION:&str="companion"; } }
+mod providers { pub mod base { pub const TASK_DIALOGUE:&str="dialogue"; } }
 #[derive(Default)] struct RunnableConfig {metadata:Value,tags:Vec<String>}
 struct PipelineState;
 impl PipelineState {fn to_json(&self)->Value {json!({})}}
@@ -61,7 +61,7 @@ async fn mood_cannot_replace_configured_dialogue_or_nested_execution_sampling() 
         let result=chain.run(stream).await.unwrap();
         assert_eq!(result["companion"],0.7,"explicit dialogue sampling was overwritten by mood");
         assert_eq!(result["execution"],0.2,"dialogue mood leaked into nested execution");
-        assert_eq!(result["stream"],stream);assert_eq!(result["task"],"companion");
+        assert_eq!(result["stream"],stream);assert_eq!(result["task"],"dialogue");
     }}
 }
 `);

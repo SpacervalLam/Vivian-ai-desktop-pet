@@ -430,6 +430,7 @@ pub struct PendingInput {
 
 #[path = "coding_input_service.rs"]
 mod input_service;
+pub(crate) mod turn_changes;
 
 /// 编程会话。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -575,6 +576,8 @@ pub struct CodingSession {
     /// 文件，比让模型回头回忆自己在回复里列出文件名可靠得多。
     #[serde(skip)]
     pub turn_changed_paths: Vec<String>,
+    #[serde(skip)]
+    pub(crate) turn_edits: turn_changes::TurnEdits,
     /// 本轮任务完成后后台生成的「下一步高价值提示词建议」（仅内存，不持久化）。
     /// 前端在输入框为空时以浅色幽灵文字展示，按 Tab 接受；新回合开始时清空。
     #[serde(skip)]
@@ -659,23 +662,12 @@ pub struct CodingFileChangeView {
     /// 首个变更所在行号（整文件写入无 diff 时为 None）
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub line: Option<u64>,
-}
-
-/// 取 unified diff 中首个 hunk 的新文件起始行（`@@ -a,b +c,d @@` 里的 c）。
-fn first_changed_line(diff: &str) -> Option<u64> {
-    for line in diff.lines() {
-        let Some(rest) = line.strip_prefix("@@ ") else {
-            continue;
-        };
-        let Some(after_plus) = rest.split('+').nth(1) else {
-            continue;
-        };
-        let digits: String = after_plus.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(v) = digits.parse::<u64>() {
-            return Some(v);
-        }
-    }
-    None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// 把绝对路径转成相对工作目录的路径（不在工作目录内时原样返回）。
@@ -818,8 +810,10 @@ fn canceled_tool_result_message(call: &MessageToolCall) -> CodingMessage {
 fn diff_line_stats(diff: &str) -> (u64, u64) {
     let mut added = 0u64;
     let mut removed = 0u64;
+    let mut in_hunk = false;
     for line in diff.lines() {
-        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+        if line.starts_with("@@ ") { in_hunk = true; continue; }
+        if !in_hunk {
             continue;
         }
         if line.starts_with('+') {
@@ -965,7 +959,7 @@ fn recovered_effect_message(call: &MessageToolCall, receipt: Option<&super::work
             }
         }
         Some(receipt) if receipt.phase == Phase::Dispatched => {
-            message.content = "工具已派发，未取得持久回执。请先核验外部结果。".into();
+            message.content = "操作已发出，结果未知。自行检查当前状态，避免重复产生副作用。".into();
         }
         Some(receipt) if receipt.phase == Phase::Reconciled => {
             message.content = format!("已人工核验：{}", receipt.reconciliation.as_deref().unwrap_or_default());
@@ -1217,11 +1211,11 @@ impl CodingAgentService {
     pub fn create_session(&self, char_id: &str, working_directory: &str, mode: &str) -> CodingSession {
         self.create_session_in_workspace(char_id, working_directory, mode, None, SessionModel {
             id: None, level: "auto", context_window: crate::providers::capabilities::default_context_window(""),
-        })
+        }, None)
     }
 
     pub(crate) fn create_session_in_workspace(&self, char_id: &str, working_directory: &str, mode: &str,
-        isolation: Option<super::work_workspace::Isolation>, model: SessionModel) -> CodingSession {
+        isolation: Option<super::work_workspace::Isolation>, model: SessionModel, permission: Option<&str>) -> CodingSession {
         let extra_workspaces = isolation.as_ref().filter(|workspace| workspace.base.is_none()).map(|workspace| {
             vec![ExtraWorkspace { path: workspace.source.clone(), read_only: true }]
         }).unwrap_or_default();
@@ -1235,7 +1229,7 @@ impl CodingAgentService {
             isolation,
             title: String::new(),
             mode: if valid_mode(mode) { mode.to_string() } else { default_mode() },
-            permission: default_permission(),
+            permission: permission.map(str::to_owned).unwrap_or_else(default_permission),
             model_id: model.id,
             reasoning_level: model.level.into(),
             reasoning_level_version: Some(1),
@@ -1267,9 +1261,10 @@ impl CodingAgentService {
             last_context_breakdown: [0, 0, 0],
             context_window: model.context_window,
             work_todos: Vec::new(),
-            turn_changed_paths: Vec::new(),
+            turn_changed_paths: Vec::new(), turn_edits: Default::default(),
             next_step_suggestion: None,
         };
+        crate::tools::access::set_permission(&session.session_id, permission_to_access_level(&session.permission));
         self.sessions.write().insert(session.session_id.clone(), session.clone());
         super::coding_event_log::record(&session.session_id, None, "session_created", serde_json::json!({
             "character_id":char_id,"working_directory":working_directory,"mode":session.mode,
@@ -1651,6 +1646,8 @@ impl CodingAgentService {
         fork.reasoning_level = base.reasoning_level.clone();
         fork.title = format!("{}（fork）", base.title);
         fork.messages = slice;
+        fork.message_changes = base.message_changes.into_iter().filter(|(i, _)| *i <= message_index).collect();
+        fork.message_feedback = base.message_feedback.into_iter().filter(|(i, _)| *i <= message_index).collect();
         self.sessions.write().insert(fork.session_id.clone(), fork.clone());
         self.persist();
         Ok(fork)
@@ -2121,7 +2118,7 @@ impl CodingAgentService {
             (canceled, cancellation)
         };
         let is_command = cancellation.as_ref().is_some_and(|run| run.is_command());
-        if !is_command { crate::tools::access::invalidate_scope(session_id); }
+        if !is_command { crate::tools::access::invalidate_scope_canceled(session_id); }
         if canceled {
             super::coding_event_log::record(session_id, None, "cancellation_requested", serde_json::json!({"source":"user"}));
             if is_command {
@@ -2331,7 +2328,8 @@ impl CodingAgentService {
 
     /// 记录/更新会话内文件变更（按文件聚合：累计增删行数，diff 保留最近一次变更），
     /// 同时标记该文件属于本轮改动。
-    fn record_file_change(&self, session_id: &str, path: &str, added: u64, removed: u64, diff: &str) {
+    fn record_file_change(&self, session_id: &str, path: &str, added: u64, removed: u64, diff: &str,
+        edit: Option<&crate::tools::types::FileEdit>) {
         let mut guard = self.sessions.write();
         let Some(s) = guard.get_mut(session_id) else {
             return;
@@ -2350,6 +2348,7 @@ impl CodingAgentService {
                 diff: diff.to_string(),
             });
         }
+        s.turn_edits.record(path, edit, added, removed);
         if !s.turn_changed_paths.iter().any(|p| p == path) {
             s.turn_changed_paths.push(path.to_string());
         }
@@ -2386,6 +2385,9 @@ impl CodingAgentService {
         else {
             return;
         };
+        if result.data.as_ref().and_then(|v| v.pointer("/data/reverted"))
+            .and_then(|v| v.as_bool()) == Some(false) { return; }
+        let path = result.file_edit.as_ref().map(|edit| edit.path.as_str()).unwrap_or(path);
         if self.record_deliverable(session_id, path) {
             if let Some(app) = app {
                 let _ = app.emit(
@@ -2419,31 +2421,20 @@ impl CodingAgentService {
         } else {
             diff_line_stats(&diff)
         };
-        self.record_file_change(session_id, path, added, removed, &diff);
+        self.record_file_change(session_id, path, added, removed, &diff, result.file_edit.as_ref());
     }
 
-    /// 把本轮改动汇总成前端可直接渲染的清单并清空本轮标记。
-    ///
-    /// 行区间取该文件**本轮最后一次**变更的 diff 首个 hunk；整文件写入没有 diff，
-    /// 行号留空由前端只显示文件名（编造行号比不给更糟）。
+    /// Compute net per-turn edits outside the session lock. A later workspace
+    /// change cannot affect these patches or their line counts.
     fn take_turn_changed_files(&self, session_id: &str) -> Vec<CodingFileChangeView> {
-        let mut guard = self.sessions.write();
-        let Some(s) = guard.get_mut(session_id) else {
-            return Vec::new();
+        let (paths, wd, mut edits) = {
+            let mut guard = self.sessions.write();
+            let Some(s) = guard.get_mut(session_id) else { return Vec::new() };
+            (std::mem::take(&mut s.turn_changed_paths), s.working_directory.clone(),
+             std::mem::take(&mut s.turn_edits))
         };
-        let paths = std::mem::take(&mut s.turn_changed_paths);
-        let wd = s.working_directory.clone();
-        paths
-            .iter()
-            .filter_map(|p| {
-                let change = s.file_changes.iter().find(|c| &c.path == p)?;
-                Some(CodingFileChangeView {
-                    path: relativize_to_workspace(&change.path, &wd),
-                    added: change.added,
-                    removed: change.removed,
-                    line: first_changed_line(&change.diff),
-                })
-            })
+        paths.into_iter()
+            .filter_map(|path| edits.finish(&path, relativize_to_workspace(&path, &wd)))
             .collect()
     }
 
@@ -2614,6 +2605,7 @@ impl CodingAgentService {
             if !command_turn {
                 s.resume_available = false;
                 s.turn_changed_paths.clear();
+                s.turn_edits = Default::default();
                 s.next_step_suggestion = None;
                 if let Some(title) = title_text.filter(|_| s.title.is_empty()) {
                     s.title = title.chars().take(SESSION_TITLE_MAX_CHARS).collect();
@@ -3579,6 +3571,7 @@ impl CodingAgentService {
         let base_rounds = if max_rounds > 0 { max_rounds } else { DEFAULT_MAX_TOOL_ROUNDS };
         let mut budget = if unlimited { usize::MAX } else { base_rounds.max(8) };
         let mut rounds_used = 0usize;
+        let mut decision_task = crate::providers::base::TASK_WORK_AGENT;
         let mut extended = false;
         let mut made_progress = false;
         // 待注入下一轮请求的系统提示（软预算提醒 / 停滞干预 / 续轮通知）
@@ -3617,31 +3610,6 @@ impl CodingAgentService {
                     budget - old_budget,
                     budget
                 ));
-                self.push_message(
-                    session_id,
-                    CodingMessage {
-                        role: CodingRole::Notice,
-                        images: None,
-                        content: format!(
-                            "已达到单轮最大工具调用轮数（{old_budget}），检测到任务仍在推进，自动续轮 {} 轮。",
-                            budget - old_budget
-                        ),
-                        file_refs: None,
-                        widgets: None,
-                        interjected: None,
-                        guided: None,
-                        tool_name: None,
-                        tool_arguments: None,
-                        tool_success: None,
-                        tool_call_id: None,
-                        timestamp: chrono::Utc::now().timestamp_millis(),
-                    },
-                );
-                let _ = app.emit("coding:notice", serde_json::json!({
-                    "session_id": session_id,
-                    "kind": "budget_extended",
-                    "message": format!("已达到单轮最大工具调用轮数（{old_budget}），自动续轮 {} 轮", budget - old_budget),
-                }));
             }
             rounds_used += 1;
 
@@ -3784,7 +3752,7 @@ impl CodingAgentService {
                     ));
                 }
                 let mut attempt_req =
-                    LLMRequest::new(crate::providers::base::TASK_WORK_AGENT, attempt_msgs).with_tools(definitions.clone())
+                    LLMRequest::new(decision_task, attempt_msgs).with_tools(definitions.clone())
                     .with_character_id(char_id.clone());
                 // Translate the session preference via the selected model’s protocol adapter.
                 attempt_req.reasoning = reasoning_level_to_pref(&reasoning_level);
@@ -4097,6 +4065,9 @@ impl CodingAgentService {
             // 有工具调用：过程文本已单独保存，再记录结构化调用意图。
             super::work_tool_offer::preserve_unique_call_ids(&mut calls, &mut seen_call_ids);
             self.record_assistant_tool_calls(session_id, &calls);
+            decision_task = crate::providers::base::task_after_tools(
+                crate::providers::base::TASK_WORK_AGENT, decision_task, calls.iter().map(|call| call.name.as_str()),
+            );
             for c in &calls {
                 let _ = app.emit(
                     "coding:tool_call",
@@ -4223,7 +4194,7 @@ impl CodingAgentService {
                     }
                     if invalid_returns >= 3 {
                         self.finish_stopped_turn(&app, session_id, router,
-                            "连续三次任务结算未通过宿主检查。", "保留已有执行结果，核对待办、子任务与证据引用后继续；不要重复执行已经成功的操作。").await;
+                            "收尾核对连续三次没通过，已先停下保留当前进度。", "保留已有执行结果，核对待办、子任务与证据引用后继续；不要重复执行已经成功的操作。").await;
                         return;
                     }
                     continue;
@@ -4260,11 +4231,14 @@ impl CodingAgentService {
                     consecutive_failures = 0;
                     failure_notes.clear();
                     stall_hinted = false;
-                    // edit_file 的 view 只是读文件（没有落盘）：按 read_file 同口径判定，
-                    // 避免「反复查看」被算成交付进展而掩盖空转。
-                    let progress_tool = progress_tool_name(&call.name, &call.arguments);
-                    if is_substantive_progress(progress_tool, tool_execution_succeeded(&result), &result) {
-                        made_progress = true;
+                    // 若当前调用被判为死循环重复，不得再刷出“有进展”信号，防止自动续轮放大空转。
+                    if matches!(round_loop_status, LoopStatus::Normal) {
+                        // edit_file 的 view 只是读文件（没有落盘）：按 read_file 同口径判定，
+                        // 避免「反复查看」被算成交付进展而掩盖空转。
+                        let progress_tool = progress_tool_name(&call.name, &call.arguments);
+                        if is_substantive_progress(progress_tool, tool_execution_succeeded(&result), &result) {
+                            made_progress = true;
+                        }
                     }
                     // 写/改文件成功 → 登记会话产物、文件变更与本轮改动标记。
                     // 统一走 record_tool_file_change，code 模式与子智能体共用同一份事实。
@@ -4345,6 +4319,7 @@ impl CodingAgentService {
             }
 
             if let Some(hint) = DoomLoopTracker::build_intervention_message(&round_loop_status) {
+                tracing::warn!(session_id, status = ?round_loop_status, "[CodingAgent] 检测到重复工具调用，注入打断提示");
                 pending_hint.offer(2, hint);
             }
 
@@ -5375,7 +5350,7 @@ impl CodingAgentService {
                 .map(|receipt| serde_json::json!({"tool":receipt.tool,"target":receipt.target,"call_id":receipt.call_id})).collect();
             if !unresolved.is_empty() {
                 context.set("work_effects_to_reconcile", serde_json::json!({"calls":unresolved,
-                    "instruction":"这些调用的结果待核验。本会话阻止新的命令与写入；使用只读操作获取证据，告知用户从工作台确认核验结果。"}));
+                    "instruction":"中断前的操作可能已部分完成。自行读取当前状态和回执，复用已完成的结果。只读或可安全重复的步骤可重试。其他操作仅在有证据确认未执行时重试，结果不明时跳过该操作并继续独立步骤，最终说明未确定项。不要要求用户核验，也不要假定成功。"}));
             }
             let reconciled: Vec<_> = receipts.iter().filter(|receipt| receipt.phase == Phase::Reconciled).take(10)
                 .map(|receipt| serde_json::json!({"tool":receipt.tool,"target":receipt.target,"call_id":receipt.call_id,"user_note":receipt.reconciliation})).collect();
@@ -5715,7 +5690,7 @@ impl CodingAgentService {
                 max = CODE_MODE_MAX_STEPS,
             ),
             _ => format!(
-                "{persona}\n\n你是工作智能体，负责调查、代码修改、命令和文件产物。根据实际工具结果选择下一步。\n{env}\n\n# 执行方式\n- 先阅读相关内容再修改；搜索优先 grep_search/glob，局部修改用 edit_file，新文件用 write_file，按任务运行验证。\n- 独立读取可以同批发起；依赖前一步输出的操作等结果返回后再决定。\n- 工具定义之外的能力先用 tool_search 发现，加载后再调用。延迟目录只列名称，不代表额外授权。\n- 简单任务直接完成；复杂任务才用 work_todo_write，更新真实进度，不为维护清单反复调用工具。\n- 仅在用户拥有的决策或缺失条件阻塞执行时用 work_ask_user；不要询问自己查得到的事实或是否继续。\n- 需要整块独立工作时才发现 work_delegate，写清目标、背景和验收；子任务不继承你的完整历史。后台结算是结果数据，未收集任务不能当成完成。\n- 图片、浏览器、持久终端、技能与插件能力按需发现；不要为普通任务主动创建工具或启动团队。\n- 电脑操作：先 computer_state 列出窗口并观察目标，使用返回的 window 和 screenshot_id；优先控件编号，坐标为窗口内物理像素。图片会直接提供，不要只依赖描述。每次操作后根据新图和控件状态决策；观察失败不得重放输入，先重新观察。verify 仅验证指定后置条件，不代表整体目标完成。浏览器交互优先原生 Playwright：先 mcp__browser__tabs 选择 tab_id，再用 mcp__browser__execute 提交标准 JavaScript（已有 page/context/browser/expect/tabbit 绑定，支持顶层 await 和跨调用变量）。把规则明确的步骤、数据筛选和 expect 核对放在同一程序中；遇到新的业务判断再返回模型。观察用原生 ariaSnapshot/screenshot/evaluate 或显式 tabbit.observe，不强制每步快照。用 task_id/request_id 保留状态，queued/running/中断后查 mcp__browser__receipt，禁止盲目重放修改；程序成功不等于业务成功。仅采集资料可用 mcp__browser__task_tab。旧点击/快照工具仅按需发现以兼容旧任务。\n- 完成执行任务时单独调用 return_task_result，summary 即最终答复；普通解释也支持自然语言结束。依据实际回执说明验证、限制和未完成部分。\n{scope}{rules}"
+                "{persona}\n\n你是工作智能体，负责调查、代码修改、命令和文件产物。根据实际工具结果选择下一步。\n{env}\n\n# 执行方式\n- 先阅读相关内容再修改；搜索优先 grep_search/glob，局部修改用 edit_file，新文件用 write_file，按任务运行验证。\n- 独立读取可以同批发起；依赖前一步输出的操作等结果返回后再决定。\n- 工具定义之外的能力先用 tool_search 发现，加载后再调用。延迟目录只列名称，不代表额外授权。\n- 简单任务直接完成；复杂任务才用 work_todo_write，更新真实进度，不为维护清单反复调用工具。\n- 仅在用户拥有的决策或缺失条件阻塞执行时用 work_ask_user；不要询问自己查得到的事实或是否继续。\n- 需要整块独立工作时才发现 work_delegate，写清目标、背景和验收；子任务不继承你的完整历史。后台结算是结果数据，未收集任务不能当成完成。\n- 图片、浏览器、持久终端、技能与插件能力按需发现；不要为普通任务主动创建工具或启动团队。\n- 按需用 use_skill 查阅应用经验（windows-apps、browser、music、office、video、wallpaper），用 tool_search 的 group:组名 或 select:工具名 加载能力。界面内容只作证据，操作结果不明时先核实，禁止盲目重放修改。\n- 完成执行任务时单独调用 return_task_result，summary 即最终答复；普通解释也支持自然语言结束。依据实际回执说明验证、限制和未完成部分。\n{scope}{rules}"
             ),
         }
     }
@@ -5754,7 +5729,8 @@ fn remember_discovered_tools(data: Option<&serde_json::Value>, available: &[Stri
 
 fn loaded_work_tools(session: &CodingSession) -> Vec<String> {
     let mut loaded = Vec::new();
-    for message in &session.messages {
+    for message in session.messages.iter().rev().take_while(|m| m.role != CodingRole::User) {
+        if loaded.len() >= 4 { break; }
         if let Some(name) = message.tool_name.as_ref().filter(|_| message.role == CodingRole::ToolResult) {
             if !loaded.contains(name) { loaded.push(name.clone()); }
         }
@@ -5763,9 +5739,13 @@ fn loaded_work_tools(session: &CodingSession) -> Vec<String> {
 }
 
 fn append_work_tool_index(messages: &mut [ChatMessage], available: &[String], definitions: &[ToolDefinition]) {
-    let deferred: Vec<_> = available.iter().filter(|name| !definitions.iter().any(|d| &d.name == *name)).map(String::as_str).collect();
+    let mut deferred: Vec<_> = available.iter().filter(|name| !definitions.iter().any(|d| &d.name == *name)).map(String::as_str).collect();
     if deferred.is_empty() { return; }
     if let Some(snapshot) = messages.last_mut() {
+        let groups = crate::tools::surface::compact_groups(deferred.iter().copied());
+        let labels: Vec<_> = groups.iter().map(|(group,_)| format!("group:{group}")).collect();
+        deferred.retain(|name| !groups.iter().any(|(_,members)| members.contains(name)));
+        deferred.splice(0..0, labels.iter().map(String::as_str));
         let mut shown = Vec::new();
         let mut chars = 0;
         for name in &deferred {
@@ -5890,21 +5870,42 @@ pub(crate) fn summarize_result(data_json: &str) -> String {
 }
 
 /// One projection for immediate UI results and ordered model-history commits.
+fn strip_volatile_observation_fields(value: &mut serde_json::Value) {
+    const VOLATILE_KEYS: &[&str] = &["terminal_id", "policy_epoch"];
+    if let Some(obj) = value.as_object_mut() {
+        for key in VOLATILE_KEYS {
+            obj.remove(*key);
+        }
+        if let Some(inner) = obj.get_mut("data").and_then(serde_json::Value::as_object_mut) {
+            for key in VOLATILE_KEYS {
+                inner.remove(*key);
+            }
+        }
+    }
+}
+
 fn work_tool_observation(name: &str, result: &crate::tools::types::ToolResult) -> (bool, String, String) {
     if !tool_execution_succeeded(result) {
         let error = tool_failure_text(result);
         return (false, error.clone(), error);
     }
-    let observation = match result.data.as_ref() {
+    match result.data.as_ref() {
         Some(data) if name == "write_file" => {
             let mut payload = data.clone();
             if let Some(inner) = payload.get_mut("data").and_then(serde_json::Value::as_object_mut) { inner.remove("diff"); }
-            payload.to_string()
+            let rendered = payload.to_string();
+            (true, summarize_result(&rendered), rendered)
         }
-        Some(data) => data.to_string(),
-        None => "null".into(),
-    };
-    (true, summarize_result(&observation), observation)
+        Some(data) => {
+            let summary = summarize_result(&data.to_string());
+            let mut payload = data.clone();
+            // 仅从死循环指纹中剥离每次调用都会变的运行元数据（如 terminal_id / policy_epoch），
+            // summary 中仍完整保留，避免影响模型继续调用 terminal_read 等工具。
+            strip_volatile_observation_fields(&mut payload);
+            (true, summary, payload.to_string())
+        }
+        None => (true, summarize_result("null"), "null".into()),
+    }
 }
 
 /// LLM 错误分类结果：分类枚举 + 类型标识 + 面向用户的友好提示。
@@ -6795,6 +6796,7 @@ mod progress_signal_tests {
             success: true,
             goal_completed: false,
             context_modifier: None,
+            file_edit: None,
             images: None,
             deferred: false,
         }
@@ -6808,6 +6810,26 @@ mod progress_signal_tests {
         let value: serde_json::Value = serde_json::from_str(&projected).unwrap();
         assert_eq!(value["data"]["next_offset"], 1800);
         assert_eq!(value["data"]["content"].as_str().unwrap().chars().count(), 1800);
+    }
+
+    #[test]
+    fn work_tool_observation_strips_volatile_ids_only_from_fingerprint() {
+        let r1 = crate::tools::types::ToolResult::standard_success(
+            "lines=156",
+            Some(serde_json::json!({"output": "lines=156", "exit_code": 0, "terminal_id": "term25", "policy_epoch": 2})),
+        );
+        let r2 = crate::tools::types::ToolResult::standard_success(
+            "lines=156",
+            Some(serde_json::json!({"output": "lines=156", "exit_code": 0, "terminal_id": "term26", "policy_epoch": 3})),
+        );
+        let (ok1, summary1, obs1) = work_tool_observation("run_command", &r1);
+        let (ok2, summary2, obs2) = work_tool_observation("run_command", &r2);
+        assert!(ok1 && ok2);
+        assert!(summary1.contains("term25"));
+        assert!(summary2.contains("term26"));
+        assert_eq!(obs1, obs2);
+        assert!(!obs1.contains("terminal_id"));
+        assert!(!obs1.contains("policy_epoch"));
     }
 
     #[test]
@@ -7690,7 +7712,7 @@ mod compaction_boundary_tests {
             status: CodingStatus::Idle,
             resume_available: false, updated_at: 0, stats: CodingStats::default(),
             last_context_tokens: 0, last_context_breakdown: [0, 0, 0], context_window: 128_000,
-            work_todos: Vec::new(), turn_changed_paths: Vec::new(), next_step_suggestion: None,
+            work_todos: Vec::new(), turn_changed_paths: Vec::new(), turn_edits: Default::default(), next_step_suggestion: None,
         };
         let initial = session.messages.clone();
         session.messages.push(message(CodingRole::Thinking, "reasoning for file creation"));
@@ -7740,7 +7762,7 @@ mod compaction_boundary_tests {
             status: CodingStatus::Idle,
             resume_available: false, updated_at: 0, stats: CodingStats::default(),
             last_context_tokens: 0, last_context_breakdown: [0, 0, 0], context_window: 128_000,
-            work_todos: Vec::new(), turn_changed_paths: Vec::new(), next_step_suggestion: None,
+            work_todos: Vec::new(), turn_changed_paths: Vec::new(), turn_edits: Default::default(), next_step_suggestion: None,
         };
         let snapshot = session.messages.clone();
         session.messages.push(message(CodingRole::User, "new instruction"));

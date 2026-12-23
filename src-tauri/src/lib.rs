@@ -77,6 +77,7 @@ pub mod plugin_advisor;
 pub mod provider_preset_updates;
 pub mod desktop_contract;
 pub mod desktop_native;
+mod desktop_guide;
 pub mod plugin_contributions;
 pub mod presence;
 pub mod proactive;
@@ -412,6 +413,9 @@ pub fn run() {
             commands::memory::create_agreement,
             commands::memory::set_agreement_state,
             commands::memory::get_memory_conversations,
+            commands::memory::get_memory_topics,
+            commands::memory::set_topic_muted,
+            commands::memory::get_topic_memories,
             commands::memory::summarize_memory_conversation,
             commands::memory::get_memory_summary,
             commands::memory::search_memories,
@@ -480,6 +484,8 @@ pub fn run() {
             commands::config::reload_config,
             commands::config::diagnose_network,
             commands::config::test_llm_route,
+            commands::model_compatibility::model_compatibility,
+            commands::model_compatibility::compatibility_updates,
             commands::config::get_token_usage,
             commands::config::clear_token_usage,
             commands::config::get_image_data_url,
@@ -615,7 +621,6 @@ pub fn run() {
             commands::coding_agent::coding_list_available_models,
             commands::coding_agent::coding_list_sessions,
             commands::coding_agent::coding_session_update,
-            commands::coding_agent::coding_reconcile_effect,
             commands::coding_agent::coding_artifact_share_code,
             commands::coding_agent::coding_save_artifact,
             commands::coding_agent::coding_workflow_list,
@@ -627,6 +632,7 @@ pub fn run() {
             commands::coding_agent::coding_input_queue,
             commands::coding_agent::coding_resume_session,
             commands::coding_agent::coding_list_dir_tree,
+            commands::coding_agent::coding_workspace_files,
             commands::workspace_watch::coding_watch_directories,
             commands::workspace_watch::coding_unwatch_directories,
             commands::coding_agent::coding_read_file,
@@ -694,6 +700,7 @@ pub fn run() {
             commands::git::git_repo_status,
             commands::git::git_changed_files,
             commands::git::git_file_diff,
+            commands::git::git_apply_review,
             commands::git::git_list_branches,
             commands::git::git_switch_branch,
             commands::git::git_branch_diff,
@@ -872,6 +879,7 @@ pub fn run() {
             screen_watch::screen_watch_switch_desktop,
             screen_watch::screen_watch_dismiss,
             screen_selection::screen_selection_frame,
+            desktop_guide::desktop_guide_ready,
             screen_selection::screen_selection_ready,
             screen_selection::screen_selection_present,
             screen_selection::screen_selection_window_at,
@@ -883,6 +891,7 @@ pub fn run() {
             screen_freeze::screen_freeze_analyze,
             commands::desktop_assistant::companion_read_clipboard,
             commands::media::companion_now_playing,
+            commands::media::companion_media_semantics,
             commands::media::companion_media_control,
             commands::media::companion_focus_media_source,
             commands::todo::pending_reminder_notices,
@@ -956,6 +965,8 @@ pub fn run() {
                 let pc = crate::network::proxy::ProxyConfig::from_app_config(&cfg.config.read().get_all());
                 crate::network::http_client::init_global_client(pc);
             }
+
+            commands::model_compatibility::start();
 
             // 初始化系统托盘
             if let Err(e) = commands::system_tray::setup_tray(app.handle()) {
@@ -1045,6 +1056,7 @@ pub fn run() {
                 crate::proactive::set_app_handle(app.handle().clone());
                 crate::mind::reasoning_trace::set_app_handle(app.handle().clone());
                 crate::memory::ollama_service::set_app_handle(app.handle().clone());
+                crate::providers::quota_alerts::set_app_handle(app.handle().clone());
                 crate::cross_character::CROSS_CHARACTER_BUS.initialize(
                     app.handle().clone(),
                 );
@@ -1262,7 +1274,7 @@ pub fn run() {
                             {
                                 if state.world_provider.has_music_source() {
                                     // 启动后台 3s 轮询循环（幂等，全局只启动一次）
-                                    state.world_provider.start_music_polling();
+                                    state.world_provider.start_music_polling(handle.clone());
 
                                     let wp = state.world_provider.clone();
                                     tauri::async_runtime::spawn(async move {

@@ -49,9 +49,14 @@ const calls=[];let fails=true;
 globalThis.__workInput.invoke=async(command,args)=>{calls.push(args);if(fails)throw Error('disk unavailable');return q(10);};
 const payload={content:'with attachments',images:[{media_type:'image/png',data:'BASE64',name:'image.png'}],file_refs:[{path:'src/a.rs'}]};
 await assert.rejects(rendered.enqueue(payload));await settle();assert.match(rendered.error,/disk unavailable/);
-fails=false;await rendered.enqueue(payload);await settle();
-assert.equal(calls[0].id,calls[1].id,'retries use the same durable input identity even if the first response was lost');
-assert.deepEqual(calls[1].images,payload.images);assert.deepEqual(calls[1].fileRefs,payload.file_refs);
+fails=false;
+sessionId='a';render();await settle();await rendered.enqueue(payload,true);await settle();
+sessionId='b';render();await settle();await rendered.enqueue(payload);await settle();
+const writes=calls.filter(args=>args.action!=='list');
+assert.deepEqual(writes.map(args=>[args.sessionId,args.action]),[['b','add'],['a','add_steering'],['b','add']]);
+assert.equal(writes[0].id,writes[2].id,'a different session must not replace the original retry identity');
+assert.notEqual(writes[0].id,writes[1].id);
+assert.deepEqual(writes[2].images,payload.images);assert.deepEqual(writes[2].fileRefs,payload.file_refs);
 let finishAction;
 globalThis.__workInput.invoke=async(_,args)=>args.action==='list'?q(1):new Promise(resolve=>{finishAction=resolve;});
 const action=rendered.action('pause');await settle();assert.ok(rendered.busy);
@@ -82,8 +87,8 @@ assert.ok(start>0&&end>start);
 const branch=(await transform(`async function send(){${office.slice(start,end)}}`,{loader:'ts',format:'cjs'})).code;
 let queued,cleared=0,revoked=0,notify=[];
 const images=[{file:{type:'image/png',name:'a.png'},previewUrl:'blob:sample'}],refs=[{path:'src/a.rs'}];
-const context={running:true,text:'queued text',input:'queued text',draftImages:images,draftRefs:refs,activeIdRef:{current:'a'},
- viewDraftsRef:{current:new Map([['a',{text:'queued text',images,refs}]])},
+const context={running:true,steer:false,queuing:{current:new Set()},text:'queued text',input:'queued text',draftImages:images,draftRefs:refs,activeIdRef:{current:'a'},
+ viewDraftsRef:{current:new Map([['a',{text:'queued text',images,refs}]])},bumpDraftRevision:()=>{},
  composerDraftRef:{current:{text:'queued text',images,refs}},fileToBase64:async()=> 'BASE64',
  pendingInputs:{enqueue:async p=>{queued=p;}},notifyError:error=>notify.push(error),
  setInput:()=>cleared++,setDraftImages:()=>cleared++,setDraftRefs:()=>cleared++,URL:{revokeObjectURL:()=>revoked++},Promise};
@@ -91,16 +96,20 @@ vm.createContext(context);vm.runInContext(branch,context);await context.send();
 assert.equal(queued.images[0].data,'BASE64');assert.equal(queued.file_refs[0].path,'src/a.rs');assert.equal(cleared,3);assert.equal(revoked,1);
 cleared=0;revoked=0;context.pendingInputs.enqueue=async()=>{throw Error('failed');};await context.send();assert.equal(cleared,0);assert.equal(revoked,0);assert.equal(notify.length,1);
 context.pendingInputs.enqueue=async()=>{context.activeIdRef.current='b';};await context.send();assert.equal(cleared,0,'late enqueue acknowledgements must not erase another session’s draft');
-assert.equal(context.viewDraftsRef.current.get('a').text,'','an acknowledged background draft must not reappear as unsent input');
+assert.equal(context.viewDraftsRef.current.has('a'),false,'an acknowledged background draft must not reappear as unsent input');
+assert.equal(revoked,1);assert.equal(notify.length,1);
 const eventSlice = marker => { const start=office.indexOf(`      await add('${marker}',`); const end=office.indexOf('      await add(',start+20);assert.ok(start>0&&end>start);return office.slice(start,end);};
 const handlers=new Map();let finishRefresh,shown=[],isRunning=true,syncCount=0;
-const eventsContext={inputEpoch:0,Date,activeIdRef:{current:'a'},sessionSelection:{current:0},
+const eventsContext={inputEpoch:0,Date,dismissedSuggestionsRef:{current:new Map()},setNextStepSuggestions:update=>update({}),activeIdRef:{current:'a'},sessionSelection:{current:0},
  add:async(name,handler)=>handlers.set(name,handler),isMine:p=>p.session_id==='a',append:msg=>shown.push(msg),setRunning:value=>{isRunning=value;},
  setSessions:()=>{},setMessages:value=>{shown=value;},setStats:()=>{},setDeliverables:()=>{},setThinking:()=>{},setThinkingText:()=>{},setCompacting:()=>{},setStreamingText:()=>{},
  syncWorkView:async()=>{if(++syncCount===2)shown=[{content:'new queued task'}];},
  refreshSessions:async()=>new Promise(resolve=>{finishRefresh=resolve;}),invoke:async()=>[{session_id:'a',status:'idle',messages:[{content:'stale previous turn'}]}],notifyError:assert.fail};
 vm.createContext(eventsContext);
-const eventsCode=(await transform(`(async()=>{${eventSlice('coding:user_message')}${eventSlice('coding:turn_done')}})()`,{loader:'ts',format:'cjs'})).code;
+const guardStart=office.indexOf('      const guard = (p: unknown)');
+const guardEnd=office.indexOf('      const isMine =',guardStart);
+assert.ok(guardStart>0&&guardEnd>guardStart);
+const eventsCode=(await transform(`(async()=>{${office.slice(guardStart,guardEnd)}${eventSlice('coding:user_message')}${eventSlice('coding:turn_done')}})()`,{loader:'ts',format:'cjs'})).code;
 await vm.runInContext(eventsCode,eventsContext);
 handlers.get('coding:turn_done')({session_id:'a',status:'idle'});
 handlers.get('coding:user_message')({session_id:'a',queued_id:'next',content:'new queued task'});

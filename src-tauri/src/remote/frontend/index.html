@@ -777,7 +777,7 @@
     <div class="actions">
       <button class="btn outline" onclick="resolveCurrentConfirm('deny')">拒绝</button>
       <button class="btn outline" onclick="resolveCurrentConfirm('allow_once')">允许一次</button>
-      <button class="btn" onclick="resolveCurrentConfirm('allow_always')">始终允许</button>
+      <button id="confirmAlways" class="btn" onclick="resolveCurrentConfirm('allow_always')">始终允许</button>
     </div>
   </div>
 </div>
@@ -1979,7 +1979,7 @@ function showToast(t) {
   item.className = 'toast-item' + (t.kind === 'confirmation' ? ' confirmation' : '');
   let title = t.title || (t.kind === 'confirmation' ? '智能体请求确认' : '通知');
   item.innerHTML = '<div class="t-title">' + escapeHtml(title) + '</div><div class="t-body">' + escapeHtml(t.body) + '</div>';
-  if (t.kind === 'confirmation' && t.payload && t.payload.request_id != null) {
+  if (t.kind === 'confirmation' && t.payload && !['once', 'task'].includes(t.payload.allow_always_scope) && !['plan_task', 'computer_action', 'take_screenshot'].includes(t.payload.tool) && t.payload.request_id != null) {
     const rid = t.payload.request_id;
     item.innerHTML += '<div class="t-actions">' +
       '<button class="t-btn" onclick="resolveConfirm(' + rid + ',\'deny\')">拒绝</button>' +
@@ -2010,9 +2010,24 @@ function showConfirmModal(c) {
   document.getElementById('confirmReason').textContent = c.reason || c.tool;
   document.getElementById('confirmTool').textContent = '工具: ' + (c.tool || '') + ' · 风险: ' + (c.risk_level || 'low');
   const details = document.getElementById('confirmArgDetails');
-  details.open = false;
+  const plan = c.tool === 'plan_task';
+  const always = document.getElementById('confirmAlways');
+  always.hidden = plan || c.allow_always_scope === 'once';
+  always.textContent = c.allow_always_scope === 'persistent' ? '始终允许' : '本会话允许';
+  if (c.allow_always_scope === 'task') {
+    always.textContent = '本任务允许此窗口常规点击和输入';
+    document.getElementById('confirmReason').textContent += '。支付、删除、发送和不明确的操作仍需单独确认。';
+  } else if (c.tool === 'computer_action' && c.arguments?.action === 'scroll') {
+    always.textContent = '本会话允许此窗口滚动';
+  } else if (c.tool === 'take_screenshot' && !c.arguments?.save && !c.arguments?.copy_to_clipboard) {
+    always.textContent = '本会话允许同范围截屏追问';
+  }
+  details.open = plan;
   details.hidden = !c.arguments || !Object.keys(c.arguments).length;
-  document.getElementById('confirmArguments').textContent = details.hidden ? '' : JSON.stringify(c.arguments, null, 2);
+  document.getElementById('confirmArguments').textContent = details.hidden ? '' :
+    plan && Array.isArray(c.arguments.steps) ? c.arguments.steps.map((step, index) =>
+      (index + 1) + '. ' + step.description + (step.tool_hint ? ' · ' + step.tool_hint : '')).join('\n')
+      + '\n\n仅批准计划，具体操作仍需按权限确认。' : JSON.stringify(c.arguments, null, 2);
   showModal('confirmModal');
 }
 function resolveCurrentConfirm(action) {

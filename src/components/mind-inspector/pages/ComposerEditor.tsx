@@ -242,12 +242,23 @@ export function blocksToMarkdown(blocks: readonly EditorBlock[]): string {
   return parts.filter((p) => p.trim() !== '').join('\n\n');
 }
 
+/** Resolve the token again on selection so an old result cannot replace a moved caret. */
+function currentMention(root: HTMLElement | null) {
+  const selection = window.getSelection();
+  const node = selection?.focusNode;
+  if (!root || !selection?.isCollapsed || !(node instanceof Text) || !root.contains(node)) return null;
+  const end = selection.focusOffset;
+  const match = node.data.slice(0, end).match(/(?:^|[^A-Za-z0-9_@])@([^@\s]*)$/u);
+  if (!match) return null;
+  return { node, selection, query: match[1], start: end - match[1].length - 1, end };
+}
+
 // ============ 组件 ============
 
 export interface ComposerEditorProps {
   /** markdown 真源 */
   value: string;
-  onChange: (md: string) => void;
+  onChange: (md: string, mention?: string | null) => void;
   /** Enter（无 Shift）时触发，通常为发送 */
   onSubmit: () => void;
   onEscape?: () => void;
@@ -267,6 +278,7 @@ export interface ComposerEditorHandle {
   focus: () => void;
   /** 把文本插到光标处（斜杠命令、@-mention 等外部写入用） */
   insertText: (text: string) => void;
+  replaceMention: (query: string, label: string) => boolean;
   /** 读当前 markdown（语音输入算基线长度等场景要即时值，不能依赖 React state） */
   getMarkdown: () => string;
 }
@@ -341,7 +353,7 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
       const md = readMarkdown();
       lastEmittedRef.current = md;
       syncPlaceholder();
-      onChange(md);
+      onChange(md, composingRef.current ? null : currentMention(rootRef.current)?.query ?? null);
     }, [readMarkdown, syncPlaceholder, onChange]);
 
     /**
@@ -531,6 +543,16 @@ const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEditorProp
         const last = rootRef.current?.querySelector<HTMLElement>('[data-block-id]:last-of-type');
         if (last) placeCaretAtEnd(last);
         else rootRef.current?.focus();
+      },
+      replaceMention: (query, label) => {
+        const match = currentMention(rootRef.current);
+        if (!match || match.query !== query) return false;
+        const { node, selection, start, end } = match;
+        const replacement = '@' + label + (/\s/u.test(node.data[end] ?? '') ? '' : ' ');
+        node.replaceData(start, end - start, replacement);
+        selection.collapse(node, start + replacement.length);
+        emit();
+        return true;
       },
       insertText: (text: string) => {
         const root = rootRef.current;

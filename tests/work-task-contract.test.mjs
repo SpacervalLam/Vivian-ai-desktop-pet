@@ -216,6 +216,14 @@ pub mod types { pub mod response {
   }
 }}
 pub mod providers {
+  // The fixture contains one set of profiles with no endpoint-specific owners.
+  pub mod preset_adapter {
+    pub fn profile_for(rows:&[crate::plugins::Preset],kind:&str,_endpoint:&str,model:&str)
+      -> Option<super::reasoning_profiles::ReasoningProfile> {
+        rows.iter().flat_map(|row| &row.reasoning_profiles)
+          .find(|profile| profile.matches(kind, model) && profile.validate().is_ok()).cloned()
+    }
+  }
   #[path=${modulePath('../providers/capabilities')}] pub mod capabilities;
   #[path=${modulePath('../providers/reasoning')}] pub mod reasoning;
   #[path=${modulePath('../providers/reasoning_profiles')}] pub mod reasoning_profiles;
@@ -249,7 +257,7 @@ pub mod plugins {
 }
 pub mod config {
  pub mod manager {
-   #[derive(Default)] pub struct TaskRouteConfig {pub reasoning:Option<crate::providers::reasoning::ReasoningPreference>, pub provider_type:String, pub model:String, pub reasoning_overrides:Option<serde_json::Value>}
+   #[derive(Default)] pub struct TaskRouteConfig {pub endpoint:String, pub reasoning:Option<crate::providers::reasoning::ReasoningPreference>, pub provider_type:String, pub model:String, pub reasoning_overrides:Option<serde_json::Value>}
  }
  pub mod personalization {
   // These contracts use an unconfigured office agent; production rendering has its own tests.
@@ -273,6 +281,9 @@ pub mod utils {
 pub mod tools {
   pub mod types {
     use serde::{Deserialize, Serialize};
+    use std::sync::Arc;
+    ${item(toolTypes, 'pub(crate) struct FileEdit {', true)}
+    ${item(toolTypes, 'impl FileEdit {')}
     ${item(toolTypes, 'pub enum AgentAccessLevel {', true)}
     ${item(toolTypes, 'pub struct WorkingDirectoryPermission {', true)}
     #[derive(Clone,Default)] pub struct ToolUseContext;
@@ -367,6 +378,7 @@ pub mod brain {
   #[path=${modulePath('coding_memory_navigation')}] pub mod coding_memory_navigation;
   #[path=${modulePath('work_memory_cache')}] pub mod work_memory_cache;
   pub mod coding_agent {
+    #[path=${modulePath('coding_agent/turn_changes')}] pub mod turn_changes;
     use std::collections::{BTreeMap,HashMap}; use parking_lot::RwLock;
     use serde::{Serialize,Deserialize}; use std::sync::Arc;
     use crate::types::response::{ChatMessage,MessageToolCall};
@@ -456,6 +468,23 @@ ${fn('goal_status_after_turn')}
         registry.settle_foreground("pause-policy",work_contract::unvalidated_return("done".into(),TaskStatus::Completed,vec![],vec![]));
         assert!(!should_pause_input_queue(&session,CodingStatus::Idle,false));
       }
+      #[test] fn steering_is_prioritized_in_the_first_persisted_revision_and_retries_do_not_duplicate() {
+        let service=CodingAgentService {active_runs:Default::default(),sessions:RwLock::new(BTreeMap::from([("a".into(),test_session("a","",0))]))};
+        let id=uuid::Uuid::new_v4().to_string();
+        let mut payload=PendingInput {content:"/help".into(),images:vec![],file_refs:vec![]};
+        assert!(service.change_input_queue("a","add_steering",&id,payload.clone()).is_err());
+        assert!(service.input_queue("a").unwrap().items.is_empty());
+        payload.content="stop after reviewing".into();
+        service.change_input_queue("a","add_steering",&id,payload.clone()).unwrap();
+        service.change_input_queue("a","add_steering",&id,payload.clone()).unwrap();
+        let queue=service.input_queue("a").unwrap();
+        assert_eq!(queue.revision,1);
+        assert_eq!(queue.items.len(),1);
+        assert_eq!(queue.steering().unwrap().id,id);
+        service.change_input_queue("a","remove",&id,payload.clone()).unwrap();
+        service.change_input_queue("a","add_steering",&id,payload).unwrap();
+        assert!(service.input_queue("a").unwrap().items.is_empty());
+      }
       #[test] fn host_input_queue_keeps_attachments_edits_and_restart_pause() {
         let service=CodingAgentService {active_runs:Default::default(),sessions:RwLock::new(BTreeMap::from([("a".into(),test_session("a","",0)),("b".into(),test_session("b","",0))]))};
         let id=uuid::Uuid::new_v4().to_string();
@@ -530,6 +559,7 @@ path="lib.rs"
 serde={version="1",features=["derive"]}
 serde_json="1"
 sha2="0.10"
+similar="2.7"
 chrono="0.4"
 futures="0.3"
 parking_lot="0.12"

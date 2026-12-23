@@ -232,18 +232,25 @@ impl TtsBackend for DoubaoBackend {
             .map_err(|e| VivianError::Speech(format!("豆包 HTTP 请求失败: {e}")))?;
 
         let status = resp.status();
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| VivianError::Speech(format!("豆包响应解析失败: {e}")))?;
+        let raw_body = resp.text().await.unwrap_or_default();
 
         if !status.is_success() {
+            crate::providers::quota_alerts::record_service_http_error_global(
+                HTTP_URL,
+                "doubao-tts",
+                "tts",
+                status.as_u16(),
+                &raw_body,
+            );
             return Err(VivianError::Speech(format!(
                 "豆包 HTTP 错误: status={} body={}",
                 status,
-                resp_json
+                raw_body
             )));
         }
+
+        let resp_json: Value = serde_json::from_str(&raw_body)
+            .map_err(|e| VivianError::Speech(format!("豆包响应解析失败: {e}")))?;
 
         // 检查业务码
         let code = resp_json
@@ -255,11 +262,18 @@ impl TtsBackend for DoubaoBackend {
                 .get("message")
                 .and_then(|m| m.as_str())
                 .unwrap_or("未知错误");
+            crate::providers::quota_alerts::record_service_error_text_global(
+                HTTP_URL,
+                "doubao-tts",
+                "tts",
+                &format!("code={code} {message}"),
+            );
             return Err(VivianError::Speech(format!(
                 "豆包合成失败: code={} message={}",
                 code, message
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(HTTP_URL, "doubao-tts");
 
         // 提取音频数据(base64)
         let audio_b64 = resp_json

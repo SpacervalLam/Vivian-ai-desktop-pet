@@ -9,7 +9,7 @@ import { getMindPortalRoot } from '../mindPortal';
 import { useMindConfirm } from '../MindConfirmDialog';
 
 interface Props<T extends SidebarSession> {
-  sessions: T[]; activeId: string | null; unread: Set<string>; waitingId?: string | null;
+  sessions: T[]; activeId: string | null; unread: Set<string>; pinned: ReadonlySet<string>; waitingId?: string | null;
   onSelect: (session: T) => void;
   onContextMenu: (session: T, event: MouseEvent) => void;
   onSearch: () => void;
@@ -31,7 +31,7 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
   const [menu, setMenu] = useState<{ kind: 'group' | 'session' | 'project'; id: string; x: number; y: number; theme: CSSProperties } | null>(null);
   const [hover, setHover] = useState<{ title: string; groups: string[]; path: string; count?: string; x: number; y: number; theme: CSSProperties } | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
-  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'attention'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'recent' | 'running' | 'attention'>('all');
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const cardHovered = useRef(false);
@@ -42,7 +42,13 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
   const runningSessions = props.sessions.filter(session => session.status === 'running').sort((a, b) => b.updated_at - a.updated_at);
   const attentionSessions = props.sessions.filter(isAttention).sort((a, b) => b.updated_at - a.updated_at);
   const recent = recentSidebarSessions(props.sessions);
-  const projects = sidebarProjects(props.sessions);
+  const pinned = props.sessions.filter(s => props.pinned.has(s.session_id)).sort((a, b) => b.updated_at - a.updated_at);
+  const unpinned = props.sessions.filter(s => !props.pinned.has(s.session_id));
+  const projects = sidebarProjects(props.sessions).map(project => ({
+    ...project,
+    rows: project.sessions.filter(s => !props.pinned.has(s.session_id) && !state.membership[s.session_id]),
+  }));
+  const unassigned = unpinned.filter(s => !s.working_directory.trim() && !state.membership[s.session_id]);
   const recentIds = new Set(recent.map(session => session.session_id));
   useEffect(() => { try { localStorage.setItem(SESSION_GROUP_KEY, JSON.stringify(state)); } catch { setError(text('storageError')); } }, [state]);
   useEffect(() => {
@@ -79,13 +85,14 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
     hoverTimer.current = setTimeout(() => { setHover({ ...details, x, y, theme: colors }); hoverTimer.current = null; }, 250);
   };
   const leaveDetails = () => { cancelHover(); hoverTimer.current = setTimeout(() => setHover(null), 150); };
-  const sessionGroups = (session: T) => [state.groups.find(group => group.id === state.membership[session.session_id])?.name, session.working_directory.trim() ? text('projects') : null, recentIds.has(session.session_id) ? text('recent') : null].filter(Boolean) as string[];
+  const sessionGroups = (session: T) => [props.pinned.has(session.session_id) ? text('pinned') : null, state.groups.find(group => group.id === state.membership[session.session_id])?.name, session.working_directory.trim() ? text('projects') : null, recentIds.has(session.session_id) ? text('recent') : null].filter(Boolean) as string[];
   const openMenu = (event: MouseEvent<HTMLElement>, kind: NonNullable<typeof menu>['kind'], id: string) => {
     event.preventDefault(); event.stopPropagation(); hideHover(); const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ kind, id, x: Math.max(8, Math.min(rect.right, innerWidth - 238)), y: Math.max(8, Math.min(rect.bottom + 6, innerHeight - 308)), theme: theme(event.currentTarget) });
   };
   const assign = (sessionId: string, groupId: string) => { setState(current => { const membership = { ...current.membership }; if (groupId) membership[sessionId] = groupId; else delete membership[sessionId]; return { ...current, membership }; }); setMenu(null); };
   const row = (session: T) => <div key={session.session_id} className={`codex-session-item ${props.activeId === session.session_id ? 'active' : ''}`} role="button" tabIndex={0}
+    data-session-id={session.session_id} data-pinned={props.pinned.has(session.session_id) || undefined}
     aria-current={props.activeId === session.session_id ? 'true' : undefined}
     onClick={() => { hideHover(); props.onSelect(session); }}
     onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); hideHover(); props.onSelect(session); } }}
@@ -114,6 +121,9 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
           <span>{t('sessionSidebar.filterAll', { defaultValue: '全部' })}</span>
           <small>{props.sessions.length}</small>
         </button>
+        <button type="button" role="tab" aria-selected={statusFilter === 'recent'} className={statusFilter === 'recent' ? 'active' : ''} onClick={() => setStatusFilter('recent')}>
+          <span>{text('recent')}</span>
+        </button>
         <button type="button" role="tab" aria-selected={statusFilter === 'running'} className={`${statusFilter === 'running' ? 'active' : ''}${runningSessions.length > 0 ? ' has-badge' : ''}`} onClick={() => setStatusFilter('running')}>
           <span>{t('sessionSidebar.filterRunning', { defaultValue: '运行中' })}</span>
           {runningSessions.length > 0 && <small className="badge-running">{runningSessions.length}</small>}
@@ -126,11 +136,13 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
     )}
     {editor && <form className="session-sidebar-editor" onSubmit={event => {
       event.preventDefault(); const name = editor.name.trim();
-      if (!name || ['项目', '最近', 'Projects', 'Recent', 'プロジェクト', ...state.groups.filter(group => group.id !== editor.id).map(group => group.name)].some(existing => existing.toLocaleLowerCase() === name.toLocaleLowerCase())) { setError(text('invalidName')); return; }
+      if (!name || ['置顶', 'Pinned', 'ピン留め', '项目', '最近', 'Projects', 'Recent', 'プロジェクト', ...state.groups.filter(group => group.id !== editor.id).map(group => group.name)].some(existing => existing.toLocaleLowerCase() === name.toLocaleLowerCase())) { setError(text('invalidName')); return; }
       setState(current => ({ ...current, groups: editor.id ? current.groups.map(group => group.id === editor.id ? { ...group, name } : group) : [...current.groups, { id: crypto.randomUUID(), name }] })); setEditor(null); setError('');
     }}><input autoFocus required maxLength={100} aria-label={text('groupName')} placeholder={text('groupName')} value={editor.name} onChange={event => setEditor({ ...editor, name: event.target.value })} /><div><button type="submit">{text('save')}</button><button type="button" onClick={() => { setEditor(null); setError(''); }}>{text('cancel')}</button></div></form>}
     {error && <p role="alert" className="session-sidebar-error">{error}</p>}
-    {statusFilter !== 'all' ? (
+    {statusFilter === 'recent' ? section('recent', text('recent'),
+      recent.length ? recent.map(row) : <p className="session-sidebar-empty">{text('noSessions')}</p>, recent.length)
+      : statusFilter !== 'all' ? (
       <div className="session-sidebar-filtered-list">
         {(statusFilter === 'running' ? runningSessions : attentionSessions).length > 0
           ? (statusFilter === 'running' ? runningSessions : attentionSessions).map(session => (
@@ -146,13 +158,14 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
               : t('sessionSidebar.emptyAttention', { defaultValue: '当前没有待处理的任务' })}</p>}
       </div>
     ) : <>
-    {state.groups.map(group => { const sessions = props.sessions.filter(session => state.membership[session.session_id] === group.id).sort((a, b) => b.updated_at - a.updated_at); return section(group.id, group.name, sessions.length ? sessions.map(row) : <p className="session-sidebar-empty">{text('emptyGroup')}</p>, sessions.length, true); })}
-    {section('projects', text('projects'), projects.length ? projects.map(project => <details className="session-sidebar-project" key={project.path} open>
+    {pinned.length > 0 && section('pinned', text('pinned'), pinned.map(row), pinned.length)}
+    {state.groups.map(group => { const sessions = unpinned.filter(session => state.membership[session.session_id] === group.id).sort((a, b) => b.updated_at - a.updated_at); return section(group.id, group.name, sessions.length ? sessions.map(row) : <p className="session-sidebar-empty">{text('emptyGroup')}</p>, sessions.length, true); })}
+    {(projects.length > 0 || !props.sessions.length) && section('projects', text('projects'), projects.length ? projects.map(project => <details className="session-sidebar-project" key={project.path} open>
       <summary onContextMenu={event => openMenu(event, 'project', project.path)} onMouseEnter={event => showDetails(event.currentTarget, { title: props.workspaceName(project.path), groups: [text('projects')], path: project.path, count: t('sessionSidebar.chatCount', { count: project.sessions.length, running: project.sessions.filter(session => session.status === 'running').length }) })} onMouseLeave={leaveDetails}>
         <ChevronRight size={12} /><Folder size={14} /><span>{props.workspaceName(project.path)}</span><button type="button" aria-label={`${text('projectActions')} · ${props.workspaceName(project.path)}`} onClick={event => { event.preventDefault(); openMenu(event, 'project', project.path); }}><Ellipsis size={13} /></button><button type="button" aria-label={`${text('newSession')} · ${props.workspaceName(project.path)}`} onClick={event => { event.preventDefault(); props.onNewProjectSession(project.path); }}><Plus size={13} /></button>
-      </summary>{(expandedProjects.has(project.path) ? project.sessions : project.sessions.slice(0, 5)).map(row)}{project.sessions.length > 5 && <button type="button" className="session-sidebar-more" onClick={() => setExpandedProjects(current => { const next = new Set(current); next.has(project.path) ? next.delete(project.path) : next.add(project.path); return next; })}>{text(expandedProjects.has(project.path) ? 'less' : 'more')}</button>}
+      </summary>{(expandedProjects.has(project.path) ? project.rows : project.rows.filter((s, i) => i < 5 || s.session_id === props.activeId)).map(row)}{project.rows.length > 5 && <button type="button" className="session-sidebar-more" onClick={() => setExpandedProjects(current => { const next = new Set(current); next.has(project.path) ? next.delete(project.path) : next.add(project.path); return next; })}>{text(expandedProjects.has(project.path) ? 'less' : 'more')}</button>}
     </details>) : <p className="session-sidebar-empty">{text('noProjects')}</p>, projects.length)}
-    {section('recent', text('recent'), recent.length ? recent.map(row) : <p className="session-sidebar-empty">{text('noSessions')}</p>, recent.length)}
+    {unassigned.length > 0 && section('unassigned', text('noWorkspace'), unassigned.map(row), unassigned.length)}
     </>}
     {hover && createPortal(<div ref={card} className="session-sidebar-details" role="tooltip" data-browser-overlay="true" style={{ ...hover.theme, left: hover.x, top: hover.y }} onMouseEnter={() => { cardHovered.current = true; cancelHover(); props.onHoverStart?.(); }} onMouseLeave={() => { cardHovered.current = false; leaveDetails(); props.onHoverEnd?.(); }}><strong>{hover.title}</strong>{hover.count && <p>{hover.count}</p>}<div><Folder size={15} /><span>{hover.groups.join(' · ') || text('recent')}</span></div><div><FolderPlus size={15} /><span>{hover.path || text('noWorkspace')}</span></div></div>, getMindPortalRoot() ?? document.body)}
     {menu && createPortal(<div ref={menuRef} className="session-sidebar-menu" role="menu" data-browser-overlay="true" onMouseEnter={() => { cardHovered.current = true; props.onHoverStart?.(); }} onMouseLeave={() => { cardHovered.current = false; props.onHoverEnd?.(); }} style={{ ...menu.theme, left: menu.x, top: menu.y }}>

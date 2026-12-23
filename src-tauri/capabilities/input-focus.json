@@ -1,0 +1,5 @@
+{
+  "identifier": "input-focus",
+  "windows": ["input"],
+  "permissions": ["core:webview:allow-set-webview-focus"]
+}

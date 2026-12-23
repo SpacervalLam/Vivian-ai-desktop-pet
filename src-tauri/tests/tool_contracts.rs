@@ -1,6 +1,8 @@
 //! Exercise the production tool infrastructure without a desktop or user data.
 #![allow(dead_code)]
 
+#[path = "../src/brain/plan_mode.rs"]
+pub mod plan_mode;
 #[path = "../src/tools/arguments.rs"]
 pub mod arguments;
 #[path = "../src/tools/cache.rs"]

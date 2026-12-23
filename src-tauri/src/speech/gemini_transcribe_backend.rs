@@ -358,10 +358,18 @@ impl GeminiTranscribeBackend {
             .map_err(|e| VivianError::Network(format!("读取 Gemini Transcribe 响应失败: {e}")))?;
         if !status.is_success() {
             let preview: String = raw.chars().take(300).collect();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &url,
+                &self.gemini_cfg.model,
+                "asr",
+                status.as_u16(),
+                &raw,
+            );
             return Err(VivianError::Speech(format!(
                 "Gemini Transcribe 识别失败 ({status}): {preview}"
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&url, &self.gemini_cfg.model);
         let value: Value = serde_json::from_str(&raw).map_err(|e| {
             VivianError::Serialization(format!("解析 Gemini Transcribe 响应失败: {e}"))
         })?;

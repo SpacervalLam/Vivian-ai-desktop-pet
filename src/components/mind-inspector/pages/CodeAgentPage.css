@@ -2912,21 +2912,7 @@
 .codex-attention-row, .codex-delivery-row { justify-content: space-between; }
 .codex-attention-row span { display: inline-flex; align-items: center; gap: 6px; }
 .codex-attention-row button, .codex-delivery-row button { flex-shrink: 0; }
-.codex-effect-review summary, .codex-delivery-history summary { cursor: pointer; }
-.codex-effect-review p, .codex-effect-evidence code { overflow-wrap: anywhere; }
-.codex-effect-review pre { max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.codex-effect-review form { display: grid; gap: 6px; margin-top: 8px; }
-.codex-effect-review label { display: grid; gap: 3px; }
-.codex-effect-review input, .codex-effect-review select {
-  min-width: 0;
-  padding: 5px 7px;
-  border: 1px solid var(--codex-line);
-  border-radius: 6px;
-  color: var(--codex-ink);
-  background: var(--codex-paper);
-  font: inherit;
-}
-.codex-effect-review form button { justify-self: start; }
+.codex-delivery-history summary { cursor: pointer; }
 .codex-delivery-card { font-size: 12px; }
 .codex-delivery-card:focus-visible { outline: 2px solid var(--codex-accent, currentColor); }
 .codex-delivery-group { padding: 8px 0; border-bottom: 1px solid var(--codex-line-light); }
@@ -4163,7 +4149,6 @@
 .codex-activity-summary { flex: 1 1 240px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; max-width: none; overflow: visible; white-space: normal; color: var(--codex-ink-soft); }
 .codex-activity-fact { white-space: nowrap; font-size: 12px; line-height: 20px; }
 .codex-activity-sep { color: var(--codex-ink-faint); opacity: .55; }
-.codex-tool-activity-fail { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; font-size: 11px; line-height: 20px; color: var(--codex-danger); }
 .codex-tool-activity-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--scrapbook-font); color: var(--codex-ink-faint); }
 .codex-tool-chevron { display: inline-flex; flex-shrink: 0; color: var(--codex-ink-soft); opacity: .35; transition: opacity .15s ease; }
 .codex-tool-row:hover .codex-tool-chevron,

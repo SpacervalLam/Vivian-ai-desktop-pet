@@ -300,6 +300,7 @@ impl TtsBackend for AzureTtsBackend {
 
         let ssml = Self::build_ssml(text, config);
         let url = Self::tts_endpoint(region);
+        let voice = config.voice_id.as_deref().unwrap_or("zh-CN-XiaoxiaoNeural");
         let (output_format, audio_format) = Self::parse_output_format(config);
 
         tracing::debug!(
@@ -325,6 +326,13 @@ impl TtsBackend for AzureTtsBackend {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &url,
+                voice,
+                "tts",
+                status.as_u16(),
+                &body,
+            );
             // 401 Unauthorized: API Key 无效或 token 过期
             // 403 Forbidden: 区域不匹配或配额耗尽
             // 429 Too Many Requests: 限流
@@ -339,6 +347,7 @@ impl TtsBackend for AzureTtsBackend {
                 status, hint, body
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&url, voice);
 
         let audio = resp
             .bytes()

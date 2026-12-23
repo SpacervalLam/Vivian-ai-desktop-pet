@@ -9,13 +9,14 @@ import { BookOpen, Clock3, Heart, Image as ImageIcon, MessageCircle, RefreshCw, 
 import StickerImage from '../../stickers/StickerImage';
 import ImageViewer from '../../ImageViewer';
 import { unifiedConversationThreads, sharedEventTimeline, isVisibleMemoryFact, isMemorySummary,
-  isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText,
+  isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText, factEventLabel,
   type Character, type MemoryRecord, type ConversationRecord } from './memoryPresentation';
 import './MemoryPage.css';
 import './ClaudeTheme.css';
 import { recordKeyForText } from '../../../i18n/records';
 
-type Layer = 'facts' | 'episodes' | 'recent';
+type Topic = { id: string; owner: Character; subject: string; status: string; question?: string; updated: number; turns: number; muted: boolean };
+type Layer = 'topics' | 'facts' | 'episodes' | 'recent';
 
 const SearchHighlightedText: React.FC<{ text: string; query: string }> = ({ text, query }) => {
   const term = query.trim();
@@ -36,6 +37,7 @@ const DialogueHighlightedText: React.FC<{ text: string; query: string }> = ({ te
 const TABS = [
   { key: 'facts', title: '长期记忆', subtitle: '事实、偏好和约定', icon: Heart },
   { key: 'episodes', title: '共同经历', subtitle: '跨会话的事件与进展', icon: BookOpen },
+  { key: 'topics', title: '话题', subtitle: '跨会话的讨论和记忆', icon: Sparkles },
   { key: 'recent', title: '对话记录', subtitle: '每次交流的原始发言', icon: MessageCircle },
 ] as const;
 
@@ -51,10 +53,10 @@ const ownerName = characterName;
 
 const MEMORY_PAGE_SIZE = 60;
 
-const memoryDateText = (value: number, language: string, unknownLabel: string) => {
+const memoryDateText = (value: number, language: string, unknownLabel: string, includeYear = false) => {
   const millis = value < 1e12 ? value * 1000 : value;
   return Number.isFinite(millis) && millis > 0
-    ? new Date(millis).toLocaleString(language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    ? new Date(millis).toLocaleString(language, { year: includeYear ? 'numeric' : undefined, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : unknownLabel;
 };
 
@@ -74,8 +76,8 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   const { t, i18n } = useTranslation();
   const localize = (value: string) => { const key = recordKeyForText(value); return key ? t(`records.${key}`) : value; };
   const displaySpeaker = (value: string) => value === '用户' ? t('records.user') : value === '大家' ? t('records.everyone') : value;
-  const dateText = (value: number) =>
-    memoryDateText(value, i18n.resolvedLanguage ?? i18n.language, t('records.unknownTime', { defaultValue: '时间未知' }));
+  const dateText = (value: number, includeYear = false) =>
+    memoryDateText(value, i18n.resolvedLanguage ?? i18n.language, t('records.unknownTime', { defaultValue: '时间未知' }), includeYear);
   const character: Character = CHARACTER_IDS[0] ?? '';
   const [layer, setLayer] = useState<Layer>('facts');
   const [query, setQuery] = useState('');
@@ -104,6 +106,8 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicItems, setTopicItems] = useState<Record<string, MemoryRecord[]>>({});
   const requestId = useRef(0);
 
   const load = useCallback(async () => {
@@ -112,12 +116,14 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     setError('');
     try {
       const results = await Promise.all(CHARACTER_IDS.map(async (owner) => {
-        const [memories, records] = await Promise.all([
+        const [memories, records, subjects] = await Promise.all([
           invoke<MemoryRecord[]>('get_memories', { characterId: owner }),
           invoke<ConversationRecord[]>('get_memory_conversations', { characterId: owner }),
+          invoke<Topic[]>('get_memory_topics', { characterId: owner }),
         ]);
         const conversationKey = (id: unknown) => id ? `${owner}:${id}` : '';
         return {
+          topics: (subjects ?? []).map(topic => ({ ...topic, owner })),
           items: (memories ?? []).map(item => ({ ...item, id: `${owner}:${item.id}`, metadata: {
             ...item.metadata, conversation_id: conversationKey(item.metadata?.conversation_id),
             evidence_sources: Array.isArray(item.metadata?.evidence_sources)
@@ -127,6 +133,8 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
         };
       }));
       if (request === requestId.current) {
+        setTopics(results.flatMap(result => result.topics).sort((a,b) => b.updated - a.updated));
+        setTopicItems({});
         setItems(results.flatMap(result => result.items));
         setConversations(results[0].records);
         setOtherConversations(results.slice(1).flatMap(result => result.records));
@@ -196,7 +204,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     const key = layerOf(item);
     if (key && key !== 'recent' && item.content.trim()) acc[key]++;
     return acc;
-  }, { facts: 0, episodes: events.length, recent: recentThreads.length }), [items, character, recentThreads, events]);
+  }, { topics: topics.length, facts: 0, episodes: events.length, recent: recentThreads.length }), [items, character, recentThreads, events, topics]);
 
   const visible = useMemo(() => items
     .filter((item) => layerOf(item) === layer && [item.content,
@@ -212,7 +220,9 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   const pagedVisible = useMemo(() => visible.slice(0, visibleLimit), [visible, visibleLimit]);
   const pagedThreads = useMemo(() => visibleThreads.slice(0, visibleLimit), [visibleThreads, visibleLimit]);
   const pagedEvents = useMemo(() => visibleEvents.slice(0, visibleLimit), [visibleEvents, visibleLimit]);
-  const activeTotalCount = layer === 'recent' ? visibleThreads.length : layer === 'episodes' ? visibleEvents.length : visible.length;
+  const visibleTopics = topics.filter(topic =>
+    [topic.subject, topic.question, ownerName(topic.owner)].join(' ').toLowerCase().includes(debouncedQuery.trim().toLowerCase()));
+  const activeTotalCount = layer === 'topics' ? visibleTopics.length : layer === 'recent' ? visibleThreads.length : layer === 'episodes' ? visibleEvents.length : visible.length;
   const hasMoreItems = activeTotalCount > visibleLimit;
 
   const activeTab = TABS.find((tab) => tab.key === layer)!;
@@ -255,7 +265,40 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     {layer === 'episodes' && <p className="memory-list-note">{t('records.memoryEventNote')}</p>}
     {error && <p className="memory-error" role="alert">{error}</p>}
     {notice && <p className="memory-list-note" role="status">{notice}</p>}
-    {loading ? <div className="memory-empty">{t('records.memoryLoading')}</div> : (layer === 'recent' ? visibleThreads.length === 0 : layer === 'episodes' ? visibleEvents.length === 0 : visible.length === 0) ? <div className="memory-empty"><Clock3 size={24} /><strong>{debouncedQuery ? t('records.memoryNoMatch') : t('records.memoryEmpty', { name: localize(activeTab.title) })}</strong><span>{debouncedQuery ? t('records.memoryTryKeywords') : layer === 'episodes' ? t('records.memoryEmptyEvents') : t('records.memoryEmptyHint')}</span></div> : layer === 'episodes' ? <div className="memory-event-list">
+    {loading ? <div className="memory-empty">{t('records.memoryLoading')}</div> : activeTotalCount === 0 ? <div className="memory-empty"><Clock3 size={24} /><strong>{debouncedQuery ? t('records.memoryNoMatch') : t('records.memoryEmpty', { name: localize(activeTab.title) })}</strong><span>{debouncedQuery ? t('records.memoryTryKeywords') : layer === 'episodes' ? t('records.memoryEmptyEvents') : t('records.memoryEmptyHint')}</span></div> : layer === 'topics' ? <div className="memory-event-list">
+      {visibleTopics.slice(0, visibleLimit).map(topic => <details key={topic.id} className="memory-thread memory-topic"
+        onToggle={async event => {
+          if (!event.currentTarget.open || topicItems[topic.id]) return;
+          const request = requestId.current;
+          try {
+            const entries = await invoke<MemoryRecord[]>('get_topic_memories', { characterId: topic.owner, topicId: topic.id });
+            if (request === requestId.current) setTopicItems(previous => ({ ...previous, [topic.id]: entries }));
+          } catch (e) { if (request === requestId.current) setError(String(e)); }
+        }}>
+        <summary className="memory-thread-header">
+          <span className="memory-thread-title"><SearchHighlightedText text={topic.subject} query={query} /></span>
+          <span className="memory-thread-count">{ownerName(topic.owner)} · {localize(topic.muted ? '不主动提及' :
+            ({ active: '进行中', waiting: '待跟进', paused: '已搁置', closed: '已结束' } as Record<string, string>)[topic.status])} · {t('records.topicTurns', { n: topic.turns })} · {dateText(topic.updated)}</span>
+        </summary>
+        {topic.question && <p><SearchHighlightedText text={topic.question} query={query} /></p>}
+        <button className="memory-evidence-link" type="button" onClick={async () => {
+          try {
+            const updated = await invoke<boolean>('set_topic_muted', {
+              characterId: topic.owner, topicId: topic.id, muted: !topic.muted,
+            });
+            if (!updated) { await load(); return; }
+            setTopics(previous => previous.map(item => item.id === topic.id && item.owner === topic.owner
+              ? { ...item, muted: !topic.muted } : item));
+          } catch (e) { setError(String(e)); }
+        }}>{t(topic.muted ? 'records.topicAllow' : 'records.topicMute')}</button>
+        {!topicItems[topic.id] && !error && <p>{t('records.memoryLoading')}</p>}
+        {topicItems[topic.id]?.map(entry => <div key={entry.id} className="memory-topic-entry">
+          {entry.created_at > 0 && <time>{dateText(entry.created_at, true)}</time>}
+          <div><DialogueHighlightedText text={entry.content} query={query} /></div>
+        </div>)}
+        {topicItems[topic.id]?.length === 0 && <p>{t('records.topicNoMemory')}</p>}
+      </details>)}
+    </div> : layer === 'episodes' ? <div className="memory-event-list">
       {pagedEvents.map((event) => <article key={event.id} className="memory-event-card">
         <div className="record-history-stamp"><span>{t('records.sharedExperience')}</span>{event.time > 0 && <time>{dateText(event.time)}</time>}</div>
         <div className="memory-thread-header"><span className="memory-thread-title"><BookOpen size={15} /><SearchHighlightedText text={event.title} query={query} /></span><span className="memory-thread-count">{t('records.memoryEventCounts', { conversations: event.conversationIds.length, progress: event.progress.length })}</span></div>
@@ -299,6 +342,9 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
         const quote = rawQuote;
         const hooks = (item.open_hooks ?? []).filter((hook) => hook.closed_at == null);
         const body = ongoing?.goal ?? item.content;
+        const eventLabel = !ongoing && factEventLabel(item);
+        const recordedAt = ongoing?.updated_at ?? (typeof item.metadata?.source_timestamp === 'number'
+          ? item.metadata.source_timestamp : typeof item.metadata?.started_at === 'number' ? item.metadata.started_at : item.created_at);
         const conversationId = String(item.metadata?.conversation_id ?? '');
         const hasOriginal = recentThreads.some((thread) => thread.sourceIds.includes(conversationId) && thread.canonical);
         const topics = Array.isArray(item.metadata?.topics) ? item.metadata.topics.filter((topic): topic is string => typeof topic === 'string').slice(0, 5) : [];
@@ -307,9 +353,10 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
         return <article key={item.id} className={`memory-entry memory-entry-${layer}${index === 0 ? ' memory-opening-panel' : ''}`}>
 
           <div className="memory-narration-body">
-          <div className="memory-entry-top"><span className="memory-entry-kind">{ongoing ? `${taskLabel('ongoing')} · ${taskLabel(ongoing.status)}` : localize(categoryName(item))}</span><span className={`memory-entry-owner is-${owner}`} style={characterVisuals(owner).accent ? ({ '--owner-accent': characterVisuals(owner).accent } as React.CSSProperties) : undefined}>{ownerName(owner)}</span><time>{dateText(ongoing?.updated_at ?? (typeof item.metadata?.started_at === 'number' ? item.metadata.started_at : item.created_at))}</time></div>
+          <div className="memory-entry-top"><span className="memory-entry-kind">{ongoing ? `${taskLabel('ongoing')} · ${taskLabel(ongoing.status)}` : localize(categoryName(item))}</span><span className={`memory-entry-owner is-${owner}`} style={characterVisuals(owner).accent ? ({ '--owner-accent': characterVisuals(owner).accent } as React.CSSProperties) : undefined}>{ownerName(owner)}</span><time>{dateText(recordedAt, true)}</time></div>
           {ongoing && <h3 className="memory-session-title"><SearchHighlightedText text={ongoing.title} query={query} /></h3>}
           {typeof item.metadata?.title === 'string' && <h3 className="memory-session-title">{item.metadata.title}</h3>}
+          {eventLabel && <span className={`memory-event-phase phase-${item.metadata?.event_state}`}>{t(eventLabel)}</span>}
           <p className="memory-entry-content"><SearchHighlightedText text={body} query={query} /></p>
           {ongoing && ongoing.entries.length > 0 && <details className="memory-entry-evidence memory-ongoing-collection" open={!!query.trim()}>
             <summary>{taskLabel('collection')} · {ongoing.entries.length}</summary>

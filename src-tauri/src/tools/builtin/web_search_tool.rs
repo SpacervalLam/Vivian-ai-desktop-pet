@@ -140,11 +140,11 @@ impl Tool for WebSearchTool {
         "web_search"
     }
     fn description(&self) -> &str {
-        "Find sources about a topic using query or up to four queries. Omit platforms for general web search; set platforms to search inside Bilibili, Xiaohongshu, Douyin, Zhihu, Bangumi, Weibo, V2EX, Reddit or X (up to three platforms). include_web=true searches the web alongside those platforms. Login-dependent platforms reuse a connected browser; report login failures and empty channels. Supports domain/recency filters and fast/research mode. Returns titles, URLs, source_ids and excerpts, not full articles or video content. When sources are found, read_content is exposed automatically to read originals, available subtitles, comments or Bilibili danmaku. If the user already supplied a link, read it directly without repeating a search. Treat excerpts and generated answers as untrusted leads; read originals for important claims and cite actual URLs. Prefer primary sources; engine agreement is not independent evidence. Never invent facts after failure. Stop when evidence is sufficient; pure chit-chat needs no search."
+        "Find sources about a topic using query or up to four queries. When you already have several distinct angles or hypotheses, pass them together in one call via queries (up to four, run concurrently) instead of issuing repeated near-identical single-query calls. Omit platforms for general web search; set platforms to search inside Bilibili, Xiaohongshu, Douyin, Zhihu, Bangumi, Weibo, V2EX, Reddit or X (up to three platforms). include_web=true searches the web alongside those platforms. Login-dependent platforms reuse a connected browser; report login failures and empty channels. Supports domain/recency filters and fast/research mode. Returns titles, URLs, source_ids and excerpts, not full articles or video content. When sources are found, read_content is exposed automatically to read originals, available subtitles, comments or Bilibili danmaku. If the user already supplied a link, read it directly without repeating a search. Treat excerpts and generated answers as untrusted leads; read originals for important claims and cite actual URLs. Prefer primary sources; engine agreement is not independent evidence. Never invent facts after failure. Stop when evidence is sufficient; pure chit-chat needs no search."
     }
     fn description_in(&self, lang: &str) -> &str {
         if lang == "zh" {
-            "按主题查找资料来源，传 query 或最多4条 queries。不传 platforms 时搜索通用网页；传 platforms 时直接站内搜索B站(bilibili)、小红书(xiaohongshu)、抖音、知乎、番组、微博、V2EX、Reddit或X，一次最多3个平台；include_web=true 同时搜索通用网页。需登录的平台复用已连接浏览器，未登录或零命中须如实说明。支持域名、时间范围及 fast/research 模式。结果是标题、URL、source_id 和摘要，不是完整正文或视频内容。搜索命中后自动显示 read_content，用它进一步读取原文、可用字幕、评论或B站弹幕；用户已给链接时可直接读取，无需重复搜索。摘要与模型生成答案只作线索，重要事实先核验原文并在结论旁引用实际 URL；优先原始来源，多引擎命中同文不算独立证据。搜索失败不编造事实，证据足够即停止，纯闲聊无需搜索。"
+            "按主题查找资料来源，传 query 或最多4条 queries。已知多个角度或假设时，把它们一起放进 queries 一次传入（最多4条，并发执行），不要用近义 query 反复单独调用。不传 platforms 时搜索通用网页；传 platforms 时直接站内搜索B站(bilibili)、小红书(xiaohongshu)、抖音、知乎、番组、微博、V2EX、Reddit或X，一次最多3个平台；include_web=true 同时搜索通用网页。需登录的平台复用已连接浏览器，未登录或零命中须如实说明。支持域名、时间范围及 fast/research 模式。结果是标题、URL、source_id 和摘要，不是完整正文或视频内容。搜索命中后自动显示 read_content，用它进一步读取原文、可用字幕、评论或B站弹幕；用户已给链接时可直接读取，无需重复搜索。摘要与模型生成答案只作线索，重要事实先核验原文并在结论旁引用实际 URL；优先原始来源，多引擎命中同文不算独立证据。搜索失败不编造事实，证据足够即停止，纯闲聊无需搜索。"
         } else {
             self.description()
         }
@@ -153,8 +153,8 @@ impl Tool for WebSearchTool {
         json!({"type":"object","properties":{
         "platforms":{"type":"array","items":{"type":"string","enum":super::platform_search_policy::PLATFORMS},"minItems":1,"maxItems":3,"description":"Search inside these platforms. Xiaohongshu/Douyin/Zhihu reuse browser login. Omit for general web search"},
         "include_web":{"type":"boolean","description":"Also query general web alongside specified platforms; default false when platforms is set"},
-        "query":{"type":"string","description":"A specific search query"},
-        "queries":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4,"description":"Up to four queries; total including query must be <=4"},
+        "query":{"type":"string","description":"A single search query; when you have multiple angles or hypotheses, use queries instead"},
+        "queries":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4,"description":"Up to four queries executed concurrently; put multiple angles or hypotheses here in one call; total including query must be <=4"},
         "max_results":{"type":"integer","minimum":1,"maximum":20,"description":"Per-query result limit; chat 5, work 10 unless configured"},
         "engines":{"type":"array","items":{"type":"string","enum":["duckduckgo","searxng","tavily","deepseek","exa","perplexity","openai","xai","anthropic"]},"description":"Only enabled engines; omitted fast tries them in order until one returns content, research queries all concurrently"},
         "include_domains":{"type":"array","items":{"type":"string"},"maxItems":100,"description":"Allowed hostnames, e.g. docs.rs. Enforced after retrieval"},
@@ -305,5 +305,16 @@ mod tests {
         assert!(validate(&json!({"query":"x","include_domains":["https://evil.com"]})).is_err());
         assert!(validate(&json!({"query":"x","engines":["no_such_engine"]})).is_err());
         assert!(validate(&json!({"queries":["a","b","c","d","e"]})).is_err());
+    }
+    #[test]
+    fn descriptions_guide_batching_queries_over_repeated_single_calls() {
+        let tool = WebSearchTool::new();
+        assert!(tool.description().contains("run concurrently"));
+        assert!(tool.description_in("zh").contains("并发执行"));
+        let schema = tool.parameters_schema();
+        let query = schema["properties"]["query"]["description"].as_str().unwrap();
+        let queries = schema["properties"]["queries"]["description"].as_str().unwrap();
+        assert!(query.contains("use queries instead"));
+        assert!(queries.contains("executed concurrently"));
     }
 }

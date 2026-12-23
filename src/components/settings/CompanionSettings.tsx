@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { NumberField, ToggleField, sectionTitleStyle } from './SettingsFields';
 
 type SettingValue = boolean | number | string[];
@@ -25,12 +26,32 @@ export default function CompanionSettings({ language, get, set }: {
       'Quiet mode holds ordinary proactive messages, chimes and reminders. Important reminders and manual chat remain available.')}</p>
     {toggles.map(([key, fallback, label]) => <ToggleField key={key} label={label}
       value={get(`companion.${key}`, fallback)} onChange={value => set(`companion.${key}`, value)} />)}
+    <ToggleField label={text('音乐律动（跟随系统音频轻轻起伏，偶尔打拍子）',
+      '音楽に合わせたリズム（システム音声に合わせて軽く揺れます）',
+      'Music-reactive motion (gently follows system audio and taps along)')}
+      value={get('music_reactive.enabled', false)} onChange={value => {
+        set('music_reactive.enabled', value);
+        void invoke('set_music_reactive', { enabled: value }).catch(() => {});
+      }} />
+    <p>{text('仅在本机分析系统正在播放的声音能量，不保存录音，也不上传任何音频。',
+      'この端末で再生中の音の強さだけを分析し、録音の保存や音声の送信は行いません。',
+      'Only local loudness of currently playing audio is analyzed. Nothing is recorded or uploaded.')}</p>
     {get('companion.quiet_hours', false) && <>
       <NumberField label={text('开始时间（小时）', '開始時刻', 'Start hour')} min={0} max={23} step={1}
         value={get('companion.quiet_start', 23)} onChange={value => set('companion.quiet_start', Math.min(23, Math.max(0, Math.round(value))))} />
       <NumberField label={text('结束时间（小时）', '終了時刻', 'End hour')} min={0} max={23} step={1}
         value={get('companion.quiet_end', 7)} onChange={value => set('companion.quiet_end', Math.min(23, Math.max(0, Math.round(value))))} />
     </>}
+    <div style={{ ...sectionTitleStyle, marginTop: 24 }}>{text('后台陪伴预算', 'バックグラウンドの予算', 'Background companion budget')}</div>
+    <NumberField label={text('每日预估 Token 上限', '1日の推定トークン上限', 'Estimated daily token limit')} min={0} step={500}
+      value={get('world.ambient_daily_tokens', 30_000)} onChange={value => set('world.ambient_daily_tokens', Math.max(0, Math.round(value)))} />
+    <p>{text('所有角色共享，每小时最多 3 次。设为 0 可暂停环境判断、内心思考和自主搭话的模型请求，本地动作照常。手动聊天、工作回调、视觉分析和独立学习任务另计。',
+      '全キャラクターで共有し、1時間に最大3回です。0にすると環境判断・内省・自発的な会話のモデル呼び出しを停止し、ローカル動作は継続します。手動チャット、作業報告、画像分析、独立した学習は別計算です。',
+      'All pets share up to 3 requests per hour. Set to 0 to pause model calls for scene planning, private thoughts and spontaneous messages. Local gestures continue. Manual chats, work updates, vision and separate learning tasks are billed separately.')}</p>
+    <ToggleField label={text('允许将未知应用的进程名和窗口标题发给模型分类（含游戏）',
+      '未知のアプリやゲームの分類のため、プロセス名とウィンドウタイトルをモデルに送信する',
+      'Send unknown app process names and window titles to the model for classification, including games')}
+      value={get('world.allow_window_llm', false)} onChange={value => set('world.allow_window_llm', value)} />
     <div style={{ ...sectionTitleStyle, marginTop: 24 }}>{text('环境感知来源', '環境情報の取得元', 'Environment information sources')}</div>
     <p>{text('后台自动观测交给环境智能体；桌宠主动或你指定桌宠的截图分析，直接回复该桌宠。采集本身不要求桌宠发言。当前应用信息读取失败或过期时保持未知；截图沿用现有视觉与权限设置，剪贴板正文可单独开启。',
       'バックグラウンドの観測は環境エージェントへ渡します。ペット自身が求めた画像分析や、指定したペットへの分析結果はそのペットに直接返します。取得だけで声掛けは発生せず、取得不能・期限切れは不明として扱います。画像は既存の視覚設定に従い、クリップボード本文は個別に有効化できます。',

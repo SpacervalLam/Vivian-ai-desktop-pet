@@ -1,16 +1,12 @@
-//! 计划模式工具 — 让 LLM 在动手前产出计划并等待用户批准。
-//!
-//! - `plan_task`：创建一份待批准计划（objective + 步骤列表），广播 `plan:created`
-//!   事件给前端弹确认框；用户批准后（`plan_decision` 命令）计划进入 Approved，
-//!   模型可继续执行。用户否决则计划 Rejected，模型应停止。
-
+//! Review a plan through the same pending registry as other interactive tools.
 use async_trait::async_trait;
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Manager};
 
-use crate::brain::plan_mode::{PlanService, PlanStep};
+use crate::brain::plan_mode::PlanDraft;
+use crate::tools::confirmation::{ConfirmationResponse, ConfirmationRisk};
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,
 };
@@ -23,11 +19,10 @@ pub fn set_app_handle(handle: AppHandle) {
     *APP_HANDLE.write() = Some(handle);
 }
 
-/// 全局 PlanService 单例。
-fn service() -> &'static PlanService {
-    use once_cell::sync::Lazy;
-    static SVC: Lazy<PlanService> = Lazy::new(|| (*PlanService::new()).clone());
-    &SVC
+fn tool_system() -> Option<std::sync::Arc<crate::tools::registry::ToolSystem>> {
+    let handle = APP_HANDLE.read().clone()?;
+    let state = handle.try_state::<std::sync::Arc<crate::state::AppState>>()?;
+    Some(state.tool_system.clone())
 }
 
 /// plan_task 工具：产出计划并等待用户批准。
@@ -52,12 +47,12 @@ impl Tool for PlanTaskTool {
     }
 
     fn description(&self) -> &str {
-        "Before executing a complex or multi-step task, produce a plan (objective + ordered steps) and wait for user approval. The user reviews and approves/rejects. Only proceed with execution after approval. Use for risky, multi-file, or destructive operations."
+        "Call alone. Before executing a complex or multi-step task, produce a plan (objective + ordered steps) and wait for user approval. The user reviews and approves/rejects. Only proceed with execution after approval. Use for risky, multi-file, or destructive operations."
     }
 
     fn description_in(&self, lang: &str) -> &str {
         match lang {
-            "zh" => "在执行复杂或多步骤任务前，先产出一份计划（目标 + 有序步骤）并等待用户批准。用户审阅后批准/否决。只有批准后才继续执行。用于高风险、多文件或破坏性操作。",
+            "zh" => "必须单独调用。在执行复杂或多步骤任务前，先产出一份计划（目标 + 有序步骤）并等待用户批准。用户审阅后批准/否决。只有批准后才继续执行。用于高风险、多文件或破坏性操作。",
             "ja" => "複雑または多段階のタスクを実行する前に、計画（目標＋順序付きステップ）を作成し、ユーザーの承認を待つ。ユーザーが確認して承認/却下する。承認後にのみ実行を続行する。リスクが高い、多ファイル、または破壊的な操作に使用。",
             _ => self.description(),
         }
@@ -136,70 +131,49 @@ impl Tool for PlanTaskTool {
     }
 
     async fn validate_input(&self, input: &Value, _ctx: &ToolUseContext) -> ValidationResult {
-        let objective_ok = input
-            .get("objective")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.is_empty());
-        let steps_ok = input
-            .get("steps")
-            .and_then(|v| v.as_array())
-            .is_some_and(|a| !a.is_empty());
-        if !objective_ok {
-            return ValidationResult::failure("objective 是必填项且不能为空", 2);
+        match PlanDraft::parse(input) {
+            Ok(draft) => ValidationResult::success(Some(json!(draft))),
+            Err(message) => ValidationResult::failure(message, 2),
         }
-        if !steps_ok {
-            return ValidationResult::failure("steps 是必填项且至少一个步骤", 2);
-        }
-        ValidationResult::success(Some(input.clone()))
     }
 
     async fn check_permissions(&self, _input: &Value, _ctx: &ToolUseContext) -> PermissionResult {
         PermissionResult::allow()
     }
 
+    fn execution_timeout(&self, _: &Value) -> Option<std::time::Duration> {
+        let seconds = tool_system()?.confirmation_timeout_secs();
+        Some(std::time::Duration::from_secs(seconds.saturating_add(5)))
+    }
+
     async fn call(&self, args: Value, context: &ToolUseContext) -> ToolResult {
-        let objective = args
-            .get("objective")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let steps: Vec<PlanStep> = args
-            .get("steps")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-            .map(|(i, s)| PlanStep {
-                index: i + 1,
-                description: s
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                tool_hint: s.get("tool_hint").and_then(|v| v.as_str()).map(|x| x.to_string()),
-            })
-            .collect();
-
-        let plan = service().create_plan(context.char_id.clone(), objective.clone(), steps);
-
-        // 广播给前端弹确认框（携带 plan_id + objective + steps）
-        if let Some(handle) = APP_HANDLE.read().as_ref() {
-            let _ = handle.emit(
-                "plan:created",
-                json!({
-                    "plan_id": plan.plan_id,
-                    "char_id": plan.char_id,
-                    "objective": plan.objective,
-                    "steps": plan.steps,
-                }),
-            );
+        let draft = match PlanDraft::parse(&args) {
+            Ok(draft) => draft,
+            Err(message) => return ToolResult::standard_error(message, Some("InvalidPlan"), None),
+        };
+        let Some(system) = tool_system() else {
+            return ToolResult::standard_error("Plan review unavailable", Some("PermissionDenied"), None);
+        };
+        let mut plan = json!(draft);
+        plan["plan_id"] = json!(format!("plan-{}", uuid::Uuid::new_v4().simple()));
+        let response = system.request_confirmation_for_task(
+            self.name(), &plan, draft.objective, ConfirmationRisk::Low,
+            &context.char_id, "session", context,
+        ).await;
+        match response {
+            Some(ConfirmationResponse::AllowOnce) => {
+                plan["status"] = json!("approved");
+                ToolResult::standard_success("Plan approved. Each operation still needs its own permissions.", Some(plan))
+            }
+            Some(ConfirmationResponse::Deny) => {
+                plan["status"] = json!("rejected");
+                ToolResult::standard_error("Plan rejected. Stop execution.", Some("UserDenied"), Some(plan))
+            }
+            _ => {
+                plan["status"] = json!("unconfirmed");
+                ToolResult::standard_error("Plan not approved. Stop execution.", Some("PermissionDenied"), Some(plan))
+            }
         }
-
-        ToolResult::standard_success(
-            &format!("已创建计划等待批准：{}（{} 步）", plan.objective, plan.steps.len()),
-            Some(json!({ "plan_id": plan.plan_id, "objective": plan.objective, "steps": plan.steps })),
-        )
     }
 
     fn is_read_only(&self) -> bool {

@@ -93,10 +93,14 @@ impl IcebreakerGenerator {
             ),
         };
         let state = crate::pipeline::state::PipelineState { current_channel: "direct".into(), ..Default::default() };
-        let messages = step.build_event_messages(&state, &format!("{scene}\n{instr}"));
+        let messages = step.build_event_messages_with_voice_scopes(
+            &state,
+            &format!("{scene}\n{instr}"),
+            &["peer_dynamic", "small_talk"],
+        );
         let raw = router
             .generate(
-                LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+                LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
                     .with_temperature(0.9)
                     .with_character_id(char_id.to_string())
                     .with_usage_tag("peer_icebreaker"),

@@ -119,13 +119,19 @@ pub const BUILTIN_SKILL_NAMES: &[&str] = &[
     "sweet_style",
     "review-agent",
     "skill-creator",
+    "music",
+    "windows-apps",
+    "browser",
+    "wallpaper",
+    "office",
+    "video",
 ];
 
 /// 内置指导型技能的嵌入正文（编译期嵌入，随二进制分发，无需额外打包配置）。
 const BUILTIN_REVIEW_AGENT_DOC: &str = include_str!("../../builtin_skills/review-agent/SKILL.md");
 const BUILTIN_SKILL_CREATOR_DOC: &str = include_str!("../../builtin_skills/skill-creator/SKILL.md");
 
-/// 内置技能来源：风格预设（全局）+ 两枚指导型技能（全局）。
+/// 内置技能来源：风格预设（全局）+ 指导型技能（全局）。
 fn builtin_skills() -> Vec<Skill> {
     let mut skills: Vec<Skill> = [
         ("default_style", "默认说话风格", "default"),
@@ -155,6 +161,17 @@ fn builtin_skills() -> Vec<Skill> {
     ] {
         let parsed = parse_skill_doc(doc, name);
         skills.push(Skill::global(name, description, parsed.body).with_keywords(parsed.keywords));
+    }
+    for (name, doc) in [
+        ("music", include_str!("../../builtin_skills/music/SKILL.md")),
+        ("windows-apps", include_str!("../../builtin_skills/windows-apps/SKILL.md")),
+        ("browser", include_str!("../../builtin_skills/browser/SKILL.md")),
+        ("wallpaper", include_str!("../../builtin_skills/wallpaper/SKILL.md")),
+        ("office", include_str!("../../builtin_skills/office/SKILL.md")),
+        ("video", include_str!("../../builtin_skills/video/SKILL.md")),
+    ] {
+        let parsed = parse_skill_doc(doc, name);
+        skills.push(Skill::global(name, parsed.description, parsed.body).with_keywords(parsed.keywords));
     }
     skills
 }
@@ -902,6 +919,17 @@ mod tests {
         assert_eq!(desc, "这是首行描述");
         assert!(keywords.is_empty());
         assert!(body.contains("更多内容"));
+    }
+
+    #[test]
+    fn application_guides_are_loaded_and_searchable() {
+        let svc = SkillService::new();
+        let available = svc.list_for("vivian");
+        for name in ["music","windows-apps","browser","office","video","wallpaper"] {
+            assert!(BUILTIN_SKILL_NAMES.contains(&name));
+            assert!(available.iter().any(|skill| skill.name == name && !skill.body.trim().is_empty()), "{name}");
+        }
+        assert!(svc.search_skills("vivian","放歌",3).iter().any(|skill| skill.name=="music"));
     }
 
     #[test]

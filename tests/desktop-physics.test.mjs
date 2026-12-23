@@ -156,4 +156,87 @@ const upperRoof={id:'next-roof',x:300,y:430,width:160,height:170};
 pet=create({id:'jumper',x:260,y:460,width:40,height:60},[upperRoof,jumpRoof]);pet.step(.016);
 assert.equal(pet.support,jumpRoof.id);
 assert.equal(pet.planJump(180,[]).roofId,upperRoof.id,'roaming can jump from one platform to a higher one');
+
+// Same-surface horizontal hop on the floor: arcs cleanly and settles without bounce.
+for(const frameTimes of [[.016],[.05],[.011,.037,.021]]){
+ pet=create(standing,[]);pet.step(.016);
+ const hop=pet.planHop(180,[],{direction:'right',heightRatio:.18,distanceRatio:.7});
+ assert.ok(hop,'floor hop plans even with no windows nearby');
+ assert.equal(hop.roofId,'floor');
+ assert.ok(hop.targetX>standing.x+60,'horizontal hop travels forward along the floor');
+ pet.startJump(hop);
+ let highest=pet.body.y;
+ for(let i=0;pet.jumping&&i<150;i++){
+  pet.step(frameTimes[i%frameTimes.length]);highest=Math.min(highest,pet.body.y);
+ }
+ assert.ok(highest<standing.y-20,'hop lifts clearly off the floor');
+ assert.equal(pet.support,'floor','hop lands back on the floor');
+ assert.ok(Math.abs(pet.body.x-hop.targetX)<.01,'hop lands at the planned x');
+ assert.equal(pet.vy,0,'planned floor hop settles without rebounding');
+ assert.equal(pet.airborne,false);
+}
+
+// In-place hop: lands right where it took off with zero horizontal velocity.
+pet=create(standing,[]);pet.step(.016);
+const verticalHop=pet.planHop(180,[],{inPlace:true,heightRatio:.2});
+assert.ok(verticalHop);
+assert.equal(verticalHop.vx,0);
+assert.equal(verticalHop.targetX,standing.x);
+pet.startJump(verticalHop);
+let apex=pet.body.y;
+for(let i=0;pet.jumping&&i<150;i++){pet.step(.016);apex=Math.min(apex,pet.body.y);}
+assert.ok(apex<standing.y-25);
+assert.equal(pet.body.x,standing.x);
+assert.equal(pet.support,'floor');
+assert.equal(pet.vy,0);
+
+// Tight ceiling headroom cancels hopping instead of bonking the top edge.
+pet=create({id:'jumper',x:150,y:10,width:40,height:60},[]);pet.step(.016);
+pet.support='floor';
+assert.equal(pet.planHop(180,[]),null,'insufficient headroom cancels hop');
+
+// Peer blocking both sides degrades a horizontal hop to an in-place hop, and re-validation rejects moved peers.
+pet=create(standing,[]);pet.step(.016);
+const peerRight={id:'peer-r',x:210,y:540,width:60,height:60};
+const peerLeft={id:'peer-l',x:70,y:540,width:60,height:60};
+const boxedHop=pet.planHop(180,[peerLeft,peerRight],{direction:'right'});
+assert.ok(boxedHop,'boxed in between peers still allows an in-place hop');
+assert.equal(boxedHop.targetX,standing.x);
+assert.equal(pet.planHop(180,[peerRight],{targetX:220}),null,'re-validation rejects a hop landing onto a peer');
+
+// Low window intercepting the right arc tries the clear left side, and falls back to in-place if both sides are blocked.
+const lowLedge={id:'low-ledge',x:200,y:585,width:140,height:15};
+pet=create(standing,[lowLedge]);pet.step(.016);
+const avoidRightHop=pet.planHop(180,[],{direction:'right',heightRatio:.2,distanceRatio:.7});
+assert.ok(avoidRightHop);
+assert.ok(avoidRightHop.targetX<standing.x,'low roof on the right flips to the unobstructed left side');
+const lowLeft={id:'low-left',x:0,y:585,width:140,height:15};
+pet=create(standing,[lowLeft,lowLedge]);pet.step(.016);
+const clearHop=pet.planHop(180,[],{direction:'right',heightRatio:.2,distanceRatio:.7});
+assert.ok(clearHop);
+assert.equal(clearHop.targetX,standing.x,'low roofs on both sides fall back to an in-place hop');
+
+// Same-surface hop inside an enclosing window stays inside bounds and settles cleanly without bounce.
+const container={id:'box',x:100,y:250,width:380,height:260};
+pet=create({id:'jumper',x:160,y:446,width:40,height:60},[container]);pet.release(0,0);advance(pet);
+assert.equal(pet.enclosure,'box');
+const boxHop=pet.planHop(180,[],{direction:'right',heightRatio:.18,distanceRatio:.7});
+assert.ok(boxHop);
+assert.equal(boxHop.roofId,'box');
+pet.startJump(boxHop);
+for(let i=0;pet.jumping&&i<150;i++)pet.step(.016);
+assert.equal(pet.support,'box');
+assert.equal(pet.vy,0,'enclosure hop settles without bouncing');
+
+// Scale invariance on DPI 1.5x.
+{
+ const scale=1.5;
+ const sFloor={id:'floor',x:0,y:0,width:1000*scale,height:600*scale};
+ pet=new Physics({id:'jumper',x:150*scale,y:540*scale,width:40*scale,height:60*scale},scale);
+ pet.updateWorld({windows:[],floors:[sFloor]},.1);pet.step(.016);
+ const sHop=pet.planHop(180*scale,[],{direction:'right',heightRatio:.18,distanceRatio:.7});
+ assert.ok(sHop);
+ assert.ok(Math.abs(sHop.targetX/scale-276)<1,'hop distance scales cleanly with DPI');
+}
+
 console.log('Desktop physics: floor/roof landings, platform motion/removal, container shake/shrink, both moving sides/resize, throw directions, occlusion, resume bounds, native contact frame and support hand-off, negative monitors and DPI passed');

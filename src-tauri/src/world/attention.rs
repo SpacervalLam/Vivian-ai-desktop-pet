@@ -205,13 +205,15 @@ impl AttentionTracker {
     ///
     /// 只有"投入度变了"才记一段新的驻留：同一应用里切换同类页面不打断统计，
     /// 从 Jira 切到 Bilibili 这类真正的上下文变化才会被记上一笔。
-    pub fn observe_foreground(&self, process: &str, title: &str, pid: u32, at_ms: i64) {
+    pub fn observe_foreground(&self, process: &str, title: &str, pid: u32, at_ms: i64, allow_llm: bool) {
         if process.trim().is_empty() || pid == std::process::id() {
             return;
         }
         let engagement = self.semantics.classify(process, title);
         // 判不出来时才排一次 LLM 标注；内部有全局冷却与在飞互斥，重复调用无副作用。
-        self.semantics.request_llm(process.to_string(), title.to_string());
+        if allow_llm && engagement == Engagement::Unknown {
+            self.semantics.request_llm(process.to_string(), title.to_string());
+        }
         let mut inner = self.inner.lock();
         if let Some(last) = inner.visits.back_mut() {
             if last.engagement == engagement && last.process == process {
@@ -598,7 +600,7 @@ mod tests {
 
     /// 模拟"用户一直在用某个应用，并且持续有键鼠输入"。
     fn feed(tracker: &AttentionTracker, process: &str, title: &str, from: i64, to: i64) {
-        tracker.observe_foreground(process, title, 4242, from);
+        tracker.observe_foreground(process, title, 4242, from, false);
         let mut t = from;
         while t <= to {
             tracker.observe_input_idle(Some(0.4), t);
@@ -658,7 +660,7 @@ mod tests {
         let (tracker, _dir) = tracker();
         let start = 4_000_000;
         // 游戏中键鼠输入反而稀疏，且不该被判成工作。
-        tracker.observe_foreground("steam", "Steam", 4242, start);
+        tracker.observe_foreground("steam", "Steam", 4242, start, false);
         let mut t = start;
         while t <= start + 8 * 60_000 {
             tracker.observe_input_idle(Some(if (t / BUCKET_MS) % 5 == 0 { 0.5 } else { 12.0 }), t);
@@ -674,13 +676,13 @@ mod tests {
     fn browser_tab_switch_changes_the_engagement_of_the_same_process() {
         let (tracker, _dir) = tracker();
         let start = 5_000_000;
-        tracker.observe_foreground("chrome", "Jira · 迭代看板", 4242, start);
+        tracker.observe_foreground("chrome", "Jira · 迭代看板", 4242, start, false);
         let mut t = start;
         while t <= start + 4 * 60_000 {
             tracker.observe_input_idle(Some(0.4), t);
             t += BUCKET_MS;
         }
-        tracker.observe_foreground("chrome", "哔哩哔哩 视频", 4242, start + 4 * 60_000);
+        tracker.observe_foreground("chrome", "哔哩哔哩 视频", 4242, start + 4 * 60_000, false);
         while t <= start + 9 * 60_000 {
             tracker.observe_input_idle(Some(0.4), t);
             t += BUCKET_MS;

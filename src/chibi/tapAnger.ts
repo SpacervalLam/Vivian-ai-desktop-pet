@@ -45,8 +45,13 @@ export class TapAngerLedger {
     return now < this.annoyedUntil;
   }
 
-  /** 记一笔点击，回报这一下该怎么定性。 */
-  note(now: number): TapVerdict {
+  /**
+   * 记一笔点击，回报这一下该怎么定性。
+   *
+   * `tolerance` 是当前心情给出的容忍度倍率（1 = 基准，>1 更耐戳，<1 更易恼）；
+   * 缺省或异常值按 1 处理，保持原有判定不变。
+   */
+  note(now: number, tolerance = 1): TapVerdict {
     // 气头上：照旧算生气，并把气头往后续（只要还在戳就不消气）
     if (now < this.annoyedUntil) {
       this.annoyedUntil = now + TAP_ANNOY_HOLD_MS;
@@ -60,7 +65,8 @@ export class TapAngerLedger {
     for (let index = 1; index < recent.length; index += 1) {
       if (recent[index] - recent[index - 1] < TAP_ROUGH_INTERVAL_MS) score += 1;
     }
-    if (score < TAP_ANNOY_THRESHOLD) {
+    const scale = Number.isFinite(tolerance) && tolerance > 0 ? tolerance : 1;
+    if (score < TAP_ANNOY_THRESHOLD * scale) {
       this.taps = recent;
       return { annoyed: false, onset: false };
     }

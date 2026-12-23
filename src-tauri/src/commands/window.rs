@@ -1495,7 +1495,7 @@ fn start_fling(win: WebviewWindow, label: &str, vx: f64, vy: f64, session_id: Op
                     );
                     x = nx;
                     vx = nvx;
-                    let (ny, nvy, _iy) = resolve_axis_collision(
+                    let (ny, nvy, y_impact) = resolve_axis_collision(
                         pos_y,
                         y,
                         vy,
@@ -1503,6 +1503,9 @@ fn start_fling(win: WebviewWindow, label: &str, vx: f64, vy: f64, session_id: Op
                         max_y,
                         FLING_RESTITUTION,
                     );
+                    if vy > 0.0 && y_impact > 0.0 {
+                        let _ = win.emit_to(&label, "drag:land", json!({ "character_id": &label }));
+                    }
                     y = ny;
                     vy = nvy;
 

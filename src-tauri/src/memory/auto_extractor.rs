@@ -154,6 +154,9 @@ struct RawOperation {
     mem_type: Option<String>,
     content: Option<String>,
     source_quote: Option<String>,
+    target_id: Option<String>,
+    event_state: Option<String>,
+    event_date: Option<String>,
     importance: Option<f64>,
     reason: Option<String>,
     /// 记忆主语归属：user / self / general （self指代当前AI角色自身）
@@ -237,6 +240,9 @@ struct ExtractOperation {
     mem_type: String,
     content: String,
     source_quote: String,
+    target_id: Option<String>,
+    event_state: Option<String>,
+    event_date: Option<chrono::NaiveDate>,
     importance: f64,
     /// LLM 返回的提取理由，目前仅用于调试日志
     reason: String,
@@ -391,9 +397,14 @@ impl SmartMemoryExtractor {
     async fn process_batch(&self, batch: &super::extraction_queue::Batch) -> Result<Vec<String>, String> {
         let llm = self.llm_client.clone().ok_or("LLM unavailable")?;
         let memory = self.memory_manager.clone().ok_or("memory unavailable")?;
-        let conversation: Vec<_> = batch.sources.iter().map(|s| if s.role == "user" {
-            ChatMessage::user(s.evidence_text())
-        } else { ChatMessage::assistant(s.evidence_text()) }).collect();
+        let conversation: Vec<_> = batch.sources.iter().map(|s| {
+            let mut message = if s.role == "user" { ChatMessage::user(s.evidence_text()) }
+                else { ChatMessage::assistant(s.evidence_text()) };
+            message.timestamp = super::fact_time::local_time(s.timestamp);
+            message.meta.get_or_insert_with(Default::default).communication =
+                Some(crate::messages::CommunicationContext::from_metadata(&s.metadata, memory.char_id()));
+            message
+        }).collect();
         let _serial = self.extraction_lock.lock().await;
         self.run_extraction(&conversation, llm, memory, None, Some(batch)).await
     }
@@ -520,19 +531,31 @@ impl SmartMemoryExtractor {
         // Give ADD/UPDATE/DELETE classification an actual view of existing durable
         // facts. Keep it bounded and prefer important/recent entries.
         let mut known = memory.get_all_memories().await.map_err(|e| e.to_string())?;
-        known.retain(|m| crate::memory::companion_policy::is_durable_fact(m) && m.importance >= 0.3);
-        known.sort_by(|a, b| {
-            b.importance
-                .partial_cmp(&a.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.timestamp.partial_cmp(&a.timestamp).unwrap_or(std::cmp::Ordering::Equal))
-        });
-        let mut existing_facts = known
-            .into_iter()
-            .take(12)
-            .map(|m| format!("- [{}] {}", m.memory_type, crate::utils::truncate_chars(&m.content, 120)))
-            .collect::<Vec<_>>()
-            .join("\n");
+        known.retain(|m| super::companion_policy::is_durable_fact(m)
+            && super::provenance::visible_to(&m.metadata, memory.char_id()) && m.importance >= 0.3);
+        // Reserve space for short follow-ups without any shared keywords.
+        known.sort_by(|a,b| b.timestamp.total_cmp(&a.timestamp).then_with(|| a.id.cmp(&b.id)));
+        if known.len() > 16 {
+            // Reserve up to three more places for unresolved plans, then
+            // rank other candidates by topic and importance.
+            let mut offset = 6;
+            for index in 6..known.len() {
+                if known[index].metadata["event_state"] == "planned" {
+                    known.swap(offset, index);
+                    offset += 1;
+                    if offset == 9 { break; }
+                }
+            }
+            let tokens = tokenize(&dialog_text).into_iter().collect();
+            known[offset..].sort_by_cached_key(|m| std::cmp::Reverse(
+                ((semantic_similarity(&tokens, &m.content) + m.importance * 0.25) * 10000.0) as i64));
+        }
+        known.truncate(16);
+        let mut existing_facts = known.iter().map(|m| serde_json::json!({
+            "id":m.id, "subject":m.metadata["subject"], "event_state":m.metadata["event_state"],
+            "event_date":m.metadata["event_date"], "recorded":super::fact_time::source_date(m),
+            "content":crate::utils::truncate_chars(&m.content, 240)
+        }).to_string()).collect::<Vec<_>>().join("\n");
         if let Some(batch) = batch {
             existing_facts.push_str(&format!("\nExisting ongoing tasks: {}\nUser evidence with immutable IDs: {}",
                 super::ongoing_tasks::inventory(&memory.ongoing_task_memories()),
@@ -589,11 +612,15 @@ impl SmartMemoryExtractor {
                 continue;
             }
             // LLM 的结论必须能回到本批原话。删除请求也需要逐字证据。
-            if !quote_matches_source(&evidence_conversation, &op.subject, &op.source_quote) {
+            let allow_short = op.action == OperationAction::Update && op.target_id.is_some();
+            let Some(witness) = quote_source(&evidence_conversation, &op.subject, &op.source_quote, allow_short) else {
                 tracing::debug!("[MemoryExtractor] 忽略无原话依据的记忆候选");
                 continue;
-            }
+            };
             let mut evidence_meta = context_meta.clone().unwrap_or_else(|| serde_json::json!({}));
+            if let Some(at) = witness.timestamp {
+                evidence_meta["source_timestamp"] = serde_json::json!(at.timestamp_millis() as f64 / 1000.0);
+            }
             evidence_meta["source_quote"] = serde_json::json!(op.source_quote);
             evidence_meta["source"] = serde_json::json!("dialogue_extraction");
             evidence_meta["record_kind"] = serde_json::json!("fact");
@@ -641,7 +668,34 @@ impl SmartMemoryExtractor {
                 };
                 for id in targets { memory.archive_memory(&id).map_err(|e| e.to_string())?; }
             } else {
-                if let Some(id) = self.execute_operation(op, &memory, Some(&evidence_meta)).await.map_err(|e| e.to_string())? { saved_ids.push(id); }
+                let mut op = op.clone();
+                if let Some(state) = &op.event_state {
+                    evidence_meta["event_state"] = serde_json::json!(state);
+                    if state != "planned" { op.open_hooks.clear(); }
+                }
+                if let Some(date) = op.event_date {
+                    evidence_meta["event_date"] = serde_json::json!(date);
+                }
+                if op.action == OperationAction::Update {
+                    let Some(target) = &op.target_id else { continue; };
+                    if !known.iter().any(|m| &m.id == target) { continue; }
+                    evidence_meta["supersedes"] = serde_json::json!(target);
+                }
+                if op.action != OperationAction::Delete {
+                    if let Some(day) = evidence_meta["source_timestamp"].as_f64()
+                        .and_then(super::fact_time::local_time).map(|t| t.date_naive()) {
+                        op.content = super::fact_time::normalize(&op.content, &mut evidence_meta, day);
+                        for hook in &mut op.open_hooks {
+                            hook.condition = super::fact_time::normalize(&hook.condition, &mut evidence_meta.clone(), day);
+                        }
+                    }
+                    if super::fact_time::needs_rewrite(&op.content) {
+                        tracing::debug!("[MemoryExtractor] 忽略未消解主体或相对时间的候选");
+                        continue;
+                    }
+                    op.open_hooks.retain(|hook| !super::fact_time::needs_rewrite(&hook.condition));
+                }
+                if let Some(id) = self.execute_operation(&op, &memory, Some(&evidence_meta)).await.map_err(|e| e.to_string())? { saved_ids.push(id); }
             }
             if let (Some(batch), Some(queue)) = (batch, &self.queue) { queue.complete_operation(&batch.id, operation_index)?; }
         }
@@ -725,7 +779,8 @@ impl SmartMemoryExtractor {
 
         let (best, score) = &candidates[0];
         // 短路 2：高度相似（>= EXACT_DEDUP_THRESHOLD）→ 不重复存
-        if *score >= EXACT_DEDUP_THRESHOLD {
+        if *score >= EXACT_DEDUP_THRESHOLD && best.metadata["event_state"].is_null()
+            && context_meta.is_none_or(|m| m["event_state"].is_null()) {
             let patch = super::kinds::with_evidence(context_meta.cloned().unwrap_or_else(|| serde_json::json!({})), &best.metadata);
             memory.patch_memory_metadata(&best.id, patch)?;
             tracing::debug!(
@@ -741,7 +796,8 @@ impl SmartMemoryExtractor {
         match decision {
             MergeDecision::Ignore => Ok(None),
             MergeDecision::Replace => {
-                let mut meta = context_meta.cloned().unwrap_or_else(|| serde_json::json!({}));
+                let mut meta = super::kinds::with_evidence(
+                    context_meta.cloned().unwrap_or_else(|| serde_json::json!({})), &best.metadata);
                 meta["supersedes"] = serde_json::json!(best.id);
                 let id = self.add_new(content, mem_type, importance, open_hooks, subject, memory, Some(&meta)).await?;
                 memory.supersede_memory(&best.id, &id)?;
@@ -749,10 +805,13 @@ impl SmartMemoryExtractor {
             }
             MergeDecision::Merge => {
                 let merged = self.llm_merge_content(&best.content, content).await;
+                if super::fact_time::needs_rewrite(&merged) { return Ok(None); }
                 let imp = best.importance.max(importance);
                 let mut meta = super::kinds::with_evidence(context_meta.cloned().unwrap_or_else(|| serde_json::json!({})), &best.metadata);
                 meta["supersedes"] = serde_json::json!(best.id);
-                let mut hooks = best.open_hooks.clone();
+                let mut hooks = if matches!(meta["event_state"].as_str(), Some("completed" | "cancelled")) {
+                    Vec::new()
+                } else { best.open_hooks.clone() };
                 for hook in open_hooks { if !hooks.contains(hook) { hooks.push(hook.clone()); } }
                 let id = self.add_new(&merged, mem_type, imp, &hooks, subject, memory, Some(&meta)).await?;
                 memory.supersede_memory(&best.id, &id)?;
@@ -767,7 +826,7 @@ impl SmartMemoryExtractor {
         }
     }
 
-    /// UPDATE 操作：找到相似记忆则更新（删旧+加新），否则当作新增
+    /// Only replace the active fact selected from the bounded inventory.
     async fn update_memory(
         &self,
         content: &str,
@@ -778,21 +837,32 @@ impl SmartMemoryExtractor {
         memory: &MemoryManager,
         context_meta: Option<&serde_json::Value>,
     ) -> VivianResult<Option<String>> {
-        let candidates: Vec<_> = self.search_similar(content, MERGE_TOP_K, memory).await.into_iter()
-            .filter(|(m, _)| m.metadata["subject"].as_str() == Some(subject)
-                && super::relation_state::same_slot(&m.metadata, &context_meta.cloned().unwrap_or_else(|| serde_json::json!({"subject":subject})))).collect();
-        if let Some((old, _)) = candidates.first() {
-            let imp = old.importance.max(importance);
-            let mut meta = context_meta.cloned().unwrap_or_else(|| serde_json::json!({}));
-            meta["supersedes"] = serde_json::json!(old.id);
-            let id = self.add_new(content, mem_type, imp, open_hooks, subject, memory, Some(&meta)).await?;
-            memory.supersede_memory(&old.id, &id)?;
-            Ok(Some(id))
-        } else {
-            // 没找到就当作新增
-            self.add_memory_with_dedup(content, mem_type, importance, open_hooks, subject, memory, context_meta)
-                .await
+        let Some(meta) = context_meta else { return Ok(None); };
+        let Some(target) = meta["supersedes"].as_str() else { return Ok(None); };
+        let Some(old) = memory.get_memories_by_ids(&[target.to_owned()]).pop() else { return Ok(None); };
+        if !super::companion_policy::is_durable_fact(&old)
+            || !super::provenance::visible_to(&old.metadata, memory.char_id())
+            || !super::relation_state::same_slot(&old.metadata, meta)
+            || matches!((old.metadata["source_timestamp"].as_f64(), meta["source_timestamp"].as_f64()),
+                (Some(previous), Some(current)) if previous > current)
+        { return Ok(None); }
+        let mut meta = super::kinds::with_evidence(meta.clone(), &old.metadata);
+        if meta["event_state"].is_null() {
+            meta["event_state"] = old.metadata["event_state"].clone();
         }
+        if meta["event_date"].is_null() && meta["event_state"] == "planned" {
+            meta["event_date"] = old.metadata["event_date"].clone();
+        }
+        let open_hooks = if matches!(meta["event_state"].as_str(), Some("completed" | "cancelled")) {
+            &[][..]
+        } else if open_hooks.is_empty() && meta["event_state"] == "planned"
+            && meta["event_date"] == old.metadata["event_date"] {
+            old.open_hooks.as_slice()
+        } else { open_hooks };
+        let id = self.add_new(content, mem_type, old.importance.max(importance),
+            open_hooks, subject, memory, Some(&meta)).await?;
+        memory.supersede_memory(&old.id, &id)?;
+        Ok(Some(id))
     }
 
     /// DELETE 操作：找到相似度达标的记忆则删除
@@ -883,6 +953,7 @@ impl SmartMemoryExtractor {
         let mut scored: Vec<(MemoryItem, f64)> = memories
             .into_iter()
             .filter(super::companion_policy::is_durable_fact)
+            .filter(|m| super::provenance::visible_to(&m.metadata, memory.char_id()))
             .map(|m| {
                 let score = semantic_similarity(&query_tokens, &m.content);
                 (m, score)
@@ -929,7 +1000,7 @@ impl SmartMemoryExtractor {
             return new.to_string();
         }
         let prompt = format!(
-            "请把以下两条相关记忆合并成一条简洁的第一人称陈述，使用新记忆的语言。叙述者「我」是当前桌宠，「你」是用户；不要把用户的偏好写成桌宠自己的偏好，也不要用第三人称称呼桌宠。保留原有事实与时间，不添加没有证据的细节：\n\
+            "请把以下两条相关记忆合并成一条简洁陈述，使用新记忆的语言。用姓名或用户、桌宠明确主体，日期使用 YYYY-MM-DD，保留计划和实际结果的区别。保留原有事实与时间，不添加没有证据的细节：\n\
              旧: {}\n\
              新: {}\n\
              只输出合并后的内容，不要其他文字。",
@@ -957,10 +1028,15 @@ impl SmartMemoryExtractor {
     }
 }
 
-fn quote_matches_source(conversation: &[ChatMessage], subject: &str, quote: &str) -> bool {
-    if quote.trim().chars().count() < 3 { return false; }
+fn quote_source<'a>(conversation: &'a [ChatMessage], subject: &str, quote: &str,
+    allow_short: bool) -> Option<&'a ChatMessage> {
+    let length = quote.trim().chars().count();
+    if length < 3 && !(allow_short && length == 2 && subject == "user") { return None; }
     let source_role = if subject == "self" { "assistant" } else { "user" };
-    conversation.iter().any(|message| {
+    conversation.iter().rev().find(|message| {
+        // Two-character replies such as “看完” must be the entire utterance,
+        // never a substring of “没看完”.
+        (length >= 3 || message.content.trim() == quote) &&
         message.role == source_role && !message.is_memory_disabled()
             && message.meta.as_ref().and_then(|m| m.communication.as_ref()).is_none_or(|c| {
                 if subject == "user" { c.speaker.as_deref().is_none_or(|s| s == "user") }
@@ -1068,17 +1144,17 @@ fn build_analysis_prompt(dialog_text: &str, existing_facts: &str) -> String {
 Identity comes from explicit speaker/listener metadata, never from API user/assistant role alone. subject=self means current_character, not another character whose speech was observed. Preserve who said what and whether it was heard indirectly; proposals are not completed events.
 Sticker annotations record media actually sent, with ID, version, label and meaning. They are nonverbal reactions, not spoken words or proof of the user's preferences, feelings or consent. Preserve a relevant sticker as part of the exchange; use subject=self for the companion's sent sticker, and quote its exact annotation when needed. Do not turn every casual sticker into a durable preference or relationship claim.
 A parenthetical such as 「（说话时把一张图片递给对方看了）」 marks an image sent as part of the same utterance: the two halves of one action, not two events. Keep them inside a single memory when it matters rather than writing one entry about sending a picture and another about the sentence. You never see the image itself, so never describe or guess what it showed.
-The seed creator AlenTinn and the current user are distinct roles, not automatically distinct people. A matching name alone is only a name, never evidence of authorship. If the actual user explicitly identifies as the app's creator, store "我记得你说自己是应用开发者 AlenTinn" (in the conversation's language) with their exact quote as a user_profile claim; do not promote it into authenticated identity or attach seed scenes as the user's real experiences. An explicit namesake-only clarification, denial or retraction corrects that claim. Quoted statements and roommate speech are not the user's own declaration.
+The seed creator AlenTinn and the current user are distinct roles, not automatically distinct people. A matching name alone is only a name, never evidence of authorship. If the actual user explicitly identifies as the app's creator, store "用户自述是应用开发者 AlenTinn" (in the conversation's language) with their exact quote as a user_profile claim; do not promote it into authenticated identity or attach seed scenes as the user's real experiences. An explicit namesake-only clarification, denial or retraction corrects that claim. Quoted statements and roommate speech are not the user's own declaration.
 
 Store only facts that would improve a later conversation: stable identity, explicit preferences or boundaries, ongoing goals with relevant dates, meaningful shared events, and explicit promises or follow-ups. One memory = one independently correctable claim. A relationship memory requires a concrete event or agreement; do not infer intimacy, personality, mood, or habits from a single ordinary exchange. The assistant's own claim is not evidence about the user. When the user quotes a previous claim to correct it, extract the user's corrected statement and preserve any limits they specify. Do not extract the rejected quote as a user fact. Never invent private offline experiences. Omit greetings, task commands, one-off questions, speculation, generic praise, repeated known facts, and details with no likely future use. Health details should be stored only when explicitly volunteered and relevant. Never store credentials, API keys, tokens, passwords or any other secret, and never store a fragment of one — omit the whole item instead; the runtime also replaces anything that slips through with a placeholder.
 
-For every operation copy the shortest exact supporting quote from the dialogue into source_quote. If you cannot quote it exactly, omit the operation. UPDATE means an explicit correction to an existing fact. DELETE requires an explicit request to forget. A pending hook requires a concrete promise, question, plan, or agreed follow-up and a checkable closure condition. Completed events and plain preferences have no hooks. Use no more than three operations. Prefer [] when uncertain.
+For every operation copy the exact supporting quote including negation, timing and uncertainty (at least 3 characters, or a full 2-character reply for UPDATE) from the dialogue into source_quote. If you cannot quote it exactly, omit the operation. UPDATE an existing fact by copying its exact target_id from known facts for corrections, new details, rescheduling, cancellations or completion, even for a short answer without shared keywords. Rewrite the complete fact retaining supported details and dates. Combine turns about a single event into one operation. Never conflate distinct occurrences. If the target is ambiguous, omit the update. DELETE requires an explicit request to forget. A pending hook requires a concrete promise, question, plan, or agreed follow-up and a checkable closure condition. Completed events and plain preferences have no hooks. Use no more than three operations. Prefer [] when uncertain.
 
-Types: user_profile, preference, project_context, relationship, health. Subject: user for claims about the user; self only for a promise actually made by the companion; general only for a jointly witnessed event. Write each content as a concise first-person memory narrated by the companion, in the conversation's language: "我"/"I"/"私" means the companion, and "你"/"you"/"あなた" means the user. For a user preference, write "我记得你喜欢无糖茶" (or its natural equivalent), never "我喜欢无糖茶". For the companion's own promise, write "我答应明天提醒你…" only when that promise was actually made. For a shared event, use "我们…" only when both participated. Do not write a third-person profile of the companion ("<name>认为…"/"the companion thinks…"), turn the user's experience into the companion's own, or dramatize the memory. Keep source_quote verbatim even when content is rewritten in first person. Importance 0.9 for hard boundaries or major commitments, 0.7 for durable preferences or ongoing plans, 0.5 for a useful event. No value below 0.5 belongs here.
+Types: user_profile, preference, project_context, relationship, health. Subject: user for claims about the user; self only for a promise actually made by the companion; general only for a jointly witnessed event. Use explicit names or role labels (用户, 桌宠, the user, the companion), never ambiguous pronouns. Keep source_quote verbatim. Resolve relative times in content and hooks against EACH original local timestamp, including across midnight, using YYYY-MM-DD. Preserve time of day and uncertainty. Never invent missing dates. For events include event_state (planned/completed/cancelled) and event_date (YYYY-MM-DD when known). Frame plans as dated reports, e.g. "用户在2026-03-01表示计划于2026-03-02看电影". When the user adds a title, UPDATE that plan with the title, keeping its original dates. Only mark completed or cancelled on explicit evidence, never because time passed. Close hooks on completion/cancellation. Importance 0.9 for hard boundaries or major commitments, 0.7 for durable preferences or ongoing plans, 0.5 for a useful event. No value below 0.5 belongs here.
 
 {ongoing_instructions}
 Return only JSON:
-{{"has_valuable_memory":true,"operations":[{{"action":"ADD","type":"preference","subject":"user","content":"...","source_quote":"copy exact user words","importance":0.7,"reason":"...","open_hooks":[]}}],"ongoing_operations":[]}}
+{{"has_valuable_memory":true,"operations":[{{"action":"ADD","target_id":null,"event_state":null,"event_date":null,"type":"preference","subject":"user","content":"...","source_quote":"copy exact user words","importance":0.7,"reason":"...","open_hooks":[]}}],"ongoing_operations":[]}}
 When nothing qualifies return {{"has_valuable_memory":false,"operations":[],"ongoing_operations":[]}}.
 
 Known facts: {known_json}
@@ -1103,7 +1179,7 @@ fn build_merge_prompt(old: &str, new: &str) -> String {
 请严格以下面的 JSON 格式输出：
 {{
     "decision": "MERGE" | "REPLACE" | "IGNORE" | "KEEP_BOTH",
-    "merged_content": "如果选择MERGE，以当前桌宠的第一人称输出合并后的内容；我=桌宠，你=用户，勿交换经历归属",
+    "merged_content": "如果选择MERGE，用明确主体和绝对日期输出，保留事件状态",
     "reason": "简要说明理由"
 }}"#
     )
@@ -1179,6 +1255,9 @@ fn parse_operations(analysis: &serde_json::Value) -> Vec<ExtractOperation> {
             action,
             mem_type,
             content,
+            target_id: raw.target_id,
+            event_state: raw.event_state.filter(|s| matches!(s.as_str(), "planned" | "completed" | "cancelled")),
+            event_date: raw.event_date.and_then(|s| s.parse().ok()),
             source_quote: raw.source_quote.unwrap_or_default().trim().to_string(),
             importance,
             reason,
@@ -1231,15 +1310,16 @@ fn build_dialog_text(messages: &[ChatMessage]) -> String {
         .map(|m| {
             let content = super::extraction_queue::content_with_sticker(&m.content,
                 &serde_json::json!({"sticker":m.meta.as_ref().and_then(|meta|meta.sticker.as_ref())}));
+            let at = m.timestamp.map(|t| t.to_rfc3339()).unwrap_or_else(|| "unknown".into());
             if let Some(context) = m.meta.as_ref().and_then(|v| v.communication.as_ref()) {
                 serde_json::json!({"speaker":context.speaker,"listener":context.listener,
                     "current_character":context.current_character,"knowledge_source":context.knowledge_source,
                     // 场合：当场说话还是隔着屏幕。不参与分区，但影响"递给对方看"这类描述是否成立。
                     "venue":context.venue,
-                    "text":content}).to_string()
+                    "local_time":at,"text":content}).to_string()
             } else {
                 let speaker_tag = if m.role == "user" { "[User says to me]" } else { "[I say to User]" };
-                format!("{} {}", speaker_tag, content)
+                format!("[{at}] {} {}", speaker_tag, content)
             }
         })
         .collect::<Vec<_>>()
@@ -1522,6 +1602,9 @@ mod tests {
         assert!(prompt.contains("JSON"));
         assert!(prompt.contains("has_valuable_memory"));
         assert!(prompt.contains("source_quote"));
+        assert!(prompt.contains("target_id"));
+        assert!(prompt.contains("YYYY-MM-DD"));
+        assert!(prompt.contains("event_state"));
     }
 
     #[test]
@@ -1530,9 +1613,10 @@ mod tests {
             ChatMessage::user("我明天考试"),
             ChatMessage::assistant("我会记得问你考试结果"),
         ];
-        assert!(quote_matches_source(&dialogue, "user", "明天考试"));
-        assert!(!quote_matches_source(&dialogue, "user", "记得问你"));
-        assert!(quote_matches_source(&dialogue, "self", "记得问你"));
+        assert!(quote_source(&dialogue, "user", "明天考试", false).is_some());
+        assert!(quote_source(&dialogue, "user", "记得问你", false).is_none());
+        assert!(quote_source(&dialogue, "self", "记得问你", false).is_some());
+        assert!(quote_source(&[ChatMessage::user("没看完")], "user", "看完", true).is_none());
     }
 
     #[test]
@@ -1655,6 +1739,74 @@ mod companion_optimization_tests {
         extractor.min_extract_interval=0.0;let queue=Arc::new(Queue::new(dir.path().join("queue.json")));queue.enqueue(vec![source],0.0).unwrap();let batch=queue.ready(60.0).unwrap().unwrap();extractor.queue=Some(queue);
         (extractor,memory,dir,batch)
     }
+    #[tokio::test]
+    async fn update_cannot_cross_subject_or_overwrite_a_newer_report() {
+        use serde_json::json;
+        let (extractor, memory, _dir, mut batch) = fixture(String::new(), false, "改到周五了");
+        let original = "用户计划于2026-01-01看电影";
+        for (subject, timestamp) in [("self", 1.0), ("user", batch.sources[0].timestamp + 60.0)] {
+            let old = memory.add_memory_with_metadata(&format!("{subject} {original}"), MemoryType::LongTerm, 0.7, vec![],
+                json!({"record_kind":"fact", "subject":subject, "source_timestamp":timestamp,
+                    "source":"dialogue_extraction", "speaker":memory.char_id()})).await.unwrap();
+            batch.analysis = Some(json!({"has_valuable_memory":true,"operations":[{
+                "action":"UPDATE","subject":"user","content":"用户计划于2026-01-02看电影",
+                "source_quote":"改到周五了","target_id":old.id
+            }]}));
+            assert!(extractor.process_batch(&batch).await.unwrap().is_empty());
+            assert_eq!(memory.get_memories_by_ids(&[old.id]).len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn movie_plan_is_revised_by_id_and_never_completed_by_the_clock() {
+        use chrono::TimeZone;
+        use serde_json::json;
+        let quote = "我明天要去看电影";
+        let (mut extractor, memory, _dir, mut batch) = fixture(String::new(), false, quote);
+        let at = chrono::Local.with_ymd_and_hms(2024, 12, 31, 23, 59, 0).unwrap();
+        batch.sources[0].timestamp = at.timestamp() as f64;
+        batch.analysis = Some(json!({"has_valuable_memory":true,"operations":[{
+            "action":"ADD","subject":"user","content":"你说你明天要去看电影",
+            "source_quote":quote,"open_hooks":[{"type":"schedule","condition":"明天是否成行"}]
+        }]}));
+        let ids = extractor.process_batch(&batch).await.unwrap();
+        let plan = memory.get_memories_by_ids(&ids).pop().unwrap();
+        assert_eq!(plan.content, "用户在2024-12-31表示，2025-01-01要去看电影");
+        assert_eq!(plan.metadata["source_quote"], quote);
+        assert_eq!(plan.open_hooks[0].condition, "2025-01-01是否成行");
+        assert!(!super::super::fact_time::overdue(&plan.metadata, "2025-01-01".parse().unwrap()));
+        assert!(super::super::fact_time::overdue(&plan.metadata, "2025-01-02".parse().unwrap()));
+
+        let mut target = plan.id;
+        for (index, (words, content, state)) in [
+            ("复联5", "用户在2024-12-31表示计划于2025-01-01看《复联5》", "planned"),
+            ("看完", "用户于2025-01-01看完了《复联5》", "completed"),
+        ].into_iter().enumerate() {
+            let response = json!({"has_valuable_memory":true,"operations":[{
+                "action":"UPDATE","target_id":target,"content":content,"subject":"user",
+                "event_state":state,"event_date":"2025-01-01","source_quote":words,
+                "open_hooks":[{"type":"schedule","condition":"是否成行"}]
+            }]});
+            extractor.llm_client = Some(Arc::new(Flaky {calls:AtomicUsize::new(0),
+                response:response.to_string(),fail_first:false}));
+            let mut message = ChatMessage::user(words);
+            message.timestamp = Some(at + chrono::Duration::hours(1 + index as i64));
+            let ids = extractor.extract_memories(&[message.clone()], None).await;
+            let current = memory.get_memories_by_ids(&ids).pop().unwrap();
+            assert_eq!(current.content, content);
+            assert_eq!(current.metadata["supersedes"], target);
+            assert_eq!(current.metadata["evidence_sources"].as_array().unwrap().len(), index+2);
+            assert!(memory.get_memories_by_ids(&[target]).is_empty());
+            assert!(extractor.extract_memories(&[message], None).await.is_empty());
+            if index == 1 {
+                assert!(current.open_hooks.is_empty());
+                assert!(memory.get_memories_with_open_hooks().is_empty());
+                assert!(!super::super::fact_time::overdue(&current.metadata, "2025-01-02".parse().unwrap()));
+            }
+            target = current.id;
+        }
+    }
+
     #[tokio::test]
     async fn ongoing_task_batch_persists_without_fact_operations_and_replay_is_idempotent() {
         let quote="帮我整理看过的番，以后也帮我记着";

@@ -9,6 +9,7 @@ use crate::providers::ModelRouter;
 use crate::tools::tool_call_manager::{ToolCallManager, ToolCallResult};
 use crate::types::response::{ChatMessage, MessageToolCall};
 use super::doom_loop::{DoomLoopTracker, LoopStatus};
+use super::search_budget::SearchBudget;
 use super::react::{ReactParams, inject_deferred_tools_from_results, tool_result_to_message_body};
 use super::steps::generation::{AIResponseGenerationRunnable, SharedStreamEmitter, push_stream_chunk};
 use super::execution_task::{ExecutionTask, StepOutcome, TaskStatus, FINISH_TOOL};
@@ -16,12 +17,26 @@ use super::execution_task::{ExecutionTask, StepOutcome, TaskStatus, FINISH_TOOL}
 const EXECUTOR_SYSTEM: &str = include_str!("../../prompts/execution/companion-executor-system.en.md");
 const MEMORY_LOOKUP_FINISHED: &str = "memory_lookup_finished";
 /// Keep factual results separate from the private executor's protocol and prose.
+// Deferred definitions are sent in the next request's tool catalogue (both
+// protocols). Repeating the full schemas in every receipt crowds out evidence.
+fn execution_evidence(result: &ToolCallResult) -> String {
+    if result.success && result.tool_name == "tool_search" {
+        if let Some(value) = result.result.as_ref() {
+            let payload = value.get("data").unwrap_or(value);
+            if let Some(names) = payload.get("matches").and_then(|v| v.as_array()) {
+                return json!({"matches": names}).to_string();
+            }
+        }
+    }
+    super::context_compress::truncate_tool_result(&tool_result_to_message_body(result))
+}
+
 fn reply_evidence(report: &ExecutionReport) -> serde_json::Value {
     // Bound the whole collection, not just each receipt. Dozens of individually
     // valid 8K previews can overflow the companion route's input limit.
     let per_outcome = (12_000 / report.results.len().max(1)).clamp(128, 2_000);
     let outcomes = report.results.iter().map(|result| {
-        let bounded = super::context_compress::truncate_tool_result(&tool_result_to_message_body(result));
+        let bounded = execution_evidence(result);
         let mut evidence = serde_json::from_str::<serde_json::Value>(&bounded)
             .unwrap_or_else(|_| json!({"excerpt":bounded}));
         if matches!(result.tool_name.as_str(), "wallpaper_set" | "wallpaper_list") {
@@ -76,7 +91,7 @@ fn result_reply_request(messages: Vec<ChatMessage>, report: &ExecutionReport) ->
         super::prompt_templates::text(lang, "result_reply")
     };
     messages.push(ChatMessage::system(direction));
-    AIResponseGenerationRunnable::build_native_chat_request(crate::providers::base::TASK_COMPANION, messages, vec![])
+    AIResponseGenerationRunnable::build_native_chat_request(crate::providers::base::TASK_DIALOGUE, messages, vec![])
 }
 
 /// A refused attempt or an unconfirmed side effect needs a factual boundary.
@@ -189,53 +204,32 @@ fn primary_owned_tool(name: &str) -> bool {
 }
 
 fn private_messages(task: &str) -> Vec<ChatMessage> {
+    if crate::desktop_guide::guided_turn() {
+        return vec![ChatMessage::system(crate::desktop_guide::INSTRUCTION), ChatMessage::user(task)];
+    }
     // 参数里的指代与约束由主智能体解析；不把人格记忆或聊天历史交给执行代理。
     vec![ChatMessage::system(EXECUTOR_SYSTEM), ChatMessage::user(task)]
 }
 
-/// 执行器入口补档的能力类别。
-///
-/// Mcp（浏览器族描述高度雷同、噪声大）与 Media / Pet（娱乐向，与执行无关）不在其中；
-/// System 里真正与"把事做完"相关的少量编排工具由 `EXECUTOR_TIER_EXTRA` 点名补上，
-/// 而不是整类灌入——那一类含输入控制与系统控制，风险与噪声都高。
-const EXECUTOR_TIER_CATEGORIES: &[crate::tools::types::ToolCategory] = &[
-    crate::tools::types::ToolCategory::Web,
-    crate::tools::types::ToolCategory::File,
-    crate::tools::types::ToolCategory::Memory,
-];
-
-/// 类别之外额外补给执行器的编排 / 委派类工具。
-const EXECUTOR_TIER_EXTRA: &[&str] = &[
-    "delegate_to_work_agent", "get_work_status", "plan_task", "run_job", "manage_job",
-    "run_workflow", "schedule_reminder",
-    "spawn_subagent", "subagent_control",
-    // 登录态平台站内搜索（小红书 / 抖音 / 知乎 / B站站内）只有这条路：它复用用户已登录的
-    // 浏览器配置。这里点名放行单个工具，而不是放开整个 Mcp 类别——那一类描述雷同、噪声大。
-    "browser_task_tab",
-];
-
-/// 给执行器补一档完整 schema。
-///
-/// 主对话的工具集由场景 + 语义召回裁剪，可能恰好不含执行所需的具体工具（实测一次
-/// 召回只命中三个浏览器导航工具 + type_text）。执行器接手后若还要先靠 `tool_search`
-/// 才能拿到可用工具，等于把"能不能执行"二次押在检索上——而它进场的理由恰恰是
-/// 检索已经不好使。所以这里按能力类别补一档。
-///
-/// 不做全量注入：全量约 100 条，token 与噪声都不划算，且执行器本身仍可用
-/// `tool_search` 按需扩充。
 pub(crate) fn widen_executor_tools(
     system: &crate::tools::registry::ToolSystem,
     tools: &mut Vec<ToolDefinition>,
 ) {
     let lang = crate::pipeline::prompt_modules::normalize_lang(&crate::i18n::get_language());
+    let guiding = crate::desktop_guide::guided_turn();
+    if guiding {
+        tools.retain(|tool| tool.name == "computer_state");
+    }
     let present: std::collections::HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
     for tool in system.list_tools_for_scene(crate::tools::types::ToolScene::Default) {
         let name = tool.name();
         if present.contains(name) || primary_owned_tool(name) || name == crate::tools::content_visibility::READER {
             continue;
         }
-        if !EXECUTOR_TIER_CATEGORIES.contains(&tool.category())
-            && !EXECUTOR_TIER_EXTRA.contains(&name)
+        if guiding && name != "computer_state" { continue; }
+        if !crate::tools::surface::TASK.contains(&name)
+            || !crate::tools::tool_call_manager::tool_available_now(name)
+            || system.is_tool_disabled(name, crate::tools::registry::AgentSide::Companion)
         {
             continue;
         }
@@ -258,7 +252,12 @@ fn execution_request(task_type: &str, messages: Vec<ChatMessage>, tools: Vec<Too
         .with_usage_tag("tool_execution").with_penalties(0.0, 0.0).with_tools(tools)
 }
 
-async fn decision(router: &ModelRouter, request: LLMRequest) -> VivianResult<(String, Vec<StructuredToolCall>)> {
+struct ExecutorDecision {
+    calls: Vec<StructuredToolCall>,
+    reasoning: Option<String>,
+}
+
+async fn decision(router: &ModelRouter, request: LLMRequest) -> VivianResult<ExecutorDecision> {
     tokio::select! {
         biased;
         _ = super::execution_control::changed() => Err(crate::error::VivianError::Engine("Execution interrupted by new input".into())),
@@ -266,7 +265,7 @@ async fn decision(router: &ModelRouter, request: LLMRequest) -> VivianResult<(St
     }
 }
 
-async fn decision_uninterrupted(router: &ModelRouter, mut request: LLMRequest) -> VivianResult<(String, Vec<StructuredToolCall>)> {
+async fn decision_uninterrupted(router: &ModelRouter, mut request: LLMRequest) -> VivianResult<ExecutorDecision> {
     if router.supports_native_function_calling(&request.task_type) {
         let response = router.generate_with_tools(request.clone()).await?;
         if response.tool_calls.is_empty() && response.content.contains("DSML") {
@@ -277,9 +276,9 @@ async fn decision_uninterrupted(router: &ModelRouter, mut request: LLMRequest) -
             if repaired.content.contains("DSML") && repaired.tool_calls.is_empty() {
                 return Err(crate::error::VivianError::Engine("Model returned raw tool protocol after repair".into()));
             }
-            return Ok((repaired.content, repaired.tool_calls));
+            return Ok(ExecutorDecision { calls: repaired.tool_calls, reasoning: repaired.reasoning });
         }
-        Ok((response.content, response.tool_calls))
+        Ok(ExecutorDecision { calls: response.tool_calls, reasoning: response.reasoning })
     } else {
         request.messages.push(ChatMessage::system(format!(
             include_str!("../../prompts/execution/text-tool-protocol.en.md"),
@@ -288,7 +287,7 @@ async fn decision_uninterrupted(router: &ModelRouter, mut request: LLMRequest) -
         encode_text_protocol_records(&mut request.messages);
         let response = router.generate(request).await?;
         let calls = calls_from_text(&response);
-        Ok((response, calls))
+        Ok(ExecutorDecision { calls, reasoning: None })
     }
 }
 
@@ -365,17 +364,19 @@ impl ExecutionReport {
         self.receipts.extend(results.iter().map(|r| Receipt {
             tool: r.tool_name.clone(), call_id: r.tool_call_id.clone(), arguments: r.arguments.clone(), success: r.success,
             status: r.status.clone(), goal_completed: r.goal_completed, observed_at_unix_ms,
-            evidence: super::context_compress::truncate_tool_result(&tool_result_to_message_body(r)), error: r.error.clone(),
+            evidence: execution_evidence(r), error: r.error.clone(),
         }));
         self.results.extend(results);
         self.rounds += 1;
     }
 }
 
-fn append_calls(messages: &mut Vec<ChatMessage>, calls: &[StructuredToolCall]) {
-    messages.push(ChatMessage::assistant_with_tool_calls(String::new(), calls.iter().map(|c| MessageToolCall {
+fn append_calls(messages: &mut Vec<ChatMessage>, calls: &[StructuredToolCall], reasoning: Option<String>) {
+    let mut message = ChatMessage::assistant_with_tool_calls(String::new(), calls.iter().map(|c| MessageToolCall {
         id: c.id.clone(), name: c.name.clone(), arguments: c.arguments.clone(),
-    }).collect()));
+    }).collect());
+    message.reasoning = reasoning;
+    messages.push(message);
 }
 
 #[cfg(test)]
@@ -386,7 +387,7 @@ fn append_report(messages: &mut Vec<ChatMessage>, calls: &[StructuredToolCall], 
     if calls.is_empty() {
         return;
     }
-    append_calls(messages, calls);
+    append_calls(messages, calls, None);
     // 主调用 ID 都有匹配回执；后续执行代理调用只以证据进入，不伪装成主智能体台词。
     for (index, call) in calls.iter().enumerate() {
         let direct = report.receipts.iter().find(|r| r.call_id == call.id);
@@ -414,7 +415,7 @@ fn pending_result(result: &ToolCallResult) -> bool {
 async fn task_decision(
     router: &ModelRouter, task_type: &str, messages: &[ChatMessage], tools: &[ToolDefinition],
     task: &ExecutionTask, rounds: usize, budget: usize,
-) -> VivianResult<(String, Vec<StructuredToolCall>)> {
+) -> VivianResult<ExecutorDecision> {
     let mut messages = messages.to_vec();
     messages.push(ChatMessage::system(format!(include_str!("../../prompts/execution/task-decision.en.md"), task.snapshot(rounds, budget))));
     let mut tools: Vec<_> = tools.iter().filter(|tool| !primary_owned_tool(&tool.name)).cloned().collect();
@@ -425,17 +426,39 @@ async fn task_decision(
     decision(router, execution_request(task_type, messages, tools)).await
 }
 
+fn swap_route_reasoning(
+    messages: &mut [ChatMessage],
+    saved: &mut std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    from_route: &str,
+    to_route: &str,
+) {
+    for message in messages.iter_mut() {
+        let key = message.tool_calls.as_ref().and_then(|calls| calls.first()).map(|call| call.id.clone());
+        if let (Some(call_key), Some(reasoning)) = (&key, message.reasoning.take()) {
+            saved.entry(from_route.to_string()).or_default().insert(call_key.clone(), reasoning);
+        }
+        if let Some(call_key) = key {
+            message.reasoning = saved.get(to_route).and_then(|map| map.get(&call_key).cloned());
+        }
+    }
+}
+
 async fn execute_session(
     router: &ModelRouter, manager: &ToolCallManager, task_type: &str, task: &str,
     tools: &mut Vec<ToolDefinition>, initial_calls: &[StructuredToolCall], budget: usize,
     tracker: &mut DoomLoopTracker,
     compress_threshold: usize, keep_recent: usize,
 ) -> ExecutionReport {
-    super::react::prepare_content_reader(task, manager, tools);
+    let guiding = crate::desktop_guide::guided_turn();
+    let mut decision_task = if guiding { crate::providers::base::TASK_COMPUTER_USE } else { task_type };
+    if !guiding { super::react::prepare_content_reader(task, manager, tools); }
     let mut messages = private_messages(task);
+    let mut saved_reasoning: std::collections::HashMap<String, std::collections::HashMap<String, String>> = std::collections::HashMap::new();
     let mut calls = initial_calls.to_vec();
+    let mut call_reasoning = None;
     let mut report = ExecutionReport::new();
     let mut task = ExecutionTask::new(task);
+    let mut search_budget = SearchBudget::default();
     let primary_calls_allowed = !initial_calls.is_empty();
     let mut invalid_returns = 0;
     let mut missing_return_hint = false;
@@ -446,8 +469,15 @@ async fn execute_session(
         }
         if calls.is_empty() {
             super::context_compress::compress_conversation(&mut messages, compress_threshold, keep_recent);
-            match task_decision(router, task_type, &messages, tools, &task, report.rounds, budget).await {
-                Ok((_, next)) => calls = next,
+            let started = std::time::Instant::now();
+            let decision = task_decision(router, decision_task, &messages, tools, &task, report.rounds, budget).await;
+            tracing::info!(rounds = report.rounds, elapsed_ms = started.elapsed().as_millis() as u64,
+                "[tool_execution] model decision");
+            match decision {
+                Ok(next) => {
+                    calls = next.calls;
+                    call_reasoning = next.reasoning;
+                }
                 Err(error) => {
                     if super::execution_control::interrupted() { report.stop_reason = "user_input_changed".into(); }
                     else { report.stop_reason = "executor_error".into(); report.executor_error = Some(error.to_string()); }
@@ -474,7 +504,7 @@ async fn execute_session(
                 else { Err("finish_companion_task must be called alone, after all other operations returned".into()) };
             if let Err(error) = result {
                 // The rejected batch has no effects; match every call with a protocol receipt.
-                append_calls(&mut messages, &calls);
+                append_calls(&mut messages, &calls, call_reasoning.take());
                 for call in &calls { messages.push(ChatMessage::tool_result(&error, &call.id)); }
                 invalid_returns += 1;
                 if invalid_returns >= 2 { report.stop_reason = "invalid_task_settlement".into(); break; }
@@ -490,16 +520,39 @@ async fn execute_session(
             report.stop_reason = "needs_primary_decision".into();
             break;
         }
+        // Let the manager reject a mixed plan batch before any action is selected.
+        if guiding && !calls.iter().any(|call| call.name == "plan_task") { calls.truncate(1); }
+        // 检索预算：只约束只读检索调用；超限条目跳过不执行，放行部分照常回填后收尾。
+        let admission = search_budget.admit(calls.iter().map(|call| (call.name.as_str(), &call.arguments)));
+        let mut search_exceeded = false;
+        if admission.exceeded {
+            search_exceeded = true;
+            let before = calls.len();
+            calls = calls.into_iter().zip(admission.allowed)
+                .filter_map(|(call, allowed)| allowed.then_some(call)).collect();
+            tracing::info!(
+                "[tool_execution] 检索预算用尽（已用 {} 次检索 / {} 条查询），跳过 {} 个检索调用",
+                search_budget.used().0, search_budget.used().1, before - calls.len()
+            );
+            if calls.is_empty() {
+                report.stop_reason = "search_budget_exhausted".into();
+                break;
+            }
+        }
         if report.first_calls.is_empty() { report.first_calls = calls.clone(); }
-        append_calls(&mut messages, &calls);
+        append_calls(&mut messages, &calls, call_reasoning.take());
+        let started = std::time::Instant::now();
         let results = manager.execute_structured_calls(&calls).await;
+        tracing::info!(round = report.rounds + 1, elapsed_ms = started.elapsed().as_millis() as u64,
+            tools = ?calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            "[tool_execution] batch including approval wait");
         let permission_required = results.iter().any(|r| r.requires_confirmation
             || matches!(r.error.as_deref(), Some("PermissionDenied" | "UserDenied" | "ParentApprovalRequired")));
         let interrupted = super::execution_control::interrupted()
             || results.iter().any(|r| r.error.as_deref() == Some("ExecutionInterrupted"));
         let mut repeated = false;
         for (call, result) in calls.iter().zip(&results) {
-            let body = super::context_compress::truncate_tool_result(&tool_result_to_message_body(result));
+            let body = execution_evidence(result);
             messages.push(ChatMessage::tool_result(&body, &call.id));
             repeated |= matches!(tracker.record_result(&call.name, &call.arguments, result.success, &body), LoopStatus::Doomed { .. });
             task.record(StepOutcome { call_id:result.tool_call_id.clone(), tool:result.tool_name.clone(),
@@ -507,16 +560,36 @@ async fn execute_session(
                 step_completed:result.goal_completed, pending:pending_result(result) });
         }
         messages.extend(results.iter().filter_map(ToolCallResult::image_message));
-        inject_deferred_tools_from_results(&calls, &results, manager, tools);
+        if !guiding {
+            let next_task = crate::providers::base::task_after_tools(
+                task_type, decision_task, results.iter().map(|result| result.tool_name.as_str()),
+            );
+            if next_task != decision_task {
+                // Protocol continuation data belongs to the originating route only:
+                // stash the old route's reasoning and restore any belonging to next_task.
+                swap_route_reasoning(&mut messages, &mut saved_reasoning, decision_task, next_task);
+            }
+            decision_task = next_task;
+        }
+        if !guiding { inject_deferred_tools_from_results(&calls, &results, manager, tools); }
+        let pointed = guiding && results.iter().any(|r| r.success && r.tool_name == "computer_state"
+            && r.arguments["action"] == "guide");
         report.record(results);
-        if interrupted || permission_required || repeated || task.waiting() || calls.iter().any(|call| primary_owned_tool(&call.name)) {
+        if pointed {
+            report.stop_reason = "guide_shown_waiting_for_user".into();
+            break;
+        }
+        if interrupted || permission_required || repeated || search_exceeded || task.waiting() || calls.iter().any(|call| primary_owned_tool(&call.name)) {
             report.stop_reason = if interrupted { "user_input_changed" } else if permission_required { "permission_required" }
-                else if repeated { "repeated_calls" } else if task.waiting() { "background_pending" } else { "needs_primary_decision" }.into();
+                else if repeated { "repeated_calls" } else if search_exceeded { "search_budget_exhausted" }
+                else if task.waiting() { "background_pending" } else { "needs_primary_decision" }.into();
             break;
         }
         calls.clear();
     }
-    if report.stop_reason != "needs_primary_decision" {
+    if report.stop_reason == "guide_shown_waiting_for_user" {
+        task.stop(TaskStatus::Waiting);
+    } else if report.stop_reason != "needs_primary_decision" {
         task.stop(if task.waiting() { TaskStatus::Waiting }
             else if matches!(report.stop_reason.as_str(), "permission_required" | "executor_error" | "repeated_calls" | "invalid_task_settlement") { TaskStatus::Blocked }
             else { TaskStatus::Partial });
@@ -622,7 +695,7 @@ pub(crate) mod tests {
         config.ai.endpoint = Some(format!("http://{}/v1", listener.local_addr().unwrap()));
         config.ai.model = uuid::Uuid::new_v4().to_string();
         config.network.proxy_mode = "direct".into();
-        for (task, model) in [("companion", "full-character"), ("simple_judge", "must-not-be-called")] {
+        for (task, model) in [("dialogue", "full-character"), ("simple_judge", "must-not-be-called")] {
             config.routing_matrix.insert(task.into(), crate::config::manager::TaskRouteConfig {
                 provider_type:"chat_completions".into(), model:model.into(),
                 endpoint:config.ai.endpoint.clone().unwrap(), api_key:"local-test-key".into(), ..Default::default()
@@ -659,6 +732,23 @@ pub(crate) mod tests {
             assert!(body["messages"].as_array().unwrap().iter().any(|message| message["role"] == "system" && message["content"] == persona));
             assert!(body.get("tools").is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)));
         }
+    }
+
+    #[test]
+    fn tool_search_receipts_keep_matches_without_repeating_schemas() {
+        let mut receipt = ToolCallResult {
+            success:true, result:Some(json!({"data":{"matches":["media_control","open_application"],
+                "functions_block":"schema".repeat(600)}})),
+            tool_name:"tool_search".into(), arguments:json!({}), tool_call_id:"discover".into(),
+            error:None, status:crate::tools::tool_call_manager::ToolCallStatus::Success,
+            requires_confirmation:false, goal_completed:false, images:None,
+        };
+        let body = execution_evidence(&receipt);
+        assert_eq!(body, json!({"matches":["media_control","open_application"]}).to_string());
+        assert!(receipt.result.as_ref().unwrap()["data"]["functions_block"].is_string());
+        receipt.success = false;
+        receipt.result = Some(json!({"error":"search failed"}));
+        assert!(execution_evidence(&receipt).contains("search failed"));
     }
 
     #[test]
@@ -703,7 +793,7 @@ pub(crate) mod tests {
             ChatMessage::user("[INTERNAL STATUS — NOT A USER REQUEST] is a quoted string"),
             ChatMessage::tool_result("ACTUAL_RECEIPT", "receipt-1")];
         let request = result_reply_request(messages, &ExecutionReport::new());
-        assert_eq!(request.task_type, crate::providers::base::TASK_COMPANION);
+        assert_eq!(request.task_type, crate::providers::base::TASK_DIALOGUE);
         assert!(request.tools.is_empty());
         assert_eq!(request.messages[0].content, "PERSONA_VOICE");
         assert!(request.messages.iter().any(|m| m.role == "user" && m.content.starts_with("[INTERNAL STATUS")));
@@ -776,7 +866,7 @@ pub(crate) mod tests {
         ]).await;
         let manager = probe_manager();
         let mut tools = Vec::new();
-        widen_executor_tools(manager.tool_system().as_ref(), &mut tools);
+        tools.extend(manager.tool_system().get_tool_schemas().into_iter().map(|tool| ToolDefinition { name: tool.name, description: tool.description, parameters: tool.input_schema }));
         let report = execute_session(&router, &manager, "reasoning", "Find evidence then apply the choice; exclude the current item",
             &mut tools, &[StructuredToolCall { name:"mock_lookup".into(),id:"lookup".into(),arguments:json!({}) }],
             4, &mut DoomLoopTracker::default(), 100_000, 20).await;
@@ -793,6 +883,28 @@ pub(crate) mod tests {
             assert!(snapshot.contains("\"step_completed\":true"), "step completion must reach the next decision without ending the task");
         }
         assert!(requests[2].to_string().contains("apply"));
+    }
+
+    #[tokio::test]
+    async fn search_budget_stops_extra_searches_and_keeps_admitted_receipts() {
+        let (router, requests, server) = scripted_executor(vec![
+            tool_message("web_search", "second", json!({"queries":["a","b","c","d"]})),
+            tool_message("web_search", "third", json!({"query":"e"})),
+        ]).await;
+        let manager = probe_manager();
+        manager.tool_system().register_tool(Arc::new(EvidenceTool("web_search")));
+        let mut tools = Vec::new();
+        tools.extend(manager.tool_system().get_tool_schemas().into_iter().map(|tool| ToolDefinition { name: tool.name, description: tool.description, parameters: tool.input_schema }));
+        let report = execute_session(&router, &manager, "reasoning", "查一下排片", &mut tools,
+            &[StructuredToolCall { name:"web_search".into(), id:"first".into(), arguments:json!({"query":"排片"}) }],
+            6, &mut DoomLoopTracker::default(), 100_000, 20).await;
+        server.abort();
+        assert_eq!(report.stop_reason, "search_budget_exhausted");
+        let ids: Vec<&str> = report.results.iter().map(|result| result.tool_call_id.as_str()).collect();
+        assert_eq!(ids, ["first", "second"], "only the over-budget search call is skipped");
+        assert_eq!(report.rounds, 2);
+        assert_eq!(report.task.as_ref().unwrap()["settlement"]["status"], "partial");
+        assert_eq!(requests.lock().len(), 2, "the round after the budget is used up must not keep deciding");
     }
 
     #[tokio::test]
@@ -892,7 +1004,7 @@ pub(crate) mod tests {
         async fn handle(State(captured): State<Captured>, Json(body): Json<serde_json::Value>) -> Json<serde_json::Value> {
             let index = { let mut requests = captured.lock(); let i = requests.len(); requests.push(body); i };
             let (message, finish) = match index {
-                0 => (json!({"role":"assistant","content":null,"tool_calls":[{"id":"worker-detail","type":"function","function":{"name":"mock_detail","arguments":"{}"}}]}), "tool_calls"),
+                0 => (json!({"role":"assistant","content":null,"reasoning_content":"CONTINUATION_SENTINEL","tool_calls":[{"id":"worker-detail","type":"function","function":{"name":"mock_detail","arguments":"{}"}}]}), "tool_calls"),
                 1 => (json!({"role":"assistant","content":"EXECUTOR_DRAFT_MUST_NOT_LEAK","tool_calls":[{"id":"finish","type":"function","function":{"name":"finish_companion_task","arguments":r#"{"status":"completed","remaining_work":[],"evidence_ids":["primary-lookup","worker-detail"]}"#}}]}), "tool_calls"),
                 2 => (json!({"role":"assistant","content":"<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name=\"mock_lookup\"></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>"}), "stop"),
                 _ => (json!({"role":"assistant","content":"ROLE_REPLY_SENTINEL"}), "stop"),
@@ -918,7 +1030,7 @@ pub(crate) mod tests {
             endpoint: config.ai.endpoint.clone().unwrap(), api_key: "local-test-key".into(),
             ..Default::default()
         });
-        config.routing_matrix.insert(crate::providers::base::TASK_COMPANION.into(), crate::config::manager::TaskRouteConfig {
+        config.routing_matrix.insert(crate::providers::base::TASK_DIALOGUE.into(), crate::config::manager::TaskRouteConfig {
             provider_type: "chat_completions".into(), model: "test-chat-reply".into(),
             endpoint: config.ai.endpoint.clone().unwrap(), api_key: "local-test-key".into(), ..Default::default()
         });
@@ -937,7 +1049,7 @@ pub(crate) mod tests {
         let params = ReactParams {
             first_content: String::new(), first_calls: vec![StructuredToolCall { id:"primary-lookup".into(), name:"mock_lookup".into(), arguments:json!({}) }],
             messages:vec![ChatMessage::system("PRIMARY_PERSONA_SENTINEL"), ChatMessage::user("find the requested evidence")], tools,
-            task_type:"companion".into(), channel:"direct".into(), memory_text:"PRIMARY_PERSONA_MEMORY_SENTINEL".into(),
+            task_type:"dialogue".into(), channel:"direct".into(), memory_text:"PRIMARY_PERSONA_MEMORY_SENTINEL".into(),
             user_request:"find the requested evidence".into(), executable_intent: false,
             max_rounds:6, compress_threshold_tokens:100000, compress_keep_recent:20,
         };
@@ -952,6 +1064,9 @@ pub(crate) mod tests {
         assert_eq!(requests.len(), 4);
         assert_eq!(requests[0]["model"], "test-isolated-executor");
         assert_eq!(requests[1]["model"], "test-isolated-executor");
+        assert!(requests[1]["messages"].as_array().unwrap().iter().any(|m|
+            m["tool_calls"][0]["id"] == "worker-detail" && m["reasoning_content"] == "CONTINUATION_SENTINEL"));
+        assert!(!requests[2].to_string().contains("CONTINUATION_SENTINEL"));
         assert_eq!(requests[2]["model"], primary_model);
         for request in &requests[..2] {
             let body = request.to_string();
@@ -961,7 +1076,7 @@ pub(crate) mod tests {
         }
         assert_eq!(requests[3]["model"], primary_model);
         assert!(requests[2].get("tools").is_none_or(|tools| tools.as_array().is_some_and(|a| a.is_empty())));
-        assert!(requests[2].to_string().contains(&format!("TASK CONTRACT: {}", crate::providers::base::TASK_COMPANION)));
+        assert!(requests[2].to_string().contains(&format!("TASK CONTRACT: {}", crate::providers::base::TASK_DIALOGUE)));
         assert!(requests[0].to_string().contains("TASK CONTRACT: reasoning"));
         let final_request = requests[2].to_string();
         assert!(final_request.contains("PRIMARY_PERSONA_SENTINEL"));
@@ -1061,7 +1176,7 @@ pub(crate) mod tests {
             StructuredToolCall { id: "second".into(), name: "lookup".into(), arguments: json!({"id": 2}) },
         ];
         let mut messages = vec![ChatMessage::user("task")];
-        append_calls(&mut messages, &calls);
+        append_calls(&mut messages, &calls, None);
         messages.push(ChatMessage::tool_result(r#"{"value":2}"#, "second"));
         messages.push(ChatMessage::tool_result(r#"{"value":1}"#, "first"));
         encode_text_protocol_records(&mut messages);
@@ -1084,5 +1199,26 @@ pub(crate) mod tests {
         assert_eq!(calls[0].arguments["scope"], "running_apps");
         assert_eq!(calls[0].name, "get_foreground_app_context");
         assert!(calls_from_text("a conversational draft with no tools").is_empty());
+    }
+
+    #[test]
+    fn route_switch_isolates_and_restores_each_routes_reasoning() {
+        let mut messages = Vec::new();
+        let mut saved = std::collections::HashMap::new();
+        append_calls(
+            &mut messages,
+            &[StructuredToolCall { id: "r1".into(), name: "list_dir".into(), arguments: json!({}) }],
+            Some("REASONING_ROUTE_THOUGHT".into()),
+        );
+        swap_route_reasoning(&mut messages, &mut saved, "reasoning", "computer_use");
+        assert!(messages[0].reasoning.is_none(), "foreign route must not see reasoning");
+        append_calls(
+            &mut messages,
+            &[StructuredToolCall { id: "c1".into(), name: "computer_state".into(), arguments: json!({}) }],
+            Some("COMPUTER_ROUTE_THOUGHT".into()),
+        );
+        swap_route_reasoning(&mut messages, &mut saved, "computer_use", "reasoning");
+        assert_eq!(messages[0].reasoning.as_deref(), Some("REASONING_ROUTE_THOUGHT"));
+        assert!(messages[1].reasoning.is_none());
     }
 }

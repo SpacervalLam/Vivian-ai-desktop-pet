@@ -139,6 +139,7 @@ impl BehaviorContent {
     /// 转换为 ProactiveAction（保留所有扩展字段）
     pub fn into_action(self, trigger: ProactiveTrigger, now: f64) -> ProactiveAction {
         ProactiveAction {
+            topic_event_id: None,
             attention_evidence_at: None,
             work_notice_id: None,
             wakeup_id: None,
@@ -237,7 +238,7 @@ impl BehaviorDecider {
         state.current_channel = ctx.channel.clone();
         state.set_proactive_work_notice(trigger == ProactiveTrigger::WorkNotice);
         // 结构化注入最近对话历史：让 build_parts 的近期自我发言 / tone_injection /
-        // worldbook 等段落拿到"最近聊了什么"，主动消息才能接上对话上下文。
+        // 话题与关系段落拿到"最近聊了什么"，主动消息才能接上对话上下文。
         state.messages = dialogue_messages.to_vec();
         // 注入当前自我状态与安静模式。未回应只作为调度退避信息，
         // 不得被解释成关系冲突或受伤情绪。
@@ -282,12 +283,44 @@ impl BehaviorDecider {
         }
 
         let event = format!("[Proactive event; not a new user request]\n{suffix}");
-        let mut messages = step.build_event_messages(&state, &event);
+        let mut messages = step.build_event_messages_with_voice_scopes(
+            &state,
+            &event,
+            voice_scopes_for_trigger(trigger),
+        );
         // Proactive silence/delivery schema is the final protocol in this channel.
         messages.push(ChatMessage::system(protocol));
         Some(messages)
     }
 
+}
+
+fn voice_scopes_for_trigger(trigger: ProactiveTrigger) -> &'static [&'static str] {
+    match trigger {
+        ProactiveTrigger::HourlyGreeting
+        | ProactiveTrigger::IdleGreeting
+        | ProactiveTrigger::WelcomeBack
+        | ProactiveTrigger::Sunrise
+        | ProactiveTrigger::Sunset => &["greeting", "small_talk"],
+        ProactiveTrigger::TeasingResponse => &["teasing", "reaction_surprise"],
+        ProactiveTrigger::Icebreaker
+        | ProactiveTrigger::TopicExtension
+        | ProactiveTrigger::Spontaneous
+        | ProactiveTrigger::MoodDriven
+        | ProactiveTrigger::MusicChanged => &["small_talk", "curiosity", "opinion_taste"],
+        ProactiveTrigger::WindowTrigger | ProactiveTrigger::ScreenPeek => {
+            &["curiosity", "reaction_surprise", "small_talk"]
+        }
+        ProactiveTrigger::MemoryRecall => &["continuity_closure", "small_talk", "curiosity"],
+        ProactiveTrigger::HealthReminder
+        | ProactiveTrigger::AppDuration
+        | ProactiveTrigger::LateNight
+        | ProactiveTrigger::SystemPressure => &["care_pace", "comfort"],
+        ProactiveTrigger::CrossCharacterReply | ProactiveTrigger::BystanderInterjection => {
+            &["peer_dynamic", "reaction_surprise", "disagreement"]
+        }
+        ProactiveTrigger::WorkNotice => &["honesty_mistake", "care_pace", "praise"],
+    }
 }
 
 // ============ 主动问候复用主对话 prompt 的辅助函数 ============

@@ -176,13 +176,13 @@ impl Tool for SaveMemoryTool {
     }
 
     fn description(&self) -> &str {
-        "Save a memory entry to the long-term memory store. Optionally specify category, importance (0-1), and tags."
+        "Save a memory entry to the long-term memory store. Name the actor explicitly, resolve dates as YYYY-MM-DD at the original utterance, and distinguish plans from confirmed outcomes."
     }
 
     fn description_in(&self, lang: &str) -> &str {
         match lang {
-            "zh" => "将一条记忆保存到长期记忆库。可选指定 category（类别）、importance（重要性 0-1）和 tags（标签）。",
-            "ja" => "記憶エントリを長期記憶ストアに保存する。任意で category（カテゴリ）、importance（重要度 0-1）、tags（タグ）を指定可能。",
+            "zh" => "将一条记忆保存到长期记忆库。用姓名或用户、桌宠明确主体，按原发言时间换算为 YYYY-MM-DD，区分计划与已确认的结果。",
+            "ja" => "記憶エントリを長期記憶ストアに保存する。主体を明記し、発話時点に基づく絶対日付（YYYY-MM-DD）で予定と実績を区別する。",
             _ => self.description(),
         }
     }
@@ -292,7 +292,11 @@ impl Tool for SaveMemoryTool {
                 return ValidationResult::failure("importance 必须在 0.0 到 1.0 之间", 2);
             }
         }
-        let _ = content;
+        // A tool call can summarize an older conversation. Ask for a rewrite
+        // instead of guessing its date from the current wall clock.
+        if crate::memory::fact_time::needs_rewrite(&content) {
+            return ValidationResult::failure("请用姓名或明确角色指代主体，按原发言日期换算为 YYYY-MM-DD，保留计划或完成状态。", 2);
+        }
         let mut data = input.clone();
         if data.get("category").is_none() {
             data["category"] = json!("general");

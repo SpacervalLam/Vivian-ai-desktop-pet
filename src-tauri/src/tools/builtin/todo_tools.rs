@@ -1025,7 +1025,7 @@ impl Default for ManageTodoTool {
 ///
 /// 新调用走 `action`；旧名别名（`add_todo` / `complete_todo` / `update_todo`）
 /// 只有旧参数形状：items → 整表替换，id → 完成，title → 新增。
-fn effective_todo_action(args: &Value) -> String {
+pub(crate) fn effective_todo_action(args: &Value) -> String {
     if let Some(action) = args
         .get("action")
         .and_then(|v| v.as_str())
@@ -1037,7 +1037,7 @@ fn effective_todo_action(args: &Value) -> String {
     if args.get("items").is_some() {
         "replace".to_string()
     } else if args.get("id").is_some() {
-        "complete".to_string()
+        if args.as_object().is_some_and(|fields| fields.len() == 1) { "complete".into() } else { String::new() }
     } else if args.get("title").is_some() {
         "add".to_string()
     } else {
@@ -1535,6 +1535,7 @@ mod merge_tests {
         assert_eq!(effective_todo_action(&json!({"title": "买菜"})), "add");
         assert_eq!(effective_todo_action(&json!({"id": "t1"})), "complete");
         assert_eq!(effective_todo_action(&json!({"items": []})), "replace");
+        assert_eq!(effective_todo_action(&json!({"id":"t","title":"edit"})), "");
         assert_eq!(effective_todo_action(&json!({"action": "delete", "id": "t1"})), "delete");
         assert_eq!(effective_todo_action(&json!({})), "");
     }

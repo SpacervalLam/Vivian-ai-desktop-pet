@@ -72,7 +72,9 @@ try{
   position={x:300,y:120};for(let i=0;i<6;i++)await tick();
   assert.ok(writes.length>stalledWrites,`${event} clears a held press and gravity resumes`);
  }
- assert.equal(emitted.length,0,'a throw without a ceiling collision never emits dizzy');
+ assert.ok(emitted.some(([,event])=>event==='drag:land'),'floor impact triggers land');
+ assert.ok(emitted.every(([,event])=>event==='drag:land'),'a throw without a ceiling collision never emits dizzy');
+ emitted.length=0;
  position={x:300,y:10};events.get('drag:released')({windowLabel:'nana',payload:{vx:0,vy:-1800,session_id:'drag-session'}});await tick();await tick();
  assert.equal(emitted.length,1);assert.equal(emitted[0][0],'nana');assert.equal(emitted[0][1],'drag:dizzy');
  assert.equal(emitted[0][2].reason,'edge_bounce');assert.ok(emitted[0][2].duration_ms>=1400,'a hard ceiling hit reaches the pet expression listener');
@@ -109,6 +111,22 @@ try{
  assert.ok(Math.abs(position.y+soleOffset-670)<=.5,'the window comes to rest on the target edge');
  assert.equal(coordinator.physicsInFlight,false);
  assert.equal(maxInFlight,1,'jumping reuses the single native positioning writer');
+ world.windows=[];
+ for(let i=0;i<10;i++)await tick();
+ for(let i=0;i<90&&coordinator.physicsInFlight;i++)await tick();
+ const floorY=position.y;
+ const hop=coordinator.roamJump.findHop('right',false);
+ assert.ok(hop,'floor hop is available without any windows');
+ assert.equal(hop.supportId,'floor');
+ const beforeHopLand=emitted.length;
+ assert.equal(coordinator.roamJump.requestHop(hop,()=>true),true);
+ const hopTakeoff=writes.length;
+ for(let i=0;i<60;i++)await tick();
+ assert.ok(writes.slice(hopTakeoff).some(p=>p.y<floorY-10),'floor hop follows an arc above the ground');
+ assert.equal(position.y,floorY,'floor hop lands back on the floor');
+ assert.ok(position.x>200,'horizontal floor hop advances x');
+ assert.ok(emitted.slice(beforeHopLand).some(([,event])=>event==='drag:land'),'floor hop landing emits drag:land');
+ assert.equal(coordinator.physicsInFlight,false);
  cleanJump();assert.equal(coordinator.roamJump,null);
  world.windows=[{id:'pet-nana',pet:'nana',x:200,y:480,width:300,height:300},
   {id:'pet-vivian',pet:'vivian',x:390,y:480,width:300,height:300}];
@@ -133,6 +151,10 @@ try{
  respondToContact=({frame})=>frame&&{position:frame.position,velocity:frame.velocity,impact:200,horizontal:true,supportedByPeer:false};
  await tick();assert.ok(position.x>xBefore+12,'the received impulse carries through to future frames');
  assert.equal(animations.length,1,'a light side contact does not restart the squash animation');
+ const beforeLanding=emitted.length;
+ respondToContact=({frame})=>frame&&{position:frame.position,velocity:[0,-150],impact:500,horizontal:false,bottomImpact:true,supportedByPeer:false,peer:'vivian'};
+ await tick();await tick();
+ assert.deepEqual(emitted.slice(beforeLanding),[['nana','drag:land',{character_id:'nana'}]],'foot contact plays land once through a rebound');
  pressPet();const beforeHold=writes.length;await tick();
  assert.equal(contacts.at(-1).frame,null,'pointer input withdraws the pet from the shared simulation');
  assert.equal(contacts.at(-1).session,contacts[0].session);

@@ -86,7 +86,8 @@ assert.match(chatWindow, /data-bottom-panel-trigger="1"[\s\S]*?togglePanel\('emo
 assert.match(chatWindow, /voiceRecording \?[\s\S]*?cleanupVoiceRecording[\s\S]*?handleVoiceStop/, 'active voice recording renders stop + cancel without being displaced by text');
 assert.match(chatWindow, /handleStopGeneration/, 'streaming view exposes stop generation control');
 assert.doesNotMatch(chatWindow, /voice_call_disabled/, 'disabled voice call placeholder buttons are removed');
-assert.match(glassCss, /\.chat-device-screen \.chat-app-navigation\s*\{[\s\S]*?display:\s*grid;/, 'header uses 3-column grid to prevent overlap');
+assert.doesNotMatch(glassCss, /\.chat-app-navigation|\.chat-composer/, 'system glass stays out of LINE');
+assert.match(chatCss, /\.chat-device-screen \.chat-app-navigation\s*\{[\s\S]*?display:\s*grid;/, 'header uses 3-column grid to prevent overlap');
 assert.match(chatWindow, /new ResizeObserver\(update\)/, 'composer dock height is measured dynamically via ResizeObserver');
 assert.match(chatWindow, /pointerRafRef\.current = window\.requestAnimationFrame/, 'pointer move updates are rAF throttled');
 assert.match(chatCss, /\.chat-camera-topbar[\s\S]*?padding:\s*60px/, 'camera modal respects top safe area');

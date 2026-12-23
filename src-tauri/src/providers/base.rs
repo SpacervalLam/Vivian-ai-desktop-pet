@@ -218,11 +218,38 @@ pub struct ToolDefinition {
 ///
 /// Character dialogue keeps its voice model even for long inputs and tool calls.
 /// Missing routes fall back to the main provider, including existing configurations.
-pub const TASK_COMPANION: &str = "companion";
+pub const TASK_DIALOGUE: &str = "dialogue";
 
 /// Complex workspace execution. Work-model overrides apply only to this task;
 /// companion speech and read-only reasoning plans keep their own routes.
 pub const TASK_WORK_AGENT: &str = "work_agent";
+pub const TASK_COMPUTER_USE: &str = "computer_use";
+
+/// Route the decision that consumes a desktop receipt, including mixed tool batches.
+pub fn task_after_tools<'a, 'b>(default: &'a str, previous: &str, names: impl Iterator<Item = &'b str>) -> &'a str {
+    for name in names {
+        match name {
+            "computer_state" | "computer_action" => return TASK_COMPUTER_USE,
+            // Paging a truncated window list is still part of the same observation.
+            "read_spilled_result" if previous == TASK_COMPUTER_USE => return TASK_COMPUTER_USE,
+            _ => {}
+        }
+    }
+    default
+}
+
+#[test]
+fn computer_use_routes_only_desktop_batches_in_both_modes() {
+    for default in ["reasoning", TASK_WORK_AGENT] {
+        for tool in ["computer_state", "computer_action"] {
+            assert_eq!(task_after_tools(default, default, ["read_file", tool].into_iter()), TASK_COMPUTER_USE);
+        }
+        assert_eq!(task_after_tools(default, TASK_COMPUTER_USE, ["read_spilled_result"].into_iter()), TASK_COMPUTER_USE);
+        assert_eq!(task_after_tools(default, default, ["read_spilled_result"].into_iter()), default);
+        assert_eq!(task_after_tools(default, TASK_COMPUTER_USE, ["read_file"].into_iter()), default);
+        assert_eq!(task_after_tools(default, default, std::iter::empty()), default);
+    }
+}
 
 /// 不包含 `previous_response_id`:Vivian 已有完整记忆架构(MemoryManager +
 /// TimeStampedMemory + ConsolidationPipeline),Brain 每轮传完整 messages,
@@ -400,6 +427,8 @@ pub trait BaseProvider: Send + Sync {
         json_schema: Option<Value>,
     ) -> VivianResult<tokio::sync::mpsc::Receiver<StreamEvent>>;
     fn get_model(&self) -> &str;
+    /// Stable wire protocol identifier; endpoints and model IDs are scoped separately.
+    fn compatibility_protocol(&self) -> &str { "custom" }
     fn get_endpoint(&self) -> &str {
         ""
     }
@@ -904,6 +933,7 @@ impl ProviderBase {
                 );
             }
         }
+        super::compatibility::apply(self, &customization.provider_type, &customization.sampling(), &mut body);
         body
     }
 
@@ -983,11 +1013,12 @@ impl ProviderBase {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(
             format!(
-                "{}\0{}\0{}\0{:?}",
+                "{}\0{}\0{}\0{:?}\0{}",
                 self.base_url,
                 self.model,
                 prompt,
-                ProviderCallOptions::current()
+                ProviderCallOptions::current(),
+                super::compatibility::cache_tag()
             )
             .as_bytes(),
         );

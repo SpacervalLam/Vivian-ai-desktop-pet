@@ -21,6 +21,7 @@ pub mod perception;
 pub(crate) mod perception_runtime;
 pub mod environment_policy;
 pub mod interaction_guidance;
+pub mod media_semantics;
 pub mod topic_window;
 pub mod foreground_window;
 pub mod foreground_context;
@@ -58,6 +59,7 @@ use crate::config::WorldConfig;
 
 pub use events::{WorldEvent, WorldEventDetector, WorldEventKind};
 pub use foreground_context::ForegroundWindowSnapshot;
+pub use media_semantics::{MediaKind, MediaVerdict};
 pub use music::{MusicSnapshot, MusicSource, PlaybackAction, PlaybackStatus};
 pub use network_status::{get_network_status, NetworkStatusSnapshot};
 pub use network_watch::subscribe_network_events;
@@ -192,6 +194,8 @@ pub struct WorldStateProvider {
     /// 缓存的音乐快照
     cached_music: RwLock<Option<MusicSnapshot>>,
     music_observed_at: std::sync::atomic::AtomicI64,
+    /// 媒体语义判别（音乐/视频/语音/直播/游戏），带规则 + LLM + 缓存 + 迟滞
+    media_semantics: Arc<media_semantics::MediaSemantics>,
     /// 音乐轮询循环是否已启动（幂等保护）
     music_polling_started: AtomicBool,
     /// 系统指标采集器（Mutex 保护可变 sysinfo 句柄）
@@ -239,6 +243,11 @@ impl WorldStateProvider {
             music_source: RwLock::new(None),
             cached_music: RwLock::new(None),
             music_observed_at: std::sync::atomic::AtomicI64::new(0),
+            media_semantics: Arc::new(media_semantics::MediaSemantics::new(
+                crate::utils::path::get_user_data_dir()
+                    .join("world")
+                    .join("media_semantics.json"),
+            )),
             music_polling_started: AtomicBool::new(false),
             system_collector: parking_lot::Mutex::new(SystemMetricsCollector::new()),
             cached_system: RwLock::new(None),
@@ -470,17 +479,27 @@ impl WorldStateProvider {
     pub async fn refresh_music(&self) {
         let source = self.music_source.read().clone();
         if let Some(src) = source {
-            match src.fetch().await {
-                Ok(snap) => {
-                    *self.cached_music.write() = snap;
-                    self.music_observed_at.store(chrono::Utc::now().timestamp(), Ordering::Release);
-                }
+            let (snapshot, failed) = match src.fetch().await {
+                Ok(snap) => (snap, false),
                 Err(e) => {
-                    *self.cached_music.write() = None;
-                    self.music_observed_at.store(0, Ordering::Release);
                     tracing::debug!("[WorldStateProvider] 音乐感知失败，保持未知: {}", e);
+                    (None, true)
                 }
+            };
+            *self.cached_music.write() = snapshot.clone();
+            if failed {
+                self.music_observed_at.store(0, Ordering::Release);
+            } else {
+                self.music_observed_at.store(chrono::Utc::now().timestamp(), Ordering::Release);
             }
+            // 判断当前媒体到底是不是音乐（来源/标题规则 → LLM 仲裁 → 缓存 + 迟滞）。
+            let allow_llm = self.config.read().allow_window_llm;
+            let foreground = self.environment.external_foreground();
+            let foreground_ref = foreground
+                .as_ref()
+                .map(|window| (window.process.as_str(), window.title.as_str()));
+            self.media_semantics
+                .observe(snapshot.as_ref(), foreground_ref, allow_llm);
         }
     }
 
@@ -490,7 +509,7 @@ impl WorldStateProvider {
     /// 事件触发时立即刷新；无事件时 30s 兜底刷新一次。
     /// 事件订阅失败则退化为 10s 轮询。
     /// 由 `AtomicBool` 保证幂等：多次调用只启动一个循环。
-    pub fn start_music_polling(self: &Arc<Self>) {
+    pub fn start_music_polling(self: &Arc<Self>, app: tauri::AppHandle) {
         if self
             .music_polling_started
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -506,6 +525,8 @@ impl WorldStateProvider {
             return;
         }
 
+        // 媒体判别结果变化时通过 app.emit("media:classified", verdict) 通知前端律动门控。
+        self.media_semantics.set_app(app);
         let provider = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             tracing::info!("[MusicWatch] 后台音乐事件监听已启动");
@@ -716,9 +737,20 @@ impl WorldStateProvider {
         self.start_attention_sampler();
     }
 
-    /// 注入模型路由：只用于「没见过的应用」的一次性语义标注，不参与每次采样。
+    /// 注入模型路由：只用于「判不出来的应用/媒体」的一次性语义标注，不参与每次采样。
     pub fn set_attention_router(&self, router: crate::providers::ModelRouter) {
+        self.media_semantics.set_router(router.clone());
         self.attention.set_router(router);
+    }
+
+    /// 当前媒体语义判别（音乐/视频/语音/直播/游戏/未知）。
+    pub fn media_verdict(&self) -> MediaVerdict {
+        self.media_semantics.verdict()
+    }
+
+    /// 媒体语义判别器访问入口（供对话/陪伴反馈按具体快照确认是否为音乐）。
+    pub fn media_semantics(&self) -> &Arc<media_semantics::MediaSemantics> {
+        &self.media_semantics
     }
 
     /// 当前用户注意力线索（桌宠巡游/倚靠的行为依据）。
@@ -754,6 +786,8 @@ impl WorldStateProvider {
         let provider = Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
             let cancel = crate::utils::cancel_token::cancel_token();
+            let mut last = None;
+            let mut published = 0;
             loop {
                 if cancel.is_cancelled() {
                     return;
@@ -766,10 +800,23 @@ impl WorldStateProvider {
                         .await
                         .unwrap_or(None);
                     if let Some(provider) = provider.upgrade() {
-                        provider
-                            .attention
-                            .observe_input_idle(idle, chrono::Utc::now().timestamp_millis());
+                        let now = chrono::Utc::now().timestamp_millis();
+                        provider.attention.observe_input_idle(idle, now);
+                        let cue = provider.attention.cue(now);
+                        let current = (cue.posture, cue.meeting);
+                        if last != Some(current) || now - published >= 20_000 {
+                            provider.environment.publish_attention(Some(current));
+                            published = now;
+                            last = Some(current);
+                        }
                     }
+                } else if let Some(provider) = provider.upgrade() {
+                    if last.take().is_some() {
+                        provider.attention.reset(chrono::Utc::now().timestamp_millis());
+                        provider.environment.publish_attention(None);
+                    }
+                } else {
+                    return;
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
@@ -786,8 +833,11 @@ impl WorldStateProvider {
 
     pub(crate) fn update_foreground_at(&self, window: ForegroundWindowSnapshot, at: i64) {
         let changed = self.environment.observe_foreground(window.clone(), at);
-        self.attention
-            .observe_foreground(&window.process, &window.title, window.pid, at);
+        let config = self.config.read();
+        if config.enable {
+            self.attention.observe_foreground(&window.process, &window.title, window.pid, at, config.allow_window_llm);
+        }
+        drop(config);
         if changed && window.pid != 0 && window.pid != std::process::id() {
             let listeners = self.foreground_listeners.read().clone();
             for listener in listeners.values() { listener(&window); }

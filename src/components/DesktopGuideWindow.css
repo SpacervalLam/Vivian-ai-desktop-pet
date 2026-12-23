@@ -1,0 +1,10 @@
+.desktop-guide { position: fixed; inset: 0; overflow: hidden; pointer-events: none; user-select: none; font: 600 14px/1.45 "Segoe UI", "Microsoft YaHei", sans-serif; color: #39241d; }
+.desktop-guide svg { position: absolute; stroke-linecap: round; stroke-linejoin: round; fill: none; filter: drop-shadow(0 2px 3px #31160755); }
+.guide-target { position: absolute; box-sizing: border-box; border-radius: 13px; border: 3px solid #ed7133; outline: 2px solid white; box-shadow: 0 2px 10px #42180060; animation: guide-pulse 1.6s ease-out infinite; }
+.desktop-guide aside { position: absolute; display: flex; align-items: center; padding: 10px 16px 12px; box-sizing: border-box; border: 1px solid #e8b28d; background: #fffaf3; border-radius: 22px; box-shadow: 0 4px 20px #38180036; }
+.guide-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.guide-copy header { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; font-size: 12px; color: #9e421d; }
+.guide-copy b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.guide-copy kbd { margin-left: auto; font: 11px/16px "Segoe UI", sans-serif; border: 1px solid #dbc5b3; color: #795b4b; padding: 0 5px; border-radius: 5px; }
+@keyframes guide-pulse { 0% { box-shadow: 0 0 0 0 #ed713388; } 100% { box-shadow: 0 0 0 12px transparent; } }
+@media (prefers-reduced-motion: reduce) { .desktop-guide * { animation: none; } }

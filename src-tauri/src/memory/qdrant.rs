@@ -119,6 +119,7 @@ impl QdrantClient {
         });
         let client = self.inner.client.clone();
         let headers = self.auth_header();
+        let base_url = self.inner.base_url.clone();
         self.block(async move {
             let resp = client
                 .put(&url)
@@ -128,11 +129,23 @@ impl QdrantClient {
                 .await
                 .map_err(|e| VivianError::Other(format!("创建集合失败: {e}")))?;
             if resp.status().is_success() || resp.status().as_u16() == 409 {
+                crate::providers::quota_alerts::clear_service_alert_global(&base_url, "qdrant");
                 Ok(())
             } else {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if status.as_u16() != 404 {
+                    crate::providers::quota_alerts::record_service_http_error_global(
+                        &base_url,
+                        "qdrant",
+                        "qdrant",
+                        status.as_u16(),
+                        &body,
+                    );
+                }
                 Err(VivianError::Other(format!(
                     "创建集合失败: HTTP {}",
-                    resp.status()
+                    status
                 )))
             }
         })
@@ -184,6 +197,7 @@ impl QdrantClient {
         let body = serde_json::json!({ "points": points_json });
         let client = self.inner.client.clone();
         let headers = self.auth_header();
+        let base_url = self.inner.base_url.clone();
         self.block(async move {
             let resp = client
                 .put(&url)
@@ -193,11 +207,23 @@ impl QdrantClient {
                 .await
                 .map_err(|e| VivianError::Other(format!("upsert 向量失败: {e}")))?;
             if resp.status().is_success() {
+                crate::providers::quota_alerts::clear_service_alert_global(&base_url, "qdrant");
                 Ok(())
             } else {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if status.as_u16() != 404 {
+                    crate::providers::quota_alerts::record_service_http_error_global(
+                        &base_url,
+                        "qdrant",
+                        "qdrant",
+                        status.as_u16(),
+                        &body,
+                    );
+                }
                 Err(VivianError::Other(format!(
                     "upsert 向量失败: HTTP {}",
-                    resp.status()
+                    status
                 )))
             }
         })
@@ -225,6 +251,7 @@ impl QdrantClient {
         }
         let client = self.inner.client.clone();
         let headers = self.auth_header();
+        let base_url = self.inner.base_url.clone();
         self.block(async move {
             let resp = client
                 .post(&url)
@@ -233,6 +260,24 @@ impl QdrantClient {
                 .send()
                 .await
                 .map_err(|e| VivianError::Other(format!("向量检索失败: {e}")))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let err_body = resp.text().await.unwrap_or_default();
+                if status.as_u16() != 404 {
+                    crate::providers::quota_alerts::record_service_http_error_global(
+                        &base_url,
+                        "qdrant",
+                        "qdrant",
+                        status.as_u16(),
+                        &err_body,
+                    );
+                }
+                return Err(VivianError::Other(format!(
+                    "向量检索失败: HTTP {}",
+                    status
+                )));
+            }
+            crate::providers::quota_alerts::clear_service_alert_global(&base_url, "qdrant");
             let json: serde_json::Value = resp.json().await.map_err(|e| {
                 VivianError::Other(format!("解析检索响应失败: {e}"))
             })?;
@@ -265,6 +310,7 @@ impl QdrantClient {
         let body = serde_json::json!({ "points": ids });
         let client = self.inner.client.clone();
         let headers = self.auth_header();
+        let base_url = self.inner.base_url.clone();
         self.block(async move {
             let resp = client
                 .post(&url)
@@ -274,11 +320,23 @@ impl QdrantClient {
                 .await
                 .map_err(|e| VivianError::Other(format!("删除向量失败: {e}")))?;
             if resp.status().is_success() {
+                crate::providers::quota_alerts::clear_service_alert_global(&base_url, "qdrant");
                 Ok(())
             } else {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if status.as_u16() != 404 {
+                    crate::providers::quota_alerts::record_service_http_error_global(
+                        &base_url,
+                        "qdrant",
+                        "qdrant",
+                        status.as_u16(),
+                        &body,
+                    );
+                }
                 Err(VivianError::Other(format!(
                     "删除向量失败: HTTP {}",
-                    resp.status()
+                    status
                 )))
             }
         })
@@ -293,6 +351,7 @@ impl QdrantClient {
         let body = serde_json::json!({ "filter": {} });
         let client = self.inner.client.clone();
         let headers = self.auth_header();
+        let base_url = self.inner.base_url.clone();
         self.block(async move {
             let resp = client
                 .post(&url)
@@ -302,11 +361,23 @@ impl QdrantClient {
                 .await
                 .map_err(|e| VivianError::Other(format!("清空向量失败: {e}")))?;
             if resp.status().is_success() {
+                crate::providers::quota_alerts::clear_service_alert_global(&base_url, "qdrant");
                 Ok(())
             } else {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if status.as_u16() != 404 {
+                    crate::providers::quota_alerts::record_service_http_error_global(
+                        &base_url,
+                        "qdrant",
+                        "qdrant",
+                        status.as_u16(),
+                        &body,
+                    );
+                }
                 Err(VivianError::Other(format!(
                     "清空向量失败: HTTP {}",
-                    resp.status()
+                    status
                 )))
             }
         })

@@ -71,7 +71,7 @@ mod imp {
 
     /// 事件回调与监视任务共享的状态（Arc 包裹，跨线程访问）。
     struct WinrtShared {
-        event_tx: broadcast::Sender<AsrEvent>,
+        event_tx: parking_lot::RwLock<broadcast::Sender<AsrEvent>>,
         last_speech_ms: AtomicU64,
         user_stop: AtomicBool,
         needs_restart: AtomicBool,
@@ -82,6 +82,10 @@ mod imp {
     impl WinrtShared {
         fn touch(&self) {
             self.last_speech_ms.store(now_ms(), Ordering::SeqCst);
+        }
+
+        fn send(&self, event: AsrEvent) {
+            let _ = self.event_tx.read().send(event);
         }
     }
 
@@ -169,18 +173,65 @@ mod imp {
         fn compile_constraints(
             &self,
             recognizer: &SpeechRecognizer,
-        ) -> windows::core::Result<()> {
+        ) -> VivianResult<()> {
             // windows 0.58: Create 只接受 2 个参数（scenario, topichint）
             let dictation = SpeechRecognitionTopicConstraint::Create(
                 SpeechRecognitionScenario::Dictation,
                 &HSTRING::new(),
-            )?;
-            recognizer.Constraints()?.Append(&dictation)?;
-            let op = recognizer.CompileConstraintsAsync()?;
+            )
+            .map_err(|e| diagnose_winrt_error(&e, "创建听写约束"))?;
+            recognizer
+                .Constraints()
+                .map_err(|e| diagnose_winrt_error(&e, "读取约束列表"))?
+                .Append(&dictation)
+                .map_err(|e| diagnose_winrt_error(&e, "添加听写约束"))?;
+            let op = recognizer
+                .CompileConstraintsAsync()
+                .map_err(|e| diagnose_winrt_error(&e, "启动约束编译"))?;
             // 阻塞等待编译完成（windows 0.58 IAsyncOperation 未实现 Future，用 .get()）
-            op.get()?;
+            let result = op
+                .get()
+                .map_err(|e| diagnose_winrt_error(&e, "约束编译"))?;
+            let status = result
+                .Status()
+                .map_err(|e| diagnose_winrt_error(&e, "读取约束编译状态"))?;
+            if status != SpeechRecognitionResultStatus::Success {
+                return Err(VivianError::Speech(describe_recognition_status(
+                    status,
+                    "WinRT 约束编译失败",
+                )));
+            }
             Ok(())
         }
+    }
+
+    /// 将 WinRT `SpeechRecognitionResultStatus` 转换为可读中文诊断。
+    fn describe_recognition_status(status: SpeechRecognitionResultStatus, context: &str) -> String {
+        let hint = match status {
+            SpeechRecognitionResultStatus::TopicLanguageNotSupported => {
+                "当前识别语言不受 Windows 语音识别支持，请在「Windows 设置 → 时间和语言 → 语言」中安装对应语言包，或切换其他 ASR 引擎。"
+            }
+            SpeechRecognitionResultStatus::GrammarLanguageMismatch => {
+                "语音语法与识别器语言不匹配。"
+            }
+            SpeechRecognitionResultStatus::GrammarCompilationFailure => {
+                "语音识别语法编译失败。"
+            }
+            SpeechRecognitionResultStatus::AudioQualityFailure => {
+                "麦克风音频质量不足（无声音或噪声过大），请检查系统默认麦克风和输入音量。"
+            }
+            SpeechRecognitionResultStatus::MicrophoneUnavailable => {
+                "麦克风不可用，请检查麦克风连接、系统默认输入设备及隐私权限。"
+            }
+            SpeechRecognitionResultStatus::NetworkFailure => {
+                "网络连接失败，Windows 联机语音识别需要连接 Microsoft 语音服务。"
+            }
+            SpeechRecognitionResultStatus::TimeoutExceeded => "语音识别超时。",
+            SpeechRecognitionResultStatus::PauseLimitExceeded => "停顿时间过长，识别已结束。",
+            SpeechRecognitionResultStatus::UserCanceled => "识别已取消。",
+            _ => "语音识别未返回有效结果，请检查「Windows 设置 → 隐私和安全性 → 语音」中是否开启「联机语音识别」。",
+        };
+        format!("{context}（{status:?}）：{hint}")
     }
 
     /// 将 `windows::core::Error` 转换为带可执行修复建议的 `VivianError`。
@@ -213,8 +264,11 @@ mod imp {
             0x80070002 => "未找到所选语言的语音识别语言包，请在「Windows 设置 → 时间和语言 → 语言」中安装对应语言的语音包。".to_string(),
             // REGDB_E_CLASSNOTREGISTERED —— Speech 运行时未注册
             0x80040154 => "Windows Speech 运行时未注册，请检查 Windows Speech 服务是否正常运行（services.msc）。".to_string(),
+            // SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED —— Windows「联机语音识别」未开启
+            0x80045509 => "Windows 联机语音识别未开启（未接受语音隐私策略）。\n\
+                 请在「Windows 设置 → 隐私和安全性 → 语音」中打开「联机语音识别」，或在设置中切换到 Whisper / 云端 ASR 引擎。".to_string(),
             // SPERR_AUDIO_ALREADY_STARTED —— 会话已在运行，非致命
-            0x80045509 => "音频会话已在运行（非致命，可忽略）。".to_string(),
+            0x8004501D => "音频会话已在运行（非致命，可忽略）。".to_string(),
             _ => format!("未知 WinRT 语音错误。HRESULT={}。", hr_hex),
         };
 
@@ -246,7 +300,7 @@ mod imp {
                 tracing::error!("WinRT 编译约束失败: {e}");
                 self.available = false;
                 let _ = recognizer.Close();
-                return Err(diagnose_winrt_error(&e, "约束编译"));
+                return Err(e);
             }
 
             // 3. 获取持续识别会话
@@ -266,7 +320,7 @@ mod imp {
                 .clone()
                 .unwrap_or_else(|| broadcast::channel(1).0);
             let shared = Arc::new(WinrtShared {
-                event_tx,
+                event_tx: parking_lot::RwLock::new(event_tx),
                 last_speech_ms: AtomicU64::new(0),
                 user_stop: AtomicBool::new(false),
                 needs_restart: AtomicBool::new(false),
@@ -287,18 +341,19 @@ mod imp {
                 };
                 shared_r.touch();
                 let result = args.Result()?;
-                if result.Status()? == SpeechRecognitionResultStatus::Success {
+                let status = result.Status()?;
+                if status == SpeechRecognitionResultStatus::Success {
                     let text = result.Text()?.to_string();
                     if !text.is_empty() {
                         let conf = result.Confidence().map(map_confidence).unwrap_or(0.5);
-                        let _ = shared_r
-                            .event_tx
-                            .send(AsrEvent::final_result(text, conf));
+                        shared_r.send(AsrEvent::final_result(text, conf));
                     }
+                } else {
+                    tracing::warn!("WinRT 识别结果非成功状态: {:?}", status);
                 }
                 Ok(())
             }));
-            let _result_token = match result_token {
+            let result_token = match result_token {
                 Ok(t) => Some(t),
                 Err(e) => {
                     tracing::error!("注册 ResultGenerated 失败: {e}");
@@ -308,22 +363,41 @@ mod imp {
                 }
             };
 
-            // 6. 注册 Completed → 自动重启 / 停止
+            // 6. 注册 Completed → 自动重启 / 停止 / 错误上报
             let shared_c = shared.clone();
             let completed_token = session.Completed(&TypedEventHandler::<
                 SpeechContinuousRecognitionSession,
                 SpeechContinuousRecognitionCompletedEventArgs,
-            >::new(move |_sender, _args| {
-                tracing::info!("WinRT 会话结束");
+            >::new(move |_sender, args| {
+                let status = args.as_ref().and_then(|a| a.Status().ok());
+                tracing::info!("WinRT 会话结束: status={:?}", status);
                 shared_c.is_running.store(false, Ordering::SeqCst);
-                if !shared_c.user_stop.load(Ordering::SeqCst) {
-                    tracing::warn!("检测到非正常结束，标记需要自动重启");
+                let fatal_status = status.filter(|s| {
+                    matches!(
+                        *s,
+                        SpeechRecognitionResultStatus::TopicLanguageNotSupported
+                            | SpeechRecognitionResultStatus::GrammarLanguageMismatch
+                            | SpeechRecognitionResultStatus::GrammarCompilationFailure
+                            | SpeechRecognitionResultStatus::AudioQualityFailure
+                            | SpeechRecognitionResultStatus::MicrophoneUnavailable
+                            | SpeechRecognitionResultStatus::NetworkFailure
+                    )
+                });
+                if let Some(err_status) = fatal_status {
+                    shared_c.user_stop.store(true, Ordering::SeqCst);
+                    shared_c.needs_restart.store(false, Ordering::SeqCst);
+                    shared_c.send(AsrEvent::error(describe_recognition_status(
+                        err_status,
+                        "WinRT 语音识别中断",
+                    )));
+                } else if !shared_c.user_stop.load(Ordering::SeqCst) {
+                    tracing::warn!("检测到非正常结束 ({:?})，标记需要自动重启", status);
                     shared_c.needs_restart.store(true, Ordering::SeqCst);
                 }
-                let _ = shared_c.event_tx.send(AsrEvent::Stopped);
+                shared_c.send(AsrEvent::Stopped);
                 Ok(())
             }));
-            let _completed_token = match completed_token {
+            let completed_token = match completed_token {
                 Ok(t) => Some(t),
                 Err(e) => {
                     tracing::error!("注册 Completed 失败: {e}");
@@ -347,11 +421,11 @@ mod imp {
                 let hyp = args.Hypothesis()?;
                 let text = hyp.Text()?.to_string();
                 if !text.is_empty() {
-                    let _ = shared_h.event_tx.send(AsrEvent::partial(text));
+                    shared_h.send(AsrEvent::partial(text));
                 }
                 Ok(())
             }));
-            let _hypothesis_token = match hypothesis_token {
+            let hypothesis_token = match hypothesis_token {
                 Ok(t) => Some(t),
                 Err(e) => {
                     tracing::error!("注册 HypothesisGenerated 失败: {e}");
@@ -372,6 +446,9 @@ mod imp {
             self.recognizer = Some(recognizer);
             self.session = Some(session);
             self.shared = Some(shared);
+            self.result_token = result_token;
+            self.completed_token = completed_token;
+            self.hypothesis_token = hypothesis_token;
             tracing::info!("WinRT 语音引擎初始化完成: 语言={}", self.config.language);
             Ok(true)
         }
@@ -382,12 +459,15 @@ mod imp {
                     "WinRT 后端不可用".to_string(),
                 ));
             }
-            if self.is_running {
-                return Ok(());
-            }
             let shared = self.shared.as_ref().ok_or_else(|| {
                 VivianError::Speech("WinRT 后端未初始化".to_string())
             })?;
+            // 以 shared.is_running 为准，避免静默超时或 Completed 回调停止后 self.is_running 残留 true 导致空转
+            if shared.is_running.load(Ordering::SeqCst) {
+                self.is_running = true;
+                return Ok(());
+            }
+            self.is_running = false;
             shared.user_stop.store(false, Ordering::SeqCst);
             shared.needs_restart.store(false, Ordering::SeqCst);
             shared.last_speech_ms.store(0, Ordering::SeqCst);
@@ -398,25 +478,22 @@ mod imp {
             match session.StartAsync() {
                 Ok(action) => {
                     if let Err(e) = action.get() {
-                        // 0x80045509 (SPERR_AUDIO_ALREADY_STARTED) 表示会话已运行，视为成功
-                        let msg = format!("{e}");
-                        if msg.contains("0x80045509") {
+                        let hr_u = e.code().0 as u32;
+                        // 0x8004501D (SPERR_AUDIO_ALREADY_STARTED) 表示音频会话已在运行，可继续复用；
+                        // 0x80045509 是 SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED（联机语音识别未开），必须报错提示用户！
+                        if hr_u == 0x8004501D {
                             tracing::warn!("WinRT 会话已在运行: {e}");
                         } else {
-                            return Err(VivianError::Speech(format!(
-                                "StartAsync 失败: {e}"
-                            )));
+                            return Err(diagnose_winrt_error(&e, "启动持续识别"));
                         }
                     }
                     self.is_running = true;
                     shared.is_running.store(true, Ordering::SeqCst);
-                    let _ = shared.event_tx.send(AsrEvent::Started);
+                    shared.send(AsrEvent::Started);
                     tracing::info!("WinRT 持续识别已启动");
                 }
                 Err(e) => {
-                    return Err(VivianError::Speech(format!(
-                        "StartAsync 创建失败: {e}"
-                    )));
+                    return Err(diagnose_winrt_error(&e, "创建 StartAsync"));
                 }
             }
             Ok(())
@@ -441,7 +518,7 @@ mod imp {
                     tracing::warn!("StopAsync 调用失败（可忽略）");
                 }
             }
-            let _ = shared.event_tx.send(AsrEvent::Stopped);
+            shared.send(AsrEvent::Stopped);
             tracing::info!("WinRT 持续识别已停止");
             Ok(())
         }
@@ -501,6 +578,9 @@ mod imp {
         }
 
         fn set_event_sender(&mut self, sender: broadcast::Sender<AsrEvent>) {
+            if let Some(shared) = &self.shared {
+                *shared.event_tx.write() = sender.clone();
+            }
             self.event_tx = Some(sender);
         }
     }
@@ -534,7 +614,7 @@ mod imp {
                         if let Ok(action) = session.StopAsync() {
                             let _ = action.get();
                         }
-                        let _ = shared.event_tx.send(AsrEvent::Stopped);
+                        shared.send(AsrEvent::Stopped);
                     }
                 }
             }
@@ -548,19 +628,19 @@ mod imp {
                     Ok(action) => match action.get() {
                         Ok(()) => {
                             shared.is_running.store(true, Ordering::SeqCst);
-                            let _ = shared.event_tx.send(AsrEvent::Started);
+                            shared.send(AsrEvent::Started);
                             tracing::info!("WinRT 会话已自动重启");
                         }
                         Err(e) => {
-                            let _ = shared
-                                .event_tx
-                                .send(AsrEvent::error(format!("自动重启失败: {e}")));
+                            shared.send(AsrEvent::error(
+                                diagnose_winrt_error(&e, "自动重启持续识别").to_string(),
+                            ));
                         }
                     },
                     Err(e) => {
-                        let _ = shared
-                            .event_tx
-                            .send(AsrEvent::error(format!("StartAsync 创建失败: {e}")));
+                        shared.send(AsrEvent::error(
+                            diagnose_winrt_error(&e, "创建重启 StartAsync").to_string(),
+                        ));
                     }
                 }
             }

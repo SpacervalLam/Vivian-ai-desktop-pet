@@ -2,6 +2,8 @@
 
 mod catalog;
 mod payload;
+#[cfg(windows)]
+mod speech_trust;
 
 use catalog::{
     download_character_pack, fetch_github_characters, fetch_remote_character_icon,
@@ -103,6 +105,8 @@ enum ClientCommand {
         current: String,
     },
     StartInstall {
+        #[serde(default)]
+        approve_speech: bool,
         install_dir: String,
         characters: Vec<SelectedCharacter>,
         resources: Vec<SelectedItem>,
@@ -153,6 +157,7 @@ struct InitialResourceState {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InitPayload {
+    speech_approval_needed: bool,
     version: String,
     product_name: String,
     github_repo: String,
@@ -266,6 +271,10 @@ fn build_init_payload(
     let (free_bytes, existing_install) = dir_state(&install_dir);
 
     InitPayload {
+        #[cfg(windows)]
+        speech_approval_needed: !preview_mode && speech_trust::needs_approval(),
+        #[cfg(not(windows))]
+        speech_approval_needed: false,
         version: meta.version.clone(),
         product_name: meta.product_name.clone(),
         github_repo: meta.github_repo.clone(),
@@ -363,9 +372,65 @@ fn app_running() -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn app_running() -> bool {
-    false
+/// Ask the installed Tauri windows to close so Vivian can flush pending work
+/// and stop its recovery supervisor. Never close a same-name app in another folder.
+#[cfg(windows)]
+fn request_app_close(executable: &Path) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::{
+        core::{BOOL, PWSTR},
+        Win32::{
+            Foundation::{CloseHandle, HWND, LPARAM, WPARAM},
+            System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+            },
+        },
+    };
+    struct Target {
+        exe: PathBuf,
+        requested: bool,
+    }
+    unsafe extern "system" fn visit(window: HWND, param: LPARAM) -> BOOL {
+        let mut class = [0; 64];
+        let len = GetClassNameW(window, &mut class);
+        if len <= 0 || !class[..len as usize].iter().copied().eq("Tauri Window".encode_utf16()) {
+            return BOOL(1);
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return BOOL(1);
+        };
+        let mut path = vec![0; 32768];
+        let mut len = path.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len,
+        );
+        let _ = CloseHandle(process);
+        // EnumWindows calls us synchronously while target is alive.
+        let target = &mut *(param.0 as *mut Target);
+        if result.is_ok() {
+            let exe = std::ffi::OsString::from_wide(&path[..len as usize]);
+            if fs::canonicalize(exe).ok().as_ref() == Some(&target.exe)
+                && PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+            {
+                target.requested = true;
+            }
+        }
+        BOOL(1)
+    }
+    let Ok(exe) = fs::canonicalize(executable) else {
+        return false;
+    };
+    let mut target = Target { exe, requested: false };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM((&mut target as *mut Target) as isize));
+    }
+    target.requested
 }
 
 fn spawn_github_scan(repo: String, proxy: EventLoopProxy<UserEvent>) {
@@ -473,6 +538,7 @@ impl Drop for TempDirGuard {
 fn spawn_install_worker(
     payload: Option<Arc<EmbeddedPayload>>,
     meta: Arc<InstallerMetadata>,
+    approve_speech: bool,
     install_dir: String,
     characters: Vec<SelectedCharacter>,
     resources: Vec<SelectedItem>,
@@ -529,11 +595,6 @@ fn spawn_install_worker(
                 );
                 return;
             }
-        }
-
-        if app_running() {
-            send_error(&proxy, "app_running", serde_json::json!({}), None, &install_dir);
-            return;
         }
 
         let payload_bytes = payload.as_ref().map(|p| p.nsis_len).unwrap_or(0);
@@ -735,7 +796,43 @@ fn spawn_install_worker(
             res_switches.push((spec.switch_name.clone(), chosen));
         }
 
-        let raw_args = format_nsis_external_starters_args(&install_dir, &res_switches);
+        if cancel.load(Ordering::SeqCst) {
+            send_canceled(&proxy, &install_dir);
+            return;
+        }
+        #[cfg(windows)]
+        let skip_speech = speech_trust::needs_approval() && (!approve_speech || {
+            send_progress(&proxy, None, "speechApproval", true, None);
+            !speech_trust::request_approval()
+        });
+        #[cfg(not(windows))]
+        let skip_speech = { let _ = approve_speech; false };
+        if cancel.load(Ordering::SeqCst) {
+            send_canceled(&proxy, &install_dir);
+            return;
+        }
+        #[cfg(windows)]
+        if app_running() {
+            send_progress(&proxy, None, "closing", true, None);
+            if request_app_close(&Path::new(&install_dir).join("vivian.exe")) {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < deadline && app_running() {
+                    if cancel.load(Ordering::SeqCst) {
+                        send_canceled(&proxy, &install_dir);
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(500));
+                }
+            }
+            if app_running() {
+                send_error(&proxy, "app_running", serde_json::json!({}), None, &install_dir);
+                return;
+            }
+        }
+        let mut raw_args = format_nsis_external_starters_args(&install_dir, &res_switches);
+        if skip_speech {
+            raw_args.insert_str(0, "/SKIPVIVIANSPEECH ");
+        }
 
         // Stage 3: Run NSIS silently (indeterminate bar).
         send_progress(&proxy, None, "installing", true, None);
@@ -760,7 +857,7 @@ fn spawn_install_worker(
                 send_event(
                     &proxy,
                     "installComplete",
-                    serde_json::json!({ "installDir": install_dir, "previewMode": false }),
+                    serde_json::json!({ "installDir": install_dir, "previewMode": false, "speechSkipped": skip_speech }),
                 );
             }
             Ok(NsisRun::Finished(code)) => {
@@ -810,6 +907,8 @@ fn report_startup_error(message: &str) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    speech_trust::handle_elevated_entry();
     let embedded = read_embedded_payload().map(Arc::new);
 
     // Preserve full silent CLI compatibility (`/S /VIVIAN ... /D=...`).
@@ -1162,6 +1261,7 @@ fn main() {
                         });
                     }
                     ClientCommand::StartInstall {
+                        approve_speech,
                         install_dir,
                         characters,
                         resources,
@@ -1175,6 +1275,7 @@ fn main() {
                         spawn_install_worker(
                             embedded.clone(),
                             Arc::clone(&meta),
+                            approve_speech,
                             install_dir,
                             characters,
                             resources,
@@ -1223,18 +1324,47 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn close_request_targets_only_our_test_executable() {
+        use windows::{core::w, Win32::{Foundation::{HWND, LPARAM, LRESULT, WPARAM}, UI::WindowsAndMessaging::*}};
+        unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        let exe = std::env::current_exe().unwrap();
+        unsafe {
+            let class = WNDCLASSW {
+                lpszClassName: w!("Tauri Window"),
+                lpfnWndProc: Some(proc),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(), class.lpszClassName, w!("Setup unit test"),
+                WINDOW_STYLE::default(), 0, 0, 1, 1, None, None, None, None,
+            ).unwrap();
+            let mut msg = MSG::default();
+            assert!(!request_app_close(&exe.with_extension("missing")));
+            assert!(!PeekMessageW(&mut msg, Some(hwnd), WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
+            assert!(request_app_close(&exe));
+            assert!(PeekMessageW(&mut msg, Some(hwnd), WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool());
+            DestroyWindow(hwnd).unwrap();
+            UnregisterClassW(class.lpszClassName, None).unwrap();
+        }
+    }
+
     #[test]
     fn reads_install_messages_from_webview() {
         let start = r#"{"cmd":"startInstall","installDir":"G:\\Some Folder\\Vivian","characters":[{"id":"nana","name":"Nana","path":"Nana.zip","sizeBytes":123}],"resources":[]}"#;
         assert!(matches!(
             serde_json::from_str::<ClientCommand>(start).unwrap(),
-            ClientCommand::StartInstall { install_dir, characters, .. }
+            ClientCommand::StartInstall { install_dir, characters, approve_speech: false, .. }
                 if install_dir == r"G:\Some Folder\Vivian" && characters[0].id == "nana"
         ));
-        let remote_start = r#"{"cmd":"startInstall","installDir":"G:\\Vivian","characters":[{"id":"my-cat","name":"My Cat","downloadUrl":"https://github.com/SpacervalLam/Vivian-ai-desktop-pet/releases/download/v1.0.19/Vivian-character-my-cat-1.0.0.zip","sizeBytes":2048}],"resources":[]}"#;
+        let remote_start = r#"{"cmd":"startInstall","approveSpeech":true,"installDir":"G:\\Vivian","characters":[{"id":"my-cat","name":"My Cat","downloadUrl":"https://github.com/SpacervalLam/Vivian-ai-desktop-pet/releases/download/v1.0.19/Vivian-character-my-cat-1.0.0.zip","sizeBytes":2048}],"resources":[]}"#;
         assert!(matches!(
             serde_json::from_str::<ClientCommand>(remote_start).unwrap(),
-            ClientCommand::StartInstall { characters, .. }
+            ClientCommand::StartInstall { characters, approve_speech: true, .. }
                 if characters[0].id == "my-cat" && characters[0].path.is_none() && characters[0].download_url.is_some()
         ));
     }

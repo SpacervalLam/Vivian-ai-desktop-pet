@@ -140,7 +140,7 @@ impl Runnable for CompanionContextGather {
                     Role::Conversation => (false, false, false, String::new()),
                     Role::Clarify { continues_task } => (false, continues_task, true, String::new()),
                     Role::FollowUp => (false, true, false, String::new()),
-                    Role::Execute { task, continues_task, .. } => (true, continues_task, false, task),
+                    Role::Guide { task, continues_task } | Role::Execute { task, continues_task, .. } => (true, continues_task, false, task),
                 };
                 ResolvedTurn { action, continues_task, needs_clarification, task,
                     execution_actor: (action || continues_task || needs_clarification).then(|| character.clone()) }

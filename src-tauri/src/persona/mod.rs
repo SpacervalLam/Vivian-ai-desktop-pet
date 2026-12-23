@@ -739,7 +739,8 @@ impl PersonaEngine {
     /// 根据亲密度与小时生成风格约束 prompt（兼容旧调用方）
     ///
     /// 内部基于 hour/intimacy 构造 SceneContext，调用 select_scene + get_style_block
-    pub fn build_style_prompt(&self, intimacy: f64, hour: u32) -> String {
+    /// Update and return the active scene mode without rendering a style block.
+    pub fn select_scene_mode(&self, intimacy: f64, hour: u32) -> SceneMode {
         let ctx = SceneContext {
             hour: Some(hour),
             intimacy: Some(intimacy),
@@ -748,7 +749,11 @@ impl PersonaEngine {
             dominant_emotion: None,
             need_pressure: None,
         };
-        let mode = self.select_scene("", Some(&ctx), None);
+        self.select_scene("", Some(&ctx), None)
+    }
+
+    pub fn build_style_prompt(&self, intimacy: f64, hour: u32) -> String {
+        let mode = self.select_scene_mode(intimacy, hour);
         self.get_style_block(Some(mode))
     }
 

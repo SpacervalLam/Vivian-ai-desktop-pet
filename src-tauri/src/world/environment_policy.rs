@@ -215,6 +215,48 @@ pub struct ScenePolicy {
     suppressed_until: f64,
 }
 
+/// Ignore brief detours (e.g. editor -> documentation -> editor). Unknown
+/// samples break continuity and a sampling gap never implies sustained activity.
+#[derive(Default)]
+pub(super) struct ActivityTransition {
+    pub current: String,
+    candidate: Option<(String, f64, f64)>,
+}
+
+impl ActivityTransition {
+    pub fn update(&mut self, category: Option<String>, now: f64) -> Option<String> {
+        let Some(next) = category else {
+            self.candidate = None;
+            return None;
+        };
+        if self.current.is_empty() || next == self.current {
+            self.current = next;
+            self.candidate = None;
+            return None;
+        }
+        if let Some((pending, since, last)) = &mut self.candidate {
+            if pending == &next && (0.0..=25.0).contains(&(now - *last)) {
+                *last = now;
+                if now - *since < 30.0 { return None; }
+                self.candidate = None;
+                return Some(std::mem::replace(&mut self.current, next));
+            }
+        }
+        self.candidate = Some((next, now, now));
+        None
+    }
+}
+
+#[test]
+fn activity_detours_and_sampling_gaps_do_not_generate_plans() {
+    let mut activity = ActivityTransition::default();
+    for (time, app) in [(0, "edit"), (10, "web"), (20, "edit"), (30, "web"), (90, "web"), (105, "web")] {
+        assert!(activity.update(Some(app.into()), time as f64).is_none());
+    }
+    assert_eq!(activity.update(Some("web".into()), 120.0).as_deref(), Some("edit"));
+    assert!(activity.update(Some("web".into()), 130.0).is_none());
+}
+
 impl ScenePolicy {
     pub fn cancel_pending(&mut self) { self.pending = None; }
     pub fn pending_listener(&self) -> Option<&str> { self.pending.as_ref().map(|pending| pending.listener_id.as_str()) }

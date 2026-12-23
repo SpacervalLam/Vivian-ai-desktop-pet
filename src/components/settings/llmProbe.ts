@@ -9,6 +9,14 @@ export interface ProbeResult {
   error?: string; elapsedMs?: number; reply?: string;
   errorKind?: 'region' | 'quota'; retrySeconds?: number;
 }
+export function probeParams(t: ProbeTarget) {
+  return {
+    provider_type: t.providerType, model: t.model, api_key: t.apiKey,
+    reasoning: t.reasoning, reasoning_overrides: t.reasoningOverrides,
+    send_temperature: t.sendTemperature, send_max_tokens: t.sendMaxTokens,
+    endpoint: t.endpoint, api_secret: t.apiSecret, app_id: t.appId,
+  };
+}
 // Credentials are used only in memory for identity, never logged or persisted.
 const cooldowns = new Map<string, number>();
 export function probeIdentity(t: ProbeTarget): string {

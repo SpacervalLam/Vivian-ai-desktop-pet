@@ -449,7 +449,7 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
         (roster, room)
     };
     if plain_text {
-        if let Some(plan) = Plan::direct_chat(message, &roster) {
+        if let Some(plan) = Plan::joint_greeting(message, listeners).or_else(|| Plan::direct_chat(message, &roster)) {
             tracing::info!(utterance_id, ?listeners, "[SpokenTurn] direct chat");
             return plan;
         }
@@ -488,7 +488,7 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
         .with_temperature(0.0).with_max_tokens(1000).with_json_schema(json!({
             "type":"object","additionalProperties":false,
             "properties":{
-                "mode":{"type":"string","enum":["chat","discussion","roundtable","one","clarify","assigned","everyone"]},
+                "mode":{"type":"string","enum":["chat","discussion","roundtable","one","guide","clarify","assigned","everyone"]},
                 "speakers":{"type":"array","items":{"type":"string"}},
                 "assignments":{"type":"array","items":{
                     "type":"object","additionalProperties":false,
@@ -577,6 +577,7 @@ pub(crate) async fn send_spoken_turn(
         }
         Some(shared)
     }).flatten().and_then(|shared| SpokenAnalysis::start(shared, &message));
+    crate::desktop_guide::dismiss(app, None);
     let plan = plan_spoken_turn(state, &listeners, &message, visual_evidence, &user_id, plain_text).await;
     tracing::info!(utterance_id = user_id, responders = ?listeners.iter().filter(|id| plan.responds(id)).collect::<Vec<_>>(),
         assignment_ms = started.elapsed().as_millis() as u64, semantic_started = analysis.is_some(),
@@ -588,6 +589,7 @@ pub(crate) async fn send_spoken_turn(
     }
     let heard_replies = parking_lot::Mutex::new(Vec::new());
     let dispatch = crate::spoken_turn::dispatch(plan, |id, required, role| {
+        let guiding = matches!(role, crate::spoken_turn::Role::Guide { .. });
         let context = crate::spoken_turn::Context::new(user_id.clone(), id.clone(),
             uuid::Uuid::new_v4().to_string(), required, heard_replies.lock().clone(), role)
             .with_input(timestamp.timestamp_millis(), file_metadata.clone()).with_room(listeners.clone());
@@ -600,10 +602,13 @@ pub(crate) async fn send_spoken_turn(
             let user_id = context.user_id.clone();
             let _ = app.emit("chat:start", json!({"message":message,"stream_id":sid,"character_id":id,"channel":"broadcast","source":"spoken"}));
             tracing::info!(utterance_id = %user_id, stream_id = %sid, character = %id, "[SpokenTurn] response started");
-            let result = crate::spoken_turn::CURRENT.scope(context,
+            let response = crate::spoken_turn::CURRENT.scope(context,
                 crate::voice_diagnostics::scope_chat_since(sid.clone(), received_ms, Box::pin(send_message_stream_impl(
                     state, message.clone(), sid.clone(), Some(id.clone()), Some("broadcast".into()), None, metadata.clone(), app.clone(), visual_evidence)))
-            ).await;
+            );
+            let result = if guiding {
+                crate::desktop_native::GUIDE_TURN.scope((), response).await
+            } else { response.await };
             if let Err(error) = &result {
                 let _ = app.emit("chat:error", json!({"error":error,"stream_id":sid,"character_id":id,"channel":"broadcast"}));
             }

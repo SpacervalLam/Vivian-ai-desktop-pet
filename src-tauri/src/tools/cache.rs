@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct CacheKey {
+pub(super) struct CacheKey {
     tool: String,
     arguments: String,
     scope: Option<String>,
 }
 
 impl CacheKey {
-    fn new(tool: &str, args: &Value, scope: Option<&Value>) -> Self {
+    pub(super) fn new(tool: &str, args: &Value, scope: Option<&Value>) -> Self {
         Self {
             tool: tool.to_string(),
             arguments: canonical_json(args),
@@ -40,11 +40,18 @@ pub(crate) fn canonical_json(value: &Value) -> String {
             _ => value.clone(),
         }
     }
-    sorted(value).to_string()
+    fn ordered(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.keys().is_sorted() && map.values().all(ordered),
+            Value::Array(items) => items.iter().all(ordered),
+            _ => true,
+        }
+    }
+    if ordered(value) { value.to_string() } else { sorted(value).to_string() }
 }
 
 struct CacheEntry {
-    value: Value,
+    value: std::sync::Arc<Value>,
     created_at: Instant,
     ttl: Duration,
 }
@@ -130,20 +137,24 @@ impl ToolCache {
         self.lookup(tool, args, Some(scope))
     }
     fn lookup(&self, tool: &str, args: &Value, scope: Option<&Value>) -> Option<Value> {
-        let key = CacheKey::new(tool, args, scope);
+        self.lookup_key(&CacheKey::new(tool, args, scope))
+    }
+    pub(super) fn lookup_key(&self, key: &CacheKey) -> Option<Value> {
+        let tool = key.tool.as_str();
         let mut inner = self.inner.lock();
         inner.total_lookups += 1;
         if !inner.enabled(tool) {
             return None;
         }
-        let entry = inner.entries.get(&key)?;
+        let entry = inner.entries.get(key)?;
         if entry.is_expired() {
-            inner.entries.pop(&key);
+            inner.entries.pop(key);
             return None;
         }
         let value = entry.value.clone();
         inner.total_hits += 1;
-        Some(value)
+        drop(inner);
+        Some((*value).clone())
     }
     pub fn set(&self, tool: &str, args: &Value, result: Value) {
         self.set_with_ttl(tool, args, result, None);
@@ -162,7 +173,10 @@ impl ToolCache {
         result: Value,
         ttl: Option<Duration>,
     ) {
-        let key = CacheKey::new(tool, args, scope);
+        self.insert_key(CacheKey::new(tool, args, scope), result, ttl)
+    }
+    pub(super) fn insert_key(&self, key: CacheKey, result: Value, ttl: Option<Duration>) {
+        let tool = key.tool.as_str();
         let mut inner = self.inner.lock();
         if !inner.enabled(tool) {
             return;
@@ -181,7 +195,7 @@ impl ToolCache {
         inner.entries.put(
             key,
             CacheEntry {
-                value: result,
+                value: std::sync::Arc::new(result),
                 created_at: Instant::now(),
                 ttl,
             },

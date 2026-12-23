@@ -1,3 +1,4 @@
+import type { AttentionCue } from './attentionCue';
 import type { FocusCue, PetFocus } from '../types';
 
 const STALE_MS = 45_000;
@@ -20,7 +21,28 @@ export class FocusExpression {
   private pending = false;
   private lastMotion = '';
 
+  private attention?: AttentionCue['posture'];
+  private attentionAt = -Infinity;
+  private reaction?: { motion: string; at: number };
+
   constructor(private readonly owner: string) {}
+
+  observeAttention(cue: Pick<AttentionCue, 'posture' | 'meeting'> | null, now: number) {
+    const previous = now - this.attentionAt <= STALE_MS ? this.attention : undefined;
+    const next = cue?.meeting ? 'deep_focus' : cue?.posture;
+    this.attentionAt = now;
+    this.attention = next;
+    if (previous === next && next) return;
+    this.reaction = undefined;
+    if (!previous || !next || next === 'deep_focus') return;
+    const motion = previous === 'away' ? 'happy' : next === 'away' ? 'tired'
+      : next === 'working' ? 'lean' : 'look';
+    this.reaction = { motion, at: now };
+  }
+
+  private quiet(now: number) {
+    return now - this.attentionAt <= STALE_MS && this.attention === 'deep_focus';
+  }
 
   observe(cue: FocusCue, now: number) {
     if (!cue || cue.character_id !== this.owner || !Object.prototype.hasOwnProperty.call(cues, cue.focus)) return;
@@ -39,6 +61,7 @@ export class FocusExpression {
   }
 
   permitsRoam(now: number): boolean {
+    if (this.quiet(now)) return false;
     return now - this.received > STALE_MS ||
       this.focus === 'idle' || this.focus === 'away' || this.focus === 'settled' || this.focus === 'curious';
   }
@@ -53,6 +76,19 @@ export class FocusExpression {
       return;
     }
     if (now - Math.max(this.entered, this.lastBusy) < SETTLE_MS || now - this.lastPlayed < 12_000) return;
+    if (this.quiet(now)) {
+      this.pending = false;
+      return;
+    }
+    const reaction = this.reaction;
+    if (reaction && now - reaction.at > 8000) this.reaction = undefined;
+    else if (reaction && (this.focus === 'idle' || this.focus === 'away' || this.focus === 'returning')) {
+      this.reaction = undefined;
+      this.pending = false;
+      this.lastPlayed = now;
+      this.lastMotion = reaction.motion;
+      return reaction.motion;
+    }
     if (!periodic && !this.pending) return;
     const choices = cues[this.focus];
     if (!choices.length) return;

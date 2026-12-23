@@ -343,11 +343,19 @@ pub async fn generate(
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            crate::providers::quota_alerts::record_service_http_error_global(
+                cfg.endpoint.trim(),
+                &cfg.model,
+                "image_gen",
+                status.as_u16(),
+                &text,
+            );
             return Err(format!(
                 "Gemini 生图服务返回 HTTP {status}：{}",
                 truncate_body(&text, 600)
             ));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(cfg.endpoint.trim(), &cfg.model);
         let value: Value = serde_json::from_str(&text).map_err(|e| {
             format!("响应不是合法 JSON：{e}；原始内容：{}", truncate_body(&text, 300))
         })?;
@@ -380,11 +388,19 @@ pub async fn generate(
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            crate::providers::quota_alerts::record_service_http_error_global(
+                cfg.endpoint.trim(),
+                &cfg.model,
+                "image_gen",
+                status.as_u16(),
+                &text,
+            );
             return Err(format!(
                 "生图服务返回 HTTP {status}：{}",
                 truncate_body(&text, 600)
             ));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(cfg.endpoint.trim(), &cfg.model);
         let value: Value = serde_json::from_str(&text).map_err(|e| {
             format!("响应不是合法 JSON：{e}；原始内容：{}", truncate_body(&text, 300))
         })?;
@@ -406,6 +422,7 @@ pub async fn generate(
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if status.is_success() {
+                crate::providers::quota_alerts::clear_service_alert_global(cfg.endpoint.trim(), &cfg.model);
                 let value: Value = serde_json::from_str(&text).map_err(|e| {
                     format!("响应不是合法 JSON：{e}；原始内容：{}", truncate_body(&text, 300))
                 })?;
@@ -416,6 +433,13 @@ pub async fn generate(
                 transparent = false;
                 continue;
             }
+            crate::providers::quota_alerts::record_service_http_error_global(
+                cfg.endpoint.trim(),
+                &cfg.model,
+                "image_gen",
+                status.as_u16(),
+                &text,
+            );
             return Err(format!(
                 "生图服务返回 HTTP {status}：{}",
                 truncate_body(&text, 600)
@@ -438,6 +462,7 @@ pub async fn generate(
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if status.is_success() {
+            crate::providers::quota_alerts::clear_service_alert_global(cfg.endpoint.trim(), &cfg.model);
             let value: Value = serde_json::from_str(&text).map_err(|e| {
                 format!("响应不是合法 JSON：{e}；原始内容：{}", truncate_body(&text, 300))
             })?;
@@ -447,6 +472,13 @@ pub async fn generate(
             transparent = false;
             continue;
         }
+        crate::providers::quota_alerts::record_service_http_error_global(
+            cfg.endpoint.trim(),
+            &cfg.model,
+            "image_gen",
+            status.as_u16(),
+            &text,
+        );
         return Err(format!(
             "图生图返回 HTTP {status}（{url}）：{}。\
              若该端点只支持文生图，请改用支持参考图的后端（如 seedream）。",

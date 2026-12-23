@@ -87,6 +87,14 @@ try {
     await page.locator('.pose-talk').waitFor({ state: 'attached', timeout: 6000 });
     await page.evaluate(() => window.unmount());
     await page.waitForFunction(() => !window.events.has('pet:focus'), null, { timeout: 3000 });
+    assert.equal(await page.evaluate(() => window.events.has('pet:attention')), false);
+    await page.reload();
+    await page.waitForFunction(() => window.events?.has('pet:attention'), null, { timeout: 6000 });
+    await send('pet:attention', { posture: 'away', meeting: false });
+    await send('pet:attention', { posture: 'casual', meeting: false });
+    await page.locator('.pose-happy').waitFor({ state: 'attached', timeout: 5000 });
+    await page.evaluate(() => window.unmount());
+    await page.waitForFunction(() => !window.events.has('pet:attention'), null, { timeout: 3000 });
     assert.deepEqual(errors, []);
     await page.close();
   }

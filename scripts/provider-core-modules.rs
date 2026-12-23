@@ -3,6 +3,8 @@
 pub mod base;
 #[path = "../src-tauri/src/providers/capabilities.rs"]
 pub mod capabilities;
+#[path = "../src-tauri/src/providers/compatibility/mod.rs"]
+pub mod compatibility;
 #[path = "../src-tauri/src/providers/chat_completions.rs"]
 pub mod chat_completions;
 #[path = "../src-tauri/src/providers/declarative.rs"]

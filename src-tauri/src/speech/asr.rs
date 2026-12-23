@@ -544,6 +544,7 @@ impl AsrManager {
     /// 标记识别已停止（供事件转发器在收到后端 Stopped 事件时同步状态）。
     pub fn mark_stopped(&self) {
         self.inner.is_recording.store(false, Ordering::SeqCst);
+        self.inner.device_lease.write().take();
     }
 
     /// 释放当前后端并强制下次使用时重建。
@@ -566,6 +567,7 @@ impl AsrManager {
             let mut config = self.inner.config.write();
             f(&mut config);
         }
+        self.inner.device_lease.write().take();
         self.inner.is_recording.store(false, Ordering::SeqCst);
         self.inner.available.store(true, Ordering::SeqCst);
         tracing::info!("语音识别管理器已重配置，下次使用将创建新后端");
@@ -580,6 +582,7 @@ impl AsrManager {
             backend.dispose();
         }
         *backend_guard = None;
+        self.inner.device_lease.write().take();
         self.inner.is_recording.store(false, Ordering::SeqCst);
         self.inner.available.store(false, Ordering::SeqCst);
     }

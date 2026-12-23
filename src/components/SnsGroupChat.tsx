@@ -172,17 +172,17 @@ export default function SnsGroupChat({ group, people, onClose, onSettings, onOpe
 
   return (
     <section className="sns-page" aria-label={group.name}>
-      <header className="chat-app-navigation sns-glass-header">
-        <button type="button" className="ios-glass-orb" onClick={onClose} aria-label={t('chat.sns_back')} title={t('chat.sns_back')}>
+      <header className="chat-app-navigation">
+        <button type="button" className="chat-icon-button" onClick={onClose} aria-label={t('chat.sns_back')} title={t('chat.sns_back')}>
           <ChevronLeft size={22} strokeWidth={2.2} />
         </button>
-        <div className="ios-glass-pill ios-glass-title-pill sns-header-pill">
-          <div className="ios-glass-title-copy">
+        <div className="chat-title sns-header-pill">
+          <div className="chat-title-copy">
             <strong>{group.name}</strong>
             <small>{t('chat.sns_group_members_count', { count: group.members.length + 1 })}</small>
           </div>
         </div>
-        <button type="button" className="ios-glass-orb" aria-label={t('chat.sns_group_info')} title={t('chat.sns_group_info')} onClick={onSettings}>
+        <button type="button" className="chat-icon-button" aria-label={t('chat.sns_group_info')} title={t('chat.sns_group_info')} onClick={onSettings}>
           <MoreHorizontal size={20} strokeWidth={2.1} />
         </button>
       </header>
@@ -218,7 +218,7 @@ export default function SnsGroupChat({ group, people, onClose, onSettings, onOpe
           return (
             <article className={`sns-message${user ? ' user' : ''}${sameNext ? ' is-grouped' : ''}`} key={message.id}>
               {!user && (
-                sameNext ? <span className="sns-avatar-spacer" /> : (
+                samePrev ? <span className="sns-avatar-spacer" /> : (
                   <img
                     className="sns-speaker-avatar"
                     src={optionalAssetSource(avatar) ?? '/favicon.ico'}
@@ -288,12 +288,12 @@ export default function SnsGroupChat({ group, people, onClose, onSettings, onOpe
           </div>
         )}
         <div className="sns-input-row">
-          <button type="button" className="ios-glass-orb sns-attach-orb" title={t('chat.send_image_entry')} aria-label={t('chat.send_image_entry')} onClick={() => void chooseImage()} disabled={busy}>
+          <button type="button" className="chat-icon-button sns-attach-orb" title={t('chat.send_image_entry')} aria-label={t('chat.send_image_entry')} onClick={() => void chooseImage()} disabled={busy}>
             <ImagePlus size={19} strokeWidth={1.9} />
           </button>
           <button
             type="button"
-            className="ios-glass-orb sns-attach-orb"
+            className="chat-icon-button sns-attach-orb"
             title={t('chat.emoji_panel', { defaultValue: '常用表情' })}
             aria-label={t('chat.emoji_panel', { defaultValue: '常用表情' })}
             aria-expanded={emojiOpen}
@@ -302,7 +302,7 @@ export default function SnsGroupChat({ group, people, onClose, onSettings, onOpe
           >
             <Smile size={19} strokeWidth={1.9} />
           </button>
-          <div className="ios-glass-pill sns-composer-pill">
+          <div className="sns-composer-pill">
             {image && (
               <div className="sns-image-draft">
                 <span>📷 {image.split(/[\\/]/).pop()}</span>

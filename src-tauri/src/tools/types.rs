@@ -63,14 +63,14 @@ pub enum ToolScene {
     /// 默认场景：全量暴露（向后兼容）
     #[default]
     Default,
-    /// 低信任场景（陌生人/初识）：禁用系统控制类工具
+    /// 低信任场景：缩减默认工具集，强调意图确认
     LowTrust,
-    /// 专注场景（用户在工作）：只保留 Memory + 必要 System
+    /// 专注场景：减少主动干扰
     Focus,
-    /// 闲聊场景：用户消息短 + 无任务关键词 + 近期无工具调用
+    /// 闲聊场景：当前没有明确任务
     /// 只注入核心工具（memory_search / tool_search / cross_character）
     Chat,
-    /// 任务场景：用户消息含任务关键词 OR 近期调过工具
+    /// 任务场景：用户消息含任务关键词或明确的续接信号
     /// 注入核心 + 任务相关工具类别
     Task,
     /// 后台场景：proactive_tick 触发，无用户输入
@@ -103,25 +103,25 @@ impl ToolScene {
         )
     }
 
-    /// 全上下文场景推断（整合关系/专注 + 用户输入/历史工具调用）
+    /// 全上下文场景推断（整合关系/专注 + 用户输入/任务意图）
     ///
     /// 优先级：
     /// 1. 低信任阶段（stranger/acquainted）→ `LowTrust`
     /// 2. 专注场景（前台为 IDE/编辑器/办公软件）→ `Focus`
     /// 3. 用户输入驱动（Chat/Task/Idle）：
     ///    - `user_input` 为空 → `Idle`
-    ///    - 含任务关键词（中日英三语）OR 近期调过工具 → `Task`
+    ///    - 含任务关键词（中日英三语）或明确的任务信号 → `Task`
     ///    - 其他 → `Chat`
     ///
-    /// `has_recent_tool_use` 由调用方通过 `ToolSystem::has_recent_tool_call` 查询。
+    /// 由调用方传入本轮任务信号，避免不同会话之间共享工具活动。
     pub fn from_full_context(
         intimacy_stage: Option<&str>,
         _emotion: Option<&str>,
         active_app: Option<&str>,
         user_input: &str,
-        has_recent_tool_use: bool,
+        task_requested: bool,
     ) -> Self {
-        // 低信任阶段：禁用控制类工具
+        // 低信任阶段：优先使用保守提示
         match intimacy_stage.unwrap_or("") {
             "stranger" | "acquainted" => return ToolScene::LowTrust,
             _ => {}
@@ -144,26 +144,26 @@ impl ToolScene {
             }
         }
         // 用户输入驱动：Chat / Task / Idle
-        Self::from_user_input(user_input, has_recent_tool_use)
+        Self::from_user_input(user_input, task_requested)
     }
 
-    /// 基于用户输入 + 历史工具调用判定场景（Chat/Task/Idle）
+    /// 基于用户输入和任务意图判定场景（Chat/Task/Idle）
     ///
     /// 规则（纯规则，不用 LLM）：
     /// - `user_input` 为空 → `Idle`
     /// - `user_input` 含任务关键词（中日英三语）→ `Task`
-    /// - `has_recent_tool_use=true`（最近 3 轮调过工具）→ `Task`
+    /// - `task_requested=true`（当前请求或任务续接）→ `Task`
     /// - `user_input` 长度 < 50 字 + 无任务关键词 + 无近期工具调用 → `Chat`
     /// - 其他（长消息但无任务关键词）→ `Chat`（保守判定，避免误注入大量工具）
-    pub fn from_user_input(user_input: &str, has_recent_tool_use: bool) -> Self {
+    pub fn from_user_input(user_input: &str, task_requested: bool) -> Self {
         // 无用户输入 → 后台场景
         let trimmed = user_input.trim();
         if trimmed.is_empty() {
             return ToolScene::Idle;
         }
 
-        // 近期调过工具 → 任务场景
-        if has_recent_tool_use {
+        // 明确的任务信号 → 任务场景
+        if task_requested {
             return ToolScene::Task;
         }
 
@@ -182,35 +182,24 @@ impl ToolScene {
     /// 所有工具仍对 LLM 可见（活跃或延迟），由 LLM 自主判断是否调用，
     /// 危险操作通过 `check_permissions` 在执行时弹窗确认（软门），而非 prompt 层硬屏蔽。
     /// 这样可以避免"用户难过时想听音乐却被屏蔽媒体工具"之类死板行为。
-    pub fn soft_hint(&self) -> &'static str {
-        match self {
-            ToolScene::LowTrust => {
-                "当前关系阶段较低（陌生人/初识），用户对系统控制类操作可能尚未建立信任。\
-                 调用 open_application / close_application / open_url / 输入控制类工具前，\
-                 优先用语言确认用户意图；这些工具执行时会请求用户确认，请配合用户选择。"
-            }
-            ToolScene::Focus => {
-                "用户正在专注工作（检测到 IDE/编辑器/办公软件前台）。\
-                 避免主动发起娱乐性操作（媒体播放、桌宠大幅动作），\
-                 优先低打扰的回应方式。用户明确请求时不受此限制。"
-            }
-            ToolScene::Chat => {
-                "当前是陪伴对话场景。工具分两种面向：认知类（记忆检索/写入、日记、笔记、按时段回忆）\
-                 是你的大脑，先用来回忆和判断；执行类（桌面操作、媒体、终端、文件写入）是你的手脚，\
-                 只在用户确实要求操作或需要现场观察时使用。完整 schema 常驻核心工具；其余能力按需出现：\
-                 需要时先调用 tool_search 取回 schema，或直接按语义召回结果调用。\
-                 能用已有记忆或语言完成的事优先直接回复，不要为了展示能力而调工具。"
-            }
-            ToolScene::Task => {
-                "当前是任务场景，已注入任务相关工具的完整 schema。\
-                 认知类工具（记忆/笔记/检索）用来查背景与已确认事实；执行类工具（桌面/终端/浏览器/文件）用来落地动作。\
-                 不要用回忆代替实际执行，也不要重复检索已经拿到的事实。若需要的工具未在列表中，先调用 tool_search 加载。"
-            }
-            ToolScene::Idle => {
-                "当前是后台场景（无用户输入），仅注入核心工具。\
-                 优先低打扰的自主行为，避免主动发起需要用户确认的操作。"
-            }
-            ToolScene::Default => "",
+    pub fn soft_hint_in(self, lang: &str) -> &'static str {
+        match (self, lang) {
+            (Self::Default, _) => "",
+            (Self::LowTrust, "en") => "Confirm unclear intent before controlling the desktop. Respect every permission decision.",
+            (Self::LowTrust, "ja") => "PC 操作の意図が曖昧なら先に確認し、許可の判断に従う。",
+            (Self::LowTrust, _) => "操作桌面前先澄清不明确的意图，尊重每次权限选择。",
+            (Self::Focus, "en") => "Keep interruptions minimal while the user works. Avoid unsolicited media or desktop actions.",
+            (Self::Focus, "ja") => "作業を妨げず、頼まれていない再生やデスクトップ操作を控える。",
+            (Self::Focus, _) => "用户正在专注工作，减少打扰，避免主动播放媒体或操作桌面。",
+            (Self::Chat, "en") => "Answer directly when possible. Use memory for relevant context and act only on a clear request.",
+            (Self::Chat, "ja") => "会話を優先し、必要なときだけ記憶を参照する。操作は明確な依頼があるときに限る。",
+            (Self::Chat, _) => "优先自然回应，按需查阅记忆。只有用户明确提出要求时才执行操作。",
+            (Self::Task, "en") => "Use prior results, perform the requested steps and verify outcomes before reporting success.",
+            (Self::Task, "ja") => "得られた結果を活用し、依頼された操作を実行してから結果を確認する。",
+            (Self::Task, _) => "复用已有结果，按用户要求执行，并在报告完成前核验结果。",
+            (Self::Idle, "en") => "Stay unobtrusive. Avoid initiating actions that require confirmation.",
+            (Self::Idle, "ja") => "静かに待機し、確認を要する操作を自発的に始めない。",
+            (Self::Idle, _) => "后台保持低打扰，避免主动发起需要确认的操作。",
         }
     }
 }
@@ -248,6 +237,37 @@ pub(crate) fn contains_task_keyword(text: &str) -> bool {
 /// 调用方约定只触发一次（由 `ToolCallManager` 在 `execute_multi_step` 中应用）。
 pub type ContextModifier = Arc<dyn Fn(&mut ToolUseContext) + Send + Sync>;
 
+/// Raw text versions for local review only. Do not include them in the wire result
+/// or Debug output. Copies of a tool result share these buffers.
+#[derive(Clone)]
+pub(crate) struct FileEdit {
+    pub path: String,
+    pub before: Option<Arc<str>>,
+    pub after: Arc<str>,
+}
+
+impl FileEdit {
+    pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    pub fn capture(path: &str, before: Option<&str>, after: &str) -> Option<Self> {
+        if before.unwrap_or_default().len() + after.len() > Self::MAX_BYTES
+            || after.contains('\0')
+            || before.is_some_and(|s| s.contains('\0'))
+        {
+            return None;
+        }
+        Some(Self {
+            path: path.into(),
+            before: before.map(Arc::from),
+            after: Arc::from(after),
+        })
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.before.as_deref().unwrap_or_default().len() + self.after.len()
+    }
+}
+
 /// 工具结果
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ToolResult {
@@ -267,6 +287,9 @@ pub struct ToolResult {
     /// 上下文修改器（不参与序列化，工具执行后由编排器应用）
     #[serde(skip)]
     pub context_modifier: Option<ContextModifier>,
+    /// Workbench-only before/after values, never included in tool output or logs.
+    #[serde(skip)]
+    pub(crate) file_edit: Option<FileEdit>,
     /// 工具产出的图片（仅 read_image 这类「让模型看见」的工具会填）。
     ///
     /// 为什么不塞进 `data`：图片一旦序列化进 JSON 文本就是 base64 字符串，
@@ -296,6 +319,11 @@ impl std::fmt::Debug for ToolResult {
 }
 
 impl ToolResult {
+    pub(crate) fn with_file_edit(mut self, path: &str, before: Option<&str>, after: &str) -> Self {
+        self.file_edit = FileEdit::capture(path, before, after);
+        self
+    }
+
     /// 创建成功结果
     pub fn success(data: Value) -> Self {
         Self {
@@ -304,6 +332,7 @@ impl ToolResult {
             success: true,
             goal_completed: false,
             context_modifier: None,
+            file_edit: None,
             images: None,
             deferred: false,
         }
@@ -323,6 +352,7 @@ impl ToolResult {
             success: true,
             goal_completed: false,
             context_modifier: None,
+            file_edit: None,
             images: None,
             deferred: false,
         }
@@ -342,6 +372,7 @@ impl ToolResult {
             success: false,
             goal_completed: false,
             context_modifier: None,
+            file_edit: None,
             images: None,
             deferred: false,
         }
@@ -356,6 +387,7 @@ impl ToolResult {
             success: false,
             goal_completed: false,
             context_modifier: None,
+            file_edit: None,
             images: None,
             deferred: false,
         }
@@ -391,6 +423,7 @@ impl Default for ToolResult {
             success: false,
             goal_completed: false,
             context_modifier: None,
+            file_edit: None,
             images: None,
             deferred: false,
         }
@@ -476,6 +509,14 @@ pub struct ToolUseContext {
     /// 无人值守 run：需要用户确认时挂起为待审批，而不是阻塞等待或直接拒绝。
     #[serde(default)]
     pub unattended: bool,
+    /// Shared only by clones of a single run. Never serialize approvals into history.
+    #[serde(skip)]
+    pub input_grants: std::sync::Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    #[serde(skip)]
+    pub check_input_target: bool,
+    /// Clones of one work run share takeover state. Never restore it from storage.
+    #[serde(skip)]
+    pub desktop_interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for ToolUseContext {
@@ -502,6 +543,9 @@ impl Default for ToolUseContext {
             allowed_tools: None,
             content_reader_ready: false,
             unattended: false,
+            input_grants: Default::default(),
+            check_input_target: false,
+            desktop_interrupted: Default::default(),
         }
     }
 }
@@ -530,6 +574,9 @@ impl ToolUseContext {
             allowed_tools: None,
             content_reader_ready: false,
             unattended: false,
+            input_grants: Default::default(),
+            check_input_target: false,
+            desktop_interrupted: Default::default(),
         }
     }
 
@@ -585,9 +632,10 @@ impl ToolUseContext {
     /// 不使用进程 cwd，也不在此折叠 `..`，保留沙箱的穿越检查。
     pub fn resolve_path(&self, path: &str) -> String {
         let path = path.trim();
-        let p = std::path::Path::new(path);
-        if path.is_empty() || p.is_absolute() || self.working_directory.trim().is_empty() {
-            path.to_string()
+        let expanded = expand_env_vars(path);
+        let p = std::path::Path::new(&expanded);
+        if expanded.is_empty() || p.is_absolute() || self.working_directory.trim().is_empty() {
+            expanded
         } else {
             std::path::Path::new(&self.working_directory).join(p).to_string_lossy().into_owned()
         }
@@ -844,58 +892,37 @@ impl AgentAccessLevel {
     }
 }
 
-/// 权限网关矩阵：访问级别 × 工具风险 → 行为
-///
-/// 规则：
-/// - Safe 工具在所有级别下允许
-/// - 工具风险 ≤ 当前访问级别时允许
-/// - 工具风险 = 下一级时需要询问
-/// - 工具风险超出当前级别两级以上时拒绝
+/// Explicit matrix: enum declaration order must never change permissions.
 pub fn policy_for(access: AgentAccessLevel, risk: ToolRiskTier) -> PermissionBehavior {
-    use PermissionBehavior::*;
-    // Safe 永远允许
-    if risk == ToolRiskTier::Safe {
-        return Allow;
+    use AgentAccessLevel as Level;
+    use PermissionBehavior::{Allow, Ask, Deny};
+    use ToolRiskTier as Risk;
+    match (risk, access) {
+        (Risk::Safe | Risk::FsRead, _) => Allow,
+        (Risk::FsWrite | Risk::Network, Level::ReadOnly) => Deny,
+        (Risk::FsWrite | Risk::Network, Level::FsRead) => Ask,
+        (Risk::FsWrite | Risk::Network, Level::FsWrite | Level::FullControl) => Allow,
+        (Risk::Shell, Level::ReadOnly) => Deny,
+        (Risk::Shell, Level::FsRead | Level::FsWrite) => Ask,
+        (Risk::Shell, Level::FullControl) => Allow,
+        (Risk::InputControl, Level::FullControl) => Ask,
+        (Risk::InputControl, _) => Deny,
     }
-    // 只读级别也能读取文件；写入、命令及联网仍按原矩阵限制。
-    if access == AgentAccessLevel::ReadOnly && risk == ToolRiskTier::FsRead {
-        return Allow;
-    }
-    // FullControl 永远允许（除 InputControl 询问以保留兜底）
-    if access == AgentAccessLevel::FullControl {
-        return if risk == ToolRiskTier::InputControl { Ask } else { Allow };
-    }
-    // Network 单独处理：一维 ordinal 无法表达"FsWrite 包含 Network 但不包含 Shell"
-    // （Network ordinal 高于 Shell，通用矩阵会在 FsRead/FsWrite 级别误判为 Deny）
-    if risk == ToolRiskTier::Network {
-        return match access {
-            AgentAccessLevel::ReadOnly => Deny,
-            AgentAccessLevel::FsRead => Ask,
-            AgentAccessLevel::FsWrite | AgentAccessLevel::FullControl => Allow,
-        };
-    }
-    // Shell 单独处理：启动/关闭应用等 Shell 工具在中间级别一律询问，
-    // FullControl 才直接放行（open_application 另有信任列表快速通道兜底）
-    if risk == ToolRiskTier::Shell {
-        return match access {
-            AgentAccessLevel::ReadOnly => Deny,
-            AgentAccessLevel::FullControl => Allow,
-            AgentAccessLevel::FsRead | AgentAccessLevel::FsWrite => Ask,
-        };
-    }
-    // 计算等级差：access 的最大允许风险
-    let access_max = match access {
-        AgentAccessLevel::ReadOnly => ToolRiskTier::Safe,
-        AgentAccessLevel::FsRead => ToolRiskTier::FsRead,
-        AgentAccessLevel::FsWrite => ToolRiskTier::FsWrite,
-        AgentAccessLevel::FullControl => ToolRiskTier::InputControl,
-    };
-    if risk <= access_max {
-        Allow
-    } else if risk as u8 - access_max as u8 == 1 {
-        Ask
-    } else {
-        Deny
+}
+
+#[test]
+fn permission_matrix_covers_every_level_and_risk() {
+    use AgentAccessLevel as L;
+    use ToolRiskTier as R;
+    use PermissionBehavior::{Allow, Ask, Deny};
+    let risks = [R::Safe, R::FsRead, R::FsWrite, R::Network, R::Shell, R::InputControl];
+    for (level, expected) in [
+        (L::ReadOnly, [Allow, Allow, Deny, Deny, Deny, Deny]),
+        (L::FsRead, [Allow, Allow, Ask, Ask, Ask, Deny]),
+        (L::FsWrite, [Allow, Allow, Allow, Allow, Ask, Deny]),
+        (L::FullControl, [Allow, Allow, Allow, Allow, Allow, Ask]),
+    ] {
+        assert_eq!(risks.map(|risk| policy_for(level, risk)), expected);
     }
 }
 
@@ -1542,4 +1569,44 @@ mod facet_tests {
         assert_eq!(read_desktop.facet(), ToolFacet::Limb);
         assert_eq!(read_desktop.semantics(), ToolSemantics::Retrieval);
     }
+
+    #[test]
+    fn expand_env_vars_resolves_known_windows_style_vars_and_keeps_unknown() {
+        assert_eq!(expand_env_vars(""), "");
+        assert_eq!(expand_env_vars("%UNKNOWN_VIVIAN_VAR_12345%\\foo"), "%UNKNOWN_VIVIAN_VAR_12345%\\foo");
+        assert_eq!(expand_env_vars("100% done"), "100% done");
+        std::env::set_var("VIVIAN_TEST_EXPAND_DIR", r"C:\Users\tester\AppData\Roaming");
+        let expanded = expand_env_vars(r"%VIVIAN_TEST_EXPAND_DIR%\anime-favorites");
+        std::env::remove_var("VIVIAN_TEST_EXPAND_DIR");
+        assert_eq!(expanded, r"C:\Users\tester\AppData\Roaming\anime-favorites");
+    }
+}
+
+/// 展开 Windows 风格的 `%VAR%` 环境变量（仅当变量名合法且存在于环境中时替换）。
+fn expand_env_vars(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let name = &after_start[..end];
+            let valid = !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if valid {
+                if let Ok(val) = std::env::var(name) {
+                    out.push_str(&val);
+                    rest = &after_start[end + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('%');
+        rest = after_start;
+    }
+    out.push_str(rest);
+    out
 }

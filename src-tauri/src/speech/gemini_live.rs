@@ -14,22 +14,34 @@ use crate::{
     network::proxy::ProxyConfig,
 };
 
-const ENDPOINT: &str = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+pub const ENDPOINT: &str = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+pub(super) fn normalized_model(model: &str) -> String {
+    let model = model.trim().trim_start_matches("models/");
+    if model.is_empty() {
+        DEFAULT_GEMINI_LIVE_MODEL.to_string()
+    } else {
+        model.to_string()
+    }
+}
 
 pub(super) async fn connect(
     api_key: &str,
+    model: &str,
     proxy: &ProxyConfig,
 ) -> VivianResult<WebSocketStream<Upgraded>> {
-    open_socket(ENDPOINT, api_key, proxy).await
+    open_socket(ENDPOINT, api_key, model, proxy).await
 }
 
 async fn open_socket(
     endpoint: &str,
     api_key: &str,
+    model: &str,
     proxy: &ProxyConfig,
 ) -> VivianResult<WebSocketStream<Upgraded>> {
     realtime_socket::connect(
         endpoint,
+        model,
         proxy,
         "Gemini Live",
         HeaderMap::new(),
@@ -69,6 +81,7 @@ pub(super) fn setup_payload(
 
 pub(super) async fn setup(
     socket: &mut WebSocketStream<Upgraded>,
+    model: &str,
     payload: Value,
 ) -> VivianResult<()> {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -79,12 +92,19 @@ pub(super) async fn setup(
         while let Some(message) = socket.next().await {
             match message {
                 Ok(Message::Close(frame)) => {
-                    return Err(closed(frame.as_ref().map(|frame| frame.code.into())))
+                    let code = frame.as_ref().map(|frame| frame.code.into());
+                    let reason = frame
+                        .as_ref()
+                        .map(|frame| frame.reason.to_string())
+                        .unwrap_or_default();
+                    record_close_alert(model, code, &reason, true);
+                    return Err(closed(code));
                 }
                 Ok(message)
                     if decode(&message).is_some_and(|message| message.setup_complete.is_some()) =>
                 {
-                    return Ok(())
+                    crate::providers::quota_alerts::clear_service_alert_global(ENDPOINT, model);
+                    return Ok(());
                 }
                 Ok(_) => {}
                 Err(_) => break,
@@ -94,6 +114,30 @@ pub(super) async fn setup(
     })
     .await
     .map_err(|_| VivianError::Network("等待 Gemini Live 会话就绪超时".into()))?
+}
+
+pub(super) fn record_close_alert(model: &str, code: Option<u16>, reason: &str, during_setup: bool) {
+    if !reason.trim().is_empty() {
+        if crate::providers::quota_alerts::record_service_error_text_global(
+            ENDPOINT,
+            model,
+            "realtime_voice",
+            reason,
+        )
+        .is_some()
+        {
+            return;
+        }
+    }
+    let fallback_permission = code == Some(1008) || (during_setup && code == Some(1007));
+    if fallback_permission {
+        crate::providers::quota_alerts::record_quota_failure_global(
+            ENDPOINT,
+            model,
+            "realtime_voice",
+            &crate::resilience::LlmErrorKind::PermissionDenied,
+        );
+    }
 }
 
 pub(super) fn closed(code: Option<u16>) -> VivianError {
@@ -251,11 +295,12 @@ mod tests {
             .unwrap();
         });
         tokio::time::timeout(Duration::from_secs(5), async {
-            let mut ws = open_socket(&endpoint, "test+key", &ProxyConfig::default())
+            let mut ws = open_socket(&endpoint, "test+key", DEFAULT_GEMINI_LIVE_MODEL, &ProxyConfig::default())
                 .await
                 .unwrap();
             setup(
                 &mut ws,
+                DEFAULT_GEMINI_LIVE_MODEL,
                 setup_payload("", "Kore", "Persona", "Style"),
             )
             .await

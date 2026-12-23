@@ -491,6 +491,10 @@ impl BaseProvider for SparkProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "spark"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

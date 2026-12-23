@@ -68,6 +68,8 @@ const CONFIRM_AT_ACTION_TOOLS: &[&str] = &[
     "delete_plugin",
     // 系统状态变更
     "media_control",
+    "local_audio",
+    "global_input",
     "open_application",
     "close_application",
     "wallpaper_set",
@@ -89,7 +91,7 @@ const CONFIRM_AT_ACTION_TOOLS: &[&str] = &[
 /// （旧表里写死的 `delete_todo` / `cancel_scheduled` 从来不是真实工具名，
 /// 等于这两条确认一直不存在。）
 const DISPATCHER_SAFE_ACTIONS: &[(&str, &[&str])] = &[
-    ("manage_todo", &["list", "get", "update"]),
+    ("manage_todo", &["list", "get", "add", "complete", "update"]),
     ("manage_scheduled", &["list", "get", "pause", "resume"]),
     // edit_file 只有 view 是只读动作；缺 action 的旧调用默认 str_replace，仍要确认。
     ("edit_file", &["view"]),
@@ -108,6 +110,58 @@ const NEVER_CONFIRM_TOOLS: &[&str] = &[
     // Bounded, evidence-backed maintenance of the character's own memory collection.
     "maintain_agreement",
 ];
+
+// Only the window-scoped tool can request input approval at FsWrite.
+// Keep global mouse/keyboard tools under the normal InputControl policy.
+fn tool_policy(
+    name: &str,
+    access: AgentAccessLevel,
+    risk: super::types::ToolRiskTier,
+) -> super::types::PermissionBehavior {
+    if name == "computer_action" && access == AgentAccessLevel::FsWrite
+        && risk == super::types::ToolRiskTier::InputControl
+    {
+        return super::types::PermissionBehavior::Ask;
+    }
+    policy_for(access, risk)
+}
+
+#[tokio::test]
+async fn computer_action_requests_confirmation_at_fs_write() {
+    use super::builtin::{computer_action::ComputerActionTool, input_control_tools::ClickMouseTool};
+    use super::types::PermissionBehavior::{Ask, Deny};
+    let tool = ComputerActionTool;
+    let ctx = ToolUseContext::default();
+    let args = serde_json::json!({"action":"click","window":{"pid":123,"id":456}});
+    let mut permissions = PermissionContext::default().with_access_level(AgentAccessLevel::FsWrite);
+    assert_eq!(companion_policy(&tool, AgentAccessLevel::FsWrite), Ask);
+    assert_eq!(companion_policy(&tool, AgentAccessLevel::FullControl), Ask);
+    assert_eq!(companion_policy(&tool, AgentAccessLevel::ReadOnly), Deny);
+    assert_eq!(companion_policy(&tool, AgentAccessLevel::FsRead), Deny);
+    assert_eq!(companion_policy(&ClickMouseTool, AgentAccessLevel::FsWrite), Deny);
+    assert!(requires_permission(&tool, &args, &permissions));
+    assert!(check_tool_permission(&tool, &args, &ctx, &permissions).await.requires_confirmation());
+    permissions.always_deny.push("computer_action".into());
+    assert!(check_tool_permission(&tool, &args, &ctx, &permissions).await.is_denied());
+}
+
+/// Default companion gate only. Paths, explicit rules and tool-specific review
+/// are still evaluated for each invocation, including tools marked Allow here.
+pub(crate) fn companion_policy(tool: &dyn Tool, access: AgentAccessLevel) -> super::types::PermissionBehavior {
+    use super::types::PermissionBehavior;
+    if NEVER_CONFIRM_TOOLS.contains(&tool.name()) {
+        PermissionBehavior::Allow
+    } else {
+        let base = tool_policy(tool.name(), access, tool.risk());
+        if base == PermissionBehavior::Allow && (tool.name() == "plan_task"
+            || (is_confirmation_required_tool(tool.name())
+                && file_operation_for_call(tool.name(), &Value::Null) != Some("read"))) {
+            PermissionBehavior::Ask
+        } else {
+            base
+        }
+    }
+}
 
 /// 敏感域主机标记：agent 一律不许在这些站点执行脚本，必须交回用户。
 ///
@@ -178,7 +232,7 @@ const EQUIVALENCE_CLUSTERS: &[&[&str]] = &[
         "computer_state",
         "browser_screenshot",
     ],
-    &["computer_action", "click_mouse", "hotkey", "type_text"],
+    &["computer_action", "global_input", "click_mouse", "hotkey", "type_text"],
     // 浏览器任意脚本（两个工具都能在已登录会话里跑 JS）
     &["browser_eval_js", "browser_task_tab"],
 ];
@@ -220,14 +274,18 @@ pub fn confirmation_tier(tool_name: &str, args: &Value) -> ToolConfirmationTier 
         }
     }
 
+    if name == "media_control" && super::builtin::media_tools::routine_media_action(args) {
+        return ToolConfirmationTier::NotRequired;
+    }
+
     // 分发器：白名单外的 action 一律确认（含缺参数 / 拼写错误）
     for (dispatcher, safe) in DISPATCHER_SAFE_ACTIONS {
         if *dispatcher == name {
-            let action = args
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
+            let action = if name == "manage_todo" {
+                super::builtin::todo_tools::effective_todo_action(args)
+            } else {
+                args.get("action").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase()
+            };
             return if safe.contains(&action.as_str()) {
                 ToolConfirmationTier::NotRequired
             } else {
@@ -365,7 +423,7 @@ pub async fn check_tool_permission(
     let tier = confirmation_tier(tool_name, args);
 
     // 0. 显式拒绝规则：优先级最高，置于 Bypass 之前，保证 always_deny 不被绕过。
-    if matches_tool_pattern(tool_name, &permission_context.always_deny) {
+    if explicitly_denied(tool_name, &permission_context.always_deny) {
         return PermissionResult::deny(format!("工具 '{}' 被规则拒绝", tool_name));
     }
 
@@ -405,7 +463,7 @@ pub async fn check_tool_permission(
     // 1.5 权限网关矩阵：access_level × risk 决定 allow/ask/deny
     let access = permission_context.access_level;
     let risk = if context.is_work_agent() && (tool.is_custom() || super::access::process_tool(tool_name) || super::access::inspect_tool(tool_name, args)) { super::types::ToolRiskTier::FsRead } else if is_read_only_view_call(tool_name, args) { super::types::ToolRiskTier::FsRead } else { tool.risk() };
-    let matrix_behavior = policy_for(access, risk);
+    let matrix_behavior = tool_policy(tool_name, access, risk);
     if matches!(
         matrix_behavior,
         super::types::PermissionBehavior::Deny
@@ -534,6 +592,15 @@ pub async fn check_tool_permission(
         )),
         // 免问档：仍委托给工具自身的权限检查（个别工具有自己的附加规则）
         ToolConfirmationTier::NotRequired => tool.check_permissions(args, context).await,
+    }
+}
+
+fn explicitly_denied(name: &str, patterns: &[String]) -> bool {
+    matches_tool_pattern(name, patterns) || match name {
+        "local_audio" => ["music_play", "media_control"].iter().any(|n| matches_tool_pattern(n, patterns)),
+        "global_input" => ["computer_state", "computer_action", "click_mouse", "hotkey", "type_text"]
+            .iter().any(|old| matches_tool_pattern(old, patterns)),
+        _ => false,
     }
 }
 
@@ -760,7 +827,7 @@ pub fn requires_permission(
     if sensitive_read(tool.name(), args) { return true; }
     // 显式拒绝优先级最高：置于 Bypass 判定之前，保证 always_deny 不被绕过。
     // 该分支已覆盖下方矩阵结果，故此处命中后无需再次匹配。
-    if matches_tool_pattern(tool.name(), &context.always_deny) {
+    if explicitly_denied(tool.name(), &context.always_deny) {
         return true;
     }
 
@@ -787,7 +854,7 @@ pub fn requires_permission(
     }
 
     // 权限网关矩阵：Deny / Ask 都需要进入权限检查流程
-    let behavior = policy_for(context.access_level, if is_read_only_view_call(tool.name(), args) { super::types::ToolRiskTier::FsRead } else { tool.risk() });
+    let behavior = tool_policy(tool.name(), context.access_level, if is_read_only_view_call(tool.name(), args) { super::types::ToolRiskTier::FsRead } else { tool.risk() });
     if matches!(
         behavior,
         super::types::PermissionBehavior::Deny | super::types::PermissionBehavior::Ask
@@ -1142,7 +1209,7 @@ mod tests {
     fn equivalence_clusters_reference_known_tools() {
         // 与本仓库 `tools/builtin/**` 里 `fn name()` 的返回值对齐
         const KNOWN: &[&str] = &[
-            "computer_state", "computer_action", "click_mouse", "hotkey", "type_text", "browser_screenshot",
+            "computer_state", "computer_action", "global_input", "click_mouse", "hotkey", "type_text", "browser_screenshot",
             "glob", "read_image", "terminal_send", "pwsh_persistent",
             "read_file",
             "write_file",
@@ -1172,6 +1239,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn split_commands_inherit_explicit_denials() {
+        use super::super::builtin::{computer_action::GlobalInputTool, music_tools::LocalAudioTool};
+        let ctx = ToolUseContext::default();
+        let mut permissions = PermissionContext::default().with_access_level(AgentAccessLevel::FullControl);
+        permissions.always_deny.extend(["media_control".into(), "computer_state".into()]);
+        assert!(check_tool_permission(&LocalAudioTool, &json!({}), &ctx, &permissions).await.is_denied());
+        assert!(check_tool_permission(&GlobalInputTool, &json!({"action":"global_type","text":"test"}), &ctx, &permissions).await.is_denied());
+        assert_eq!(confirmation_tier("local_audio", &json!({})), ToolConfirmationTier::ConfirmAtAction);
+    }
+
+    #[tokio::test]
+    async fn routine_actions_follow_access_level_without_a_second_prompt() {
+        use crate::tools::builtin::media_tools::MediaControlTool;
+        let ctx = ToolUseContext::default();
+        let normal = PermissionContext::default().with_access_level(AgentAccessLevel::FsWrite);
+        let strict = PermissionContext::default().with_access_level(AgentAccessLevel::ReadOnly);
+        for action in ["now_playing", "play_pause", "next_track", "previous_track"] {
+            let args = json!({"action":action});
+            assert!(check_tool_permission(&MediaControlTool, &args, &ctx, &normal).await.is_allowed());
+            assert!(check_tool_permission(&MediaControlTool, &args, &ctx, &strict).await.is_denied());
+        }
+        for args in [json!({"query":"song"}), json!({"action":"play"}), json!({"action":"volume_up"})] {
+            assert_eq!(confirmation_tier("media_control", &args), ToolConfirmationTier::ConfirmAtAction);
+        }
+        for args in [json!({"title":"buy milk"}), json!({"action":"complete","id":"1"})] {
+            assert_eq!(confirmation_tier("manage_todo", &args), ToolConfirmationTier::NotRequired);
+        }
+        for args in [json!({"items":[]}), json!({"action":"delete","id":"1"})] {
+            assert_eq!(confirmation_tier("manage_todo", &args), ToolConfirmationTier::ConfirmAtAction);
+        }
+    }
+
     /// 确认名单里的名字都必须能在真实注册表里找到（用夹具表模拟注册表）。
     #[test]
     fn unresolved_names_detects_missing_tools() {
@@ -1191,6 +1291,8 @@ mod tests {
             "screenshot_analyze",
             "delete_plugin",
             "media_control",
+            "local_audio",
+            "global_input",
             "wallpaper_set",
             "wallpaper_control",
             "manage_todo",

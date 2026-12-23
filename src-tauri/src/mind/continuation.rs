@@ -41,6 +41,14 @@ struct StepBudget {
     used: u8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveContinuation {
+    pub concern_key: String,
+    pub revision: u64,
+    pub purpose: String,
+    pub remaining_self_steps: u8,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContinuationState {
     pending: Option<PendingThought>,
@@ -50,6 +58,17 @@ pub struct ContinuationState {
 impl ContinuationState {
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Context for a claimed in-flight continuation step so synthesis can run a compact pass.
+    pub fn in_flight_context(&self) -> Option<ActiveContinuation> {
+        let pending = self.pending.as_ref().filter(|p| p.in_flight)?;
+        Some(ActiveContinuation {
+            concern_key: pending.anchor.key.clone(),
+            revision: pending.anchor.revision,
+            purpose: pending.purpose.clone(),
+            remaining_self_steps: MAX_SELF_STEPS.saturating_sub(self.used(&pending.anchor)),
+        })
     }
 
     /// An unrelated private review must not use up a future step for a still-live concern.

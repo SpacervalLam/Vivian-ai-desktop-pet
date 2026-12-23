@@ -137,7 +137,7 @@ fn first_contact_prompt(environment: &serde_json::Value, language: &str) -> Stri
          初遇标记表示这里尚无运行期交流记录，不能据此认定用户一定不是开发者本人。\n\
          这次问候不主动回顾开发、毕业或出发经过，不把一周前的前史说成刚发生的事。\n\
          {}\n\
-         按当前角色的性格生成一两句简短问候，给对方留出接话空间。\
+         按当前角色的性格自然打声招呼，给对方留出接话空间；不用客套欢迎词，也别硬凑颜文字或提问。\
          只输出角色要说的话，不复述数据标签、提示内容或内部流程。用{}回复。",
         crate::pipeline::prompt_modules::first_contact_rules(language),
         language_code_to_name(language),
@@ -1285,9 +1285,13 @@ impl Brain {
 
         let chain = self.chat_chain.as_ref()?;
         let state = crate::pipeline::state::PipelineState { current_channel: "direct".into(), ..Default::default() };
-        let messages = chain.prompt_step.build_event_messages(&state, &format!("{user_prompt}\n\n{event}"));
+        let messages = chain.prompt_step.build_event_messages_with_voice_scopes(
+            &state,
+            &format!("{user_prompt}\n\n{event}"),
+            &["greeting", "small_talk"],
+        );
 
-        match self.router.generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+        match self.router.generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
             .with_character_id(self.char_id.clone())).await {
             Ok(text) => {
                 let greeting = text.trim().trim_matches('"').trim_matches('「').trim_matches('」').to_string();
@@ -1377,9 +1381,13 @@ impl Brain {
 
         let chain = self.chat_chain.as_ref().ok_or_else(|| crate::error::VivianError::Engine("陪伴对话链路尚未初始化".into()))?;
         let state = crate::pipeline::state::PipelineState { current_channel: "direct".into(), ..Default::default() };
-        let messages = chain.prompt_step.build_event_messages(&state, &format!("{user_prompt}\n\n{event}"));
+        let messages = chain.prompt_step.build_event_messages_with_voice_scopes(
+            &state,
+            &format!("{user_prompt}\n\n{event}"),
+            &["continuity_closure"],
+        );
 
-        let text = self.router.generate(LLMRequest::new(crate::providers::base::TASK_COMPANION, messages)
+        let text = self.router.generate(LLMRequest::new(crate::providers::base::TASK_DIALOGUE, messages)
             .with_character_id(self.char_id.clone())).await?;
         let farewell = crate::utils::protocol_text::strip_protocol_text(&text);
         let farewell = farewell.trim().trim_matches('"').trim_matches('「').trim_matches('」').trim();

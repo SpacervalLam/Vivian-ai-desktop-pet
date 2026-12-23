@@ -44,6 +44,7 @@ const deep = biasFromCue(cue());
 assert.ok(deep.edge > 3, '深度专注应大幅抬高贴边权重');
 assert.ok(deep.patrol < 0.4, '深度专注不该满屏巡逻');
 assert.ok(deep.stroll < 0.2, '深度专注不该闲逛');
+assert.ok(deep.jump < 0.25, '深度专注不该乱跳');
 assert.ok(deep.interest < 0.3, '深度专注不该被屏幕色块吸引');
 assert.equal(deep.gestureScale, 0.08);
 assert.equal(deep.leanScale, 2.2);
@@ -101,14 +102,14 @@ assert.equal(leanHoldMs(() => 0, 0), 10_000, '倍率过小会被夹到 0.5');
 // 到达后的收尾动作也被注意力线索约束，且靠墙位移不受影响。
 const quietArrival = planRoam({
   x: 500, minX: 100, maxX: 900, gravity: true, bias: deep,
-  random: sequence([0.05, 0.1]),
+  random: sequence([0.01, 0.1]),
 });
 assert.equal(quietArrival.intent, 'patrol');
 assert.equal(quietArrival.gesture, null, '深度专注时到达后不应做小动作');
 
 const leaning = planRoam({
   x: 500, minX: 100, maxX: 900, gravity: true, bias: deep,
-  random: sequence([0.4, 0]),
+  random: sequence([0.2, 0]),
 });
 assert.equal(leaning.intent, 'edge');
 assert.equal(leaning.edge, true);

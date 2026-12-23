@@ -183,6 +183,9 @@ async fn native_window_smoke() {
         "native-smoke",
         Request::PerformAndObserve {
             action: a.clone(),
+            verify: Some(serde_json::json!({
+                "property":"value","automation_id":"1001","expected":"原生输入 verified"
+            })),
             observe_after: true,
             include_text: true,
             include_screenshot: true,
@@ -191,6 +194,8 @@ async fn native_window_smoke() {
     .await
     .unwrap();
     assert_eq!(result.data["operation_completed"], true);
+    assert!(result.data["observation"]["data"]["verification_samples"].is_number());
+    assert!(result.data["window_image_changed"].is_boolean());
     let controls = result.data["observation"]["data"]["accessibility"]["elements"]
         .as_array()
         .unwrap();
@@ -224,6 +229,7 @@ async fn native_window_smoke() {
         "native-smoke",
         Request::PerformAndObserve {
             action: typed,
+            verify: None,
             observe_after: true,
             include_text: true,
             include_screenshot: false,
@@ -231,6 +237,7 @@ async fn native_window_smoke() {
     )
     .await
     .unwrap();
+    assert!(typed.data.get("window_image_changed").is_none());
     let controls = typed.data["observation"]["data"]["accessibility"]["elements"]
         .as_array()
         .unwrap();
@@ -301,6 +308,7 @@ async fn native_window_smoke() {
                 keys: Some("alt+f4".into()),
                 ..Default::default()
             },
+            verify: None,
             observe_after: true,
             include_text: true,
             include_screenshot: true,

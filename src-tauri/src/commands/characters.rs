@@ -228,12 +228,12 @@ pub fn get_chat_partner_model(
     let model = route.get("model").and_then(Value::as_str).unwrap_or("").trim();
     let endpoint = route.get("endpoint").and_then(Value::as_str).unwrap_or("").trim();
     let configured = !model.is_empty() && !endpoint.is_empty();
-    let fallback = config.get("routing_matrix.companion");
+    let fallback = config.get("routing_tiers.dialogue");
     Ok(json!({
         "route": crate::chat_partner::MODEL_ROUTE,
         "configured": configured,
         "model": route,
-        "fallback_route": "companion",
+        "fallback_route": "dialogue",
         "fallback_model": fallback,
     }))
 }

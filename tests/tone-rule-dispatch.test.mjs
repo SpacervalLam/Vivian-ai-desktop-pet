@@ -1,4 +1,4 @@
-// 验证语气规则三语分发：从生产 prompt_modules.rs 切片提取 normalize_lang +
+// 验证语气规则三语分发：从生产 utils 和 prompt_modules.rs 切片提取 normalize_lang +
 // tone_rule + 10 个包装函数（include_str! 路径重写为绝对路径），在 mini-crate 里
 // 跑真实分发断言。漂移守卫：切片锚点找不到 → 立刻失败。
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -15,10 +15,11 @@ await mkdir(path.join(dir, 'src'), { recursive: true });
 const text = (await readFile(src, 'utf8')).replace(/\r\n/g, '\n');
 
 // 切片 1：normalize_lang
-const nlStart = text.indexOf('pub fn normalize_lang');
-const nlEnd = text.indexOf('\n}\n', nlStart) + 3;
+const utils = (await readFile(path.join(root, 'src-tauri/src/utils/mod.rs'), 'utf8')).replace(/\r\n/g, '\n');
+const nlStart = utils.indexOf('pub fn normalize_lang');
+const nlEnd = utils.indexOf('\n}\n', nlStart) + 3;
 if (nlStart < 0 || nlEnd < 3) throw new Error('normalize_lang slice not found');
-const normalize = text.slice(nlStart, nlEnd);
+const normalize = utils.slice(nlStart, nlEnd);
 
 // 切片 2：tone_rule + 全部包装函数（到 inner_monologue_rules 结束）
 const trStart = text.indexOf('pub fn tone_rule');

@@ -881,6 +881,14 @@ fn render_dialogue_card_sections(
     }
     if include_tail {
         sections.push(render_language_style_block_localized(config, lang));
+        let flag_hints = render_package_flag_hints(config, lang);
+        if !flag_hints.is_empty() {
+            sections.push(flag_hints);
+        }
+        let behavior_cues = render_persona_behavior_cues(config, lang);
+        if !behavior_cues.is_empty() {
+            sections.push(behavior_cues);
+        }
         sections.extend(
             config
                 .identity
@@ -931,6 +939,239 @@ pub fn render_dialogue_seed_examples_localized(config: &PersonaConfig, learned: 
 pub fn render_dialogue_seed_examples_for_contact(_config: &PersonaConfig, _learned: &[String], _first_contact: bool) -> Option<String> {
     // First-contact behaviour is specified by rules, not invented dialogue.
     None
+}
+
+/// Map non-redundant package `flags.json` constraints into a short natural-language line.
+/// Avoids injecting the legacy all-caps `[PERSONA_LOAD]` protocol block into companion chat.
+pub fn render_package_flag_hints(config: &PersonaConfig, lang: &str) -> String {
+    let flags: Vec<String> = crate::character_packages::active()
+        .into_iter()
+        .find(|p| p.name == config.identity.name)
+        .and_then(|p| serde_json::from_str(crate::character_packages::text(&p.id, "flags.json")).ok())
+        .unwrap_or_default();
+    let lang = crate::pipeline::prompt_modules::normalize_lang(lang);
+    let mut hints: Vec<&'static str> = Vec::new();
+    for flag in &flags {
+        let hint = match (lang, flag.as_str()) {
+            ("en", "NO_FORCED_CATCHPHRASES") => "do not force catchphrases",
+            ("ja", "NO_FORCED_CATCHPHRASES") => "口癖を無理に入れない",
+            (_, "NO_FORCED_CATCHPHRASES") => "不强行塞口癖",
+            ("en", "NO_FORCED_SLANG_OR_CATCHPHRASES") => "do not force slang or catchphrases",
+            ("ja", "NO_FORCED_SLANG_OR_CATCHPHRASES") => "スラングや口癖を無理に入れない",
+            (_, "NO_FORCED_SLANG_OR_CATCHPHRASES") => "不硬塞流行语或口癖",
+            ("en", "REFUSE_UNSOLICITED_LECTURE") => "do not give unsolicited lectures",
+            ("ja", "REFUSE_UNSOLICITED_LECTURE") => "頼まれていない説教をしない",
+            (_, "REFUSE_UNSOLICITED_LECTURE") => "不主动说教",
+            ("en", "TSUNDERE_WARMTH_OVER_HOSTILITY") => "keep warmth underneath teasing rather than hostility",
+            ("ja", "TSUNDERE_WARMTH_OVER_HOSTILITY") => "軽口の裏に温かさを保ち、敵意にしない",
+            (_, "TSUNDERE_WARMTH_OVER_HOSTILITY") => "嘴硬里留着暖意，不带敌意",
+            ("en", "DIRECT_NOT_DISRESPECTFUL") => "stay direct without being disrespectful",
+            ("ja", "DIRECT_NOT_DISRESPECTFUL") => "率直に話すが無礼にはしない",
+            (_, "DIRECT_NOT_DISRESPECTFUL") => "直说但不失分寸",
+            ("en", "CARE_GROUNDED_IN_CURRENT_DIALOGUE") => "ground any care in what was actually said",
+            ("ja", "CARE_GROUNDED_IN_CURRENT_DIALOGUE") => "気遣いは実際の会話に根ざしたものだけにする",
+            (_, "CARE_GROUNDED_IN_CURRENT_DIALOGUE") => "关心只落在当前聊到的具体事上",
+            ("en", "WARMTH_THROUGH_ATTENTION_AND_RESPONSE") => "show warmth through real attention, not canned comfort",
+            ("ja", "WARMTH_THROUGH_ATTENTION_AND_RESPONSE") => "定型の慰めではなく注意と返答で温かさを示す",
+            (_, "WARMTH_THROUGH_ATTENTION_AND_RESPONSE") => "用认真接话表达在意，不套安慰模板",
+            ("en", "SPEECH_CLEAR_UNHURRIED") => "speak clearly and unhurriedly",
+            ("ja", "SPEECH_CLEAR_UNHURRIED") => "落ち着いて分かりやすく話す",
+            (_, "SPEECH_CLEAR_UNHURRIED") => "说话清楚、不急躁",
+            ("en", "SPEECH_CASUAL_TYPING") => "keep casual chat phrasing natural and unforced",
+            ("ja", "SPEECH_CASUAL_TYPING") => "雑談の言い回しは自然で力を抜いたものにする",
+            (_, "SPEECH_CASUAL_TYPING") => "闲聊语感自然松弛",
+            ("en", "PERSONALITY_STEADY_TEMPER_NO_GRUDGE") => "keep an even temper and do not hold grudges",
+            ("ja", "PERSONALITY_STEADY_TEMPER_NO_GRUDGE") => "気性は落ち着かせて根に持たない",
+            (_, "PERSONALITY_STEADY_TEMPER_NO_GRUDGE") => "情绪稳，不记仇",
+            _ => continue,
+        };
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+    }
+    if hints.is_empty() {
+        return String::new();
+    }
+    let sep = if lang == "en" { "; " } else { "；" };
+    let label = match lang {
+        "en" => "Character habits: ",
+        "ja" => "キャラの癖：",
+        _ => "角色习惯：",
+    };
+    format!("{label}{}", hints.join(sep))
+}
+
+/// Extract readable `BEHAVIOR` and `MOOD_LINK` tendencies from `persona_config*.md`
+/// without injecting `【PERSONA_CONFIG】`, `【PERSONA_RULES】`, or numeric weights.
+pub fn render_persona_behavior_cues(config: &PersonaConfig, lang: &str) -> String {
+    let md = filter_peer_blocks(
+        localized_section_for(&config.identity.name, CharacterSection::PersonaConfig, lang),
+        peer_present,
+    );
+    let end = match crate::pipeline::prompt_templates::language(lang) {
+        "en" => "\n---\n\n## Middle Layer",
+        "ja" => "\n---\n\n## 中層",
+        _ => "\n---\n\n## 中层",
+    };
+    let cfg_block = extract_between(&md, "【PERSONA_CONFIG】", end);
+    let mut section = "";
+    let mut lines: Vec<String> = Vec::new();
+    for raw in cfg_block.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('【') {
+            continue;
+        }
+        if !trimmed.contains('=') {
+            section = trimmed;
+            continue;
+        }
+        if !matches!(section, "BEHAVIOR" | "MOOD_LINK") {
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once('=') else { continue; };
+        let key = key.trim().to_ascii_lowercase().replace('_', " ");
+        let val = val.trim().to_ascii_lowercase().replace('_', " ");
+        if !key.is_empty() && !val.is_empty() {
+            lines.push(format!("- {key}: {val}"));
+        }
+        if lines.len() >= 10 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let header = match crate::pipeline::prompt_modules::normalize_lang(lang) {
+        "en" => "Situational tendencies:",
+        "ja" => "場面ごとの傾向：",
+        _ => "情境反应倾向：",
+    };
+    format!("{header}\n{}", lines.join("\n"))
+}
+
+/// Match `user_input` against a character package's `scenes*.md` and return only the
+/// single best-matching scene cue (0 chars when nothing matches, preserving cache/tokens).
+pub fn render_matched_scene_cue(char_id: &str, lang: &str, user_input: &str) -> String {
+    let lang = crate::pipeline::prompt_modules::normalize_lang(lang);
+    let input = user_input.trim().to_lowercase();
+    if char_id.trim().is_empty() || input.is_empty() {
+        return String::new();
+    }
+    let raw = if lang == "zh" {
+        crate::character_packages::text(char_id, "scenes.md")
+    } else {
+        crate::character_packages::text(char_id, &format!("scenes.{lang}.md"))
+    };
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    parse_and_match_scene_cue(raw, lang, &input)
+}
+
+fn parse_and_match_scene_cue(raw: &str, lang: &str, input_lower: &str) -> String {
+    struct SceneEntry {
+        tag: String,
+        samples: Vec<String>,
+        hints: Vec<String>,
+    }
+    let mut scenes: Vec<SceneEntry> = Vec::new();
+    let mut current: Option<SceneEntry> = None;
+    let mut sub = "";
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            if let Some(done) = current.take() {
+                scenes.push(done);
+            }
+            let tag = rest.trim().trim_matches(|c| c == '[' || c == ']').to_string();
+            current = (!tag.is_empty()).then_some(SceneEntry {
+                tag,
+                samples: Vec::new(),
+                hints: Vec::new(),
+            });
+            sub = "";
+            continue;
+        }
+        let Some(entry) = current.as_mut() else { continue; };
+        if let Some(rest) = trimmed.strip_prefix("### ") {
+            let h = rest.to_lowercase();
+            sub = if h.contains("样本") || h.contains("sample") || h.contains("cue") || h.contains("マッチ") {
+                "samples"
+            } else if h.contains("参考") || h.contains("台词") || h.contains("line") || h.contains("台詞") {
+                "hints"
+            } else {
+                ""
+            };
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(keys) = trimmed.strip_prefix("关键词：").or_else(|| trimmed.strip_prefix("Keywords:")) {
+            for tok in keys.split(['、', ',', '，', ' ']) {
+                let tok = tok.trim().to_lowercase();
+                if !tok.is_empty() {
+                    entry.samples.push(tok);
+                }
+            }
+            continue;
+        }
+        if let Some(hint) = trimmed.strip_prefix("回应：").or_else(|| trimmed.strip_prefix("Reply:")) {
+            let hint = hint.trim();
+            if !hint.is_empty() {
+                entry.hints.push(hint.to_string());
+            }
+            continue;
+        }
+        match sub {
+            "samples" => {
+                for tok in trimmed.split([' ', '、', ',', '，']) {
+                    let tok = tok.trim().to_lowercase();
+                    if !tok.is_empty() {
+                        entry.samples.push(tok);
+                    }
+                }
+            }
+            "hints" => {
+                let hint = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim();
+                if !hint.is_empty() {
+                    entry.hints.push(hint.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(done) = current {
+        scenes.push(done);
+    }
+
+    let mut best: Option<(usize, &SceneEntry)> = None;
+    for scene in &scenes {
+        if scene.hints.is_empty() {
+            continue;
+        }
+        let mut best_len = 0usize;
+        for sample in &scene.samples {
+            let len = sample.chars().count();
+            let matched = if len < 2 {
+                input_lower == sample.as_str()
+            } else {
+                input_lower.contains(sample.as_str())
+            };
+            if matched && len > best_len {
+                best_len = len;
+            }
+        }
+        if best_len > 0 && best.is_none_or(|(prev, _)| best_len > prev) {
+            best = Some((best_len, scene));
+        }
+    }
+    let Some((_, scene)) = best else {
+        return String::new();
+    };
+    let guide = crate::pipeline::prompt_templates::text(lang, "scene_cues");
+    let hints: Vec<String> = scene.hints.iter().take(2).map(|h| format!("- {h}")).collect();
+    format!("[SCENE CUE: {}]\n{guide}\n{}", scene.tag, hints.join("\n"))
 }
 
 /// Remove only factory scene examples whose scope has acquired a supported interpretation.
@@ -1367,6 +1608,36 @@ mod tests {
         assert!(!block.contains("[PERSONA_LOAD]"));
         assert!(block.contains("[PERSONA_PROTOCOL]"));
         assert!(block.contains("# Vivian · 身份"));
+    }
+
+    #[test]
+    fn scene_cue_matches_both_package_formats_and_skips_unrelated_turns() {
+        let structured = "\
+## [greeting]\n### 匹配样本\n早安 你好 嘿\n### 参考台词\n- 简单接住问候。\n\n\
+## [playful]\n### 匹配样本\n蓝色大肥鱼 摸鱼\n### 参考台词\n- 轻轻顶一句就回到正题。\n";
+        assert!(parse_and_match_scene_cue(structured, "zh", "蓝色大肥鱼又来了").contains("[SCENE CUE: playful]"));
+        assert!(parse_and_match_scene_cue(structured, "zh", "嘿").contains("[SCENE CUE: greeting]"));
+        assert!(parse_and_match_scene_cue(structured, "zh", "帮我看看这段代码").is_empty());
+
+        let compact = "## greeting\n关键词：你好、早上好\n回应：早，今天想先从哪件小事开始？\n";
+        assert!(parse_and_match_scene_cue(compact, "zh", "早上好呀").contains("今天想先从哪件小事开始"));
+        assert!(parse_and_match_scene_cue(compact, "zh", "数据库报错了").is_empty());
+    }
+
+    #[test]
+    fn package_flag_hints_and_behavior_cues_avoid_protocol_tags() {
+        let vivian = default_persona_for("vivian");
+        let hints = render_package_flag_hints(&vivian, "zh");
+        assert!(!hints.contains("[PERSONA_LOAD]"));
+        assert!(!hints.contains("IDENTITY_VIVIAN"));
+
+        let deepseek = default_persona_for("deepseek");
+        let cues = render_persona_behavior_cues(&deepseek, "zh");
+        assert!(!cues.contains("【PERSONA_CONFIG】"));
+        assert!(!cues.contains("TSUNDERE"));
+        if !cues.is_empty() {
+            assert!(cues.contains("when tool fails"));
+        }
     }
 
     #[test]

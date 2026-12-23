@@ -36,6 +36,7 @@ export interface RoamBias {
   patrol: number;
   edge: number;
   stroll: number;
+  jump: number;
   lookout: number;
   /** 到达后做小动作的概率缩放（1 = 原有概率）。 */
   gestureScale: number;
@@ -70,6 +71,7 @@ export function biasFromCue(cue: AttentionCue | null | undefined): RoamBias | nu
     patrol: 1 - edge * 0.7,
     edge: 1 + edge * 2.5,
     stroll: 1 - quiet * 0.85,
+    jump: 1 - quiet * 0.85,
     lookout: 1 + quiet * 0.4,
     gestureScale: clamp(cue.gesture_scale, 0, 1),
     leanScale: clamp(cue.lean_scale, 0.5, 3),

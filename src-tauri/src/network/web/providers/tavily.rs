@@ -84,11 +84,24 @@ impl WebSearchProvider for TavilyProvider {
             .await
             .map_err(|e| WebError::provider_error(TAVILY_ID, format!("Tavily 请求失败: {e}")))?;
         if !resp.status().is_success() {
+            let status = resp.status();
+            let raw_body = resp.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                "https://api.tavily.com/search",
+                "tavily",
+                "web_search",
+                status.as_u16(),
+                &raw_body,
+            );
             return Err(WebError::provider_error(
                 TAVILY_ID,
-                format!("Tavily 状态异常: {}", resp.status()),
+                format!("Tavily 状态异常: {status}"),
             ));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(
+            "https://api.tavily.com/search",
+            "tavily",
+        );
         let v: Value = resp.json().await.map_err(|e| {
             WebError::provider_error(TAVILY_ID, format!("Tavily JSON 解析失败: {e}"))
         })?;

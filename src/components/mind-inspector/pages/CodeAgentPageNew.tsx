@@ -41,12 +41,15 @@ import './workflowStrings';
 import './browserStrings';
 import SessionSearch from './SessionSearch';
 import WorkCommandPalette from './WorkCommandPalette';
+import { useWorkShortcuts } from './useWorkShortcuts';
+import type { TurnChange as CodingFileChangeView, TurnReview } from './changeReviewModel';
+import { WorkspaceFiles, useWorkspaceFiles } from './WorkspaceFiles';
 import WorkSlashMenu, { WORK_SLASH_LIST_ID, workSlashOptionId } from './WorkSlashMenu';
 import { parseSlashInput, slashCompletion, slashLabel, slashNeedsModel, slashOptions, slashQuery, type SlashOption } from './workSlash';
 import ComposerEnvDock from './ComposerEnvDock';
 import useWorkInputQueue from './useWorkInputQueue';
 import WorkInputQueue from './WorkInputQueue';
-import { WorkAttentionBar, WorkTaskDock, WorkTaskInlineCard, WorkTaskRail } from './WorkTaskPanel';
+import { useWorkTasks, WorkAttentionBar, WorkTaskDock, WorkTaskInlineCard, WorkTaskRail } from './WorkTaskPanel';
 import WorkMemoryPanel from './WorkMemoryPanel';
 import SessionSidebar from './SessionSidebar';
 import { mergeSidebarSessions } from './sessionSidebarModel';
@@ -58,11 +61,13 @@ import ComposerEditor, { type ComposerEditorHandle } from './ComposerEditor';
 import PinnedSummary from './PinnedSummary';
 import { MarkdownFileContext, MarkdownText, renderMarkdownBlocks } from './codeMarkdown';
 import { StreamFadeContext, StreamFadeText } from './StreamFadeText';
-import { readWorkbenchSnapshot, WORKBENCH_SNAPSHOT_KEY, SNAPSHOT_SCROLL_SELECTORS, type WorkbenchSnapshot } from './workbenchSnapshot';
+import { readWorkbenchSnapshot, WORKBENCH_SNAPSHOT_KEY, SNAPSHOT_SCROLL_SELECTORS,
+  DRAFT_VIEW_KEY, draftViewKey, type DraftSettings, type SavedContent, type WorkbenchSnapshot } from './workbenchSnapshot';
+import { imageKey, loadDraftImages, saveDraftImages } from './workbenchImages';
 import ConfirmToast, { type ConfirmRiskLevel, type AllowAlwaysScope } from '../../ConfirmToast';
 import { WorkDeliveryCard, deliveryReply, type WorkArtifact, type WorkDelivery } from './WorkDeliveryCard';
 import { WorkIsolationReview } from './WorkIsolationReview';
-import { SourceFileView } from './SourceFileView';
+import { SourceFileView, type PreviewDraft } from './SourceFileView';
 import OfficePreview from './OfficePreview';
 import { PreviewEditCard, SelectionBubble, resolveSelectionTarget, type PendingEdit, type SelectionTarget } from './PreviewSelectionEdit';
 import DOMPurify from 'dompurify';
@@ -205,16 +210,6 @@ interface FileChange {
   diff: string;
 }
 
-/** 本轮改动清单项（宿主按工具执行结果生成，前端渲染成回复末尾的「修改文件」列表）。 */
-interface CodingFileChangeView {
-  /** 相对工作目录的路径（不在工作目录内时为绝对路径） */
-  path: string;
-  added: number;
-  removed: number;
-  /** 首个变更行号；整文件写入没有 diff 时为 undefined */
-  line?: number;
-}
-
 /** 会话的附加工作区（主工作区之外额外授权的目录）。 */
 interface ExtraWorkspace {
   path: string;
@@ -279,13 +274,6 @@ interface CodingSession {
   last_context_breakdown?: [number, number, number];
 }
 
-interface FileNode {
-  name: string;
-  path: string;
-  is_dir: boolean;
-  children?: FileNode[];
-}
-
 // ============ 工具 Hook ============
 
 /**
@@ -348,8 +336,6 @@ type ComposerDraft = {
   images: DraftAttachment[];
   refs: { path: string; label: string }[];
 };
-/** 预备会话在草稿表里的键。正式会话一律用 session_id 作键。 */
-const DRAFT_VIEW_KEY = '\u0000draft-session';
 
 // Composer container queries progressively wrap controls; the editor stays available.
 
@@ -498,10 +484,24 @@ interface CodingWidget {
   code: string;
 }
 
-let attachmentSeq = 0;
-function nextAttachmentId(): string {
-  attachmentSeq += 1;
-  return `att-${Date.now()}-${attachmentSeq}`;
+function snapshotContent(owner: string, draft: ComposerDraft, files: Map<string, File>): SavedContent {
+  for (const image of draft.images) files.set(imageKey(owner, image.id), image.file);
+  return { text: draft.text, refs: draft.refs, imageIds: draft.images.map(image => image.id) };
+}
+
+function restoreContent(owner: string, saved: SavedContent, files: Map<string, File>): ComposerDraft {
+  const images = (saved.imageIds ?? []).flatMap(id => {
+    const file = files.get(imageKey(owner, id));
+    return file && IMAGE_MIME_TYPES.has(file.type) ? [{ id, file, previewUrl: URL.createObjectURL(file) }] : [];
+  });
+  return { text: saved.text, refs: saved.refs, images };
+}
+
+function mergeDrafts(first: ComposerDraft, second: ComposerDraft): ComposerDraft {
+  return {
+    text: [first.text, second.text].filter(Boolean).join('\n'),
+    images: [...first.images, ...second.images], refs: [...first.refs, ...second.refs],
+  };
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -1495,12 +1495,6 @@ const ToolActivity: React.FC<{
             </React.Fragment>
           ))}
         </span>
-        {summary.failed > 0 && (
-          <span className="codex-tool-activity-fail">
-            <XCircle size={11} aria-hidden />
-            {t('workbench.activity_failed', { n: summary.failed })}
-          </span>
-        )}
         {metaParts.length > 0 && (
           <span className="codex-tool-activity-meta">{metaParts.join(' · ')}</span>
         )}
@@ -2163,27 +2157,40 @@ const MessageBubble: React.FC<{
 /**
  * 助手回复末尾的「修改文件」清单。
  *
- * 数据来自宿主记录的工具执行结果（`session.message_changes`），**不是模型自述**：
- * 写/改工具执行成功的那一刻宿主就知道动了哪个文件，因此既不会漏报也不会编造。
- * 行号同样来自实际 diff 的首个 hunk，拿不到时只显示文件名。
+ * 宿主记录写入和编辑工具的成功结果（`session.message_changes`）。
+ * 旧会话或缺少连续版本的文件仅有工具累计行数，以约数标出。
  */
 const ChangedFilesList: React.FC<{ files: CodingFileChangeView[]; onViewChanges?: () => void }> = ({ files, onViewChanges }) => {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const { onOpenFile } = useContext(MarkdownFileContext);
-  const totals = files.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
+  const totals = files.reduce((sum, file) => ({
+    added: sum.added + file.added, removed: sum.removed + file.removed,
+  }), { added: 0, removed: 0 });
+  const counts = (added: number, removed: number, exact: boolean) => (
+    <span className="codex-change-summary-counts" title={exact ? undefined : t('changeReview.missingPatch')}>
+      {!exact && '≈'}<span className="codex-changes-add">+{added}</span>
+      <span className="codex-changes-rem">−{removed}</span>
+    </span>
+  );
   return (
     <div className="codex-change-summary">
       <div className="codex-change-summary-head">
         <FileEdit size={20} strokeWidth={1.6} aria-hidden />
         <div className="codex-change-summary-title">
           <strong>{t('workbench.editedFiles', { count: files.length })}</strong>
-          <span className="codex-change-summary-counts"><span className="codex-changes-add">+{totals.added}</span><span className="codex-changes-rem">−{totals.removed}</span></span>
+          {counts(totals.added, totals.removed, files.every(file => !!file.revision))}
         </div>
         <button type="button" className="codex-change-summary-view" onClick={onViewChanges}>{t('workbench.viewChanges')}</button>
       </div>
       {expanded && <div className="codex-change-summary-files">
-        {files.map((file) => <div className="codex-change-summary-file" key={file.path}><button type="button" className="codex-change-summary-path" title={file.path} disabled={!onOpenFile} onClick={() => onOpenFile?.(file.path, file.line)}>{file.path}</button><span className="codex-change-summary-counts"><span className="codex-changes-add">+{file.added}</span><span className="codex-changes-rem">−{file.removed}</span></span></div>)}
+        {files.map(file => (
+          <div className="codex-change-summary-file" key={file.path}>
+            <button type="button" className="codex-change-summary-path" title={file.path}
+              disabled={!onOpenFile} onClick={() => onOpenFile?.(file.path, file.line)}>{file.path}</button>
+            {counts(file.added, file.removed, !!file.revision)}
+          </div>
+        ))}
       </div>}
       <button type="button" className="codex-change-summary-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{t(expanded ? 'workbench.collapseFiles' : 'workbench.expandFiles')}<ChevronDown size={14} style={{ transform: expanded ? 'rotate(180deg)' : undefined }} /></button>
     </div>
@@ -2588,87 +2595,8 @@ const ModelDropdown: React.FC<{
   );
 };
 
-/** @-mention 文件选择：列出工作目录文件，按标签/路径模糊筛选，回车或点击选中。 */
-const FileRefMenu: React.FC<{
-  position: { x: number; y: number };
-  query: string;
-  files: { path: string; label: string }[];
-  onSelect: (path: string) => void;
-  onClose: () => void;
-}> = ({ position, query, files, onSelect, onClose }) => {
-  const { t } = useTranslation();
-  const [selected, setSelected] = useState(0);
-  const ref = useRef<HTMLDivElement | null>(null);
-  const q = query.trim().toLowerCase();
-  const filtered = q
-    ? files.filter((f) => f.label.toLowerCase().includes(q) || f.path.toLowerCase().includes(q))
-    : files;
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSelected((s) => Math.min(s + 1, filtered.length - 1));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSelected((s) => Math.max(s - 1, 0));
-      } else if (e.key === 'Enter') {
-        if (filtered[selected]) {
-          e.preventDefault();
-          onSelect(filtered[selected].path);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [filtered, selected, onSelect, onClose]);
-
-  useEffect(() => {
-    setSelected(0);
-  }, [query]);
-
-  useEffect(() => {
-    ref.current?.querySelector('.codex-slash-item.selected')?.scrollIntoView({ block: 'nearest' });
-  }, [selected, filtered]);
-
-  if (filtered.length === 0) {
-    return (
-      <div ref={ref} className="codex-slash-menu" style={{ left: position.x, top: position.y }}>
-        <div className="codex-slash-empty">{t('mind_inspector.code_at_no_match')}</div>
-      </div>
-    );
-  }
-  return (
-    <div ref={ref} className="codex-slash-menu codex-at-menu" style={{ left: position.x, top: position.y }}>
-      <div className="codex-at-header">
-        <FileText size={12} /> {t('mind_inspector.code_at_header')}
-      </div>
-      {filtered.slice(0, 60).map((f, index) => (
-        <button
-          key={f.path}
-          type="button"
-          onClick={() => onSelect(f.path)}
-          onMouseEnter={() => setSelected(index)}
-          className={`codex-slash-item ${index === selected ? 'selected' : ''}`}
-        >
-          <span style={{ display: 'inline-flex', color: 'var(--codex-ink-faint)', flexShrink: 0 }}>
-            <FileText size={13} />
-          </span>
-          <span className="codex-slash-main">
-            <span className="codex-slash-title">{f.label.split('/').pop()}</span>
-            <span className="codex-slash-desc">{f.label}</span>
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-};
-
 // 会话产物卡片：列出本会话生成/修改的文件（write_file / edit_file 成功记录）。
 // onOpen 可选：传入后每一行变为可点击，点击在右侧预览页签打开该文件。
-interface WorkEffect { id: string; call_id: string; tool: string; target: string; active: boolean }
 interface WorkApproval { request_id: number; tool: string; reason: string; arguments?: unknown; risk_level: ConfirmRiskLevel; allow_always_scope: AllowAlwaysScope; char_id?: string }
 
 function effectEvidence(messages: CodingMessage[], callId: string) {
@@ -2701,7 +2629,6 @@ interface WorkSessionUpdate {
   pending_question: WorkQuestionRequest | null;
   pending_approvals: { request_id: number; tool: string }[];
   interrupted_approvals?: { request_id: number; tool: string }[];
-  pending_effects: WorkEffect[];
   deliverables: string[];
   artifacts: WorkArtifact[];
   deliveries: WorkDelivery[];
@@ -2772,7 +2699,12 @@ type WorkTodoItem = { content: string; status: 'pending' | 'in_progress' | 'comp
 type WorkQuestionOption = { label: string; description?: string | null };
 
 /** 后端广播的子 agent 运行状态（`coding:subagent`）。 */
-type SubagentRun = { depth: number; task: string };
+type SubagentRun = { sessionId: string; depth: number; task: string };
+
+function delegatedTask(msg: CodingMessage) {
+  return msg.role === 'tool_result' && msg.tool_name === 'work_delegate'
+    ? msg.content.match(/\bjob_\d+\b/)?.[0] : undefined;
+}
 
 /** 后端广播的提问请求（`coding:question`）。 */
 type WorkQuestionRequest = {
@@ -2926,9 +2858,10 @@ const ContextRingPill: React.FC<{
 const TopbarGitPill: React.FC<{
   workingDirectory?: string;
   pinnedOpen: boolean;
-  disabled?: boolean;
+  revision: number;
+  source?: boolean;
   onToggle: () => void;
-}> = ({ workingDirectory, pinnedOpen, disabled, onToggle }) => {
+}> = ({ workingDirectory, pinnedOpen, revision, source, onToggle }) => {
   const { t } = useTranslation();
   const [info, setInfo] = useState<{ branch: string; added: number; removed: number; dirty: boolean; is_repo: boolean } | null>(null);
 
@@ -2947,19 +2880,23 @@ const TopbarGitPill: React.FC<{
     void load();
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 12000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [workingDirectory]);
+  }, [workingDirectory, revision]);
 
   if (!info) return null;
+  const prefix = source ? t('workbench.sourcePrefix') : '';
+  const hint = `${prefix}${info.branch}${info.dirty ? ` (+${info.added} -${info.removed})` : ''} · ${t('mind_inspector.code_git_pill_hint')}`;
   return (
     <button
       type="button"
       className={`codex-topbar-git-pill${pinnedOpen ? ' active' : ''}${info.dirty ? ' dirty' : ''}`}
       onClick={onToggle}
-      disabled={disabled}
-      title={`${info.branch}${info.dirty ? ` (+${info.added} -${info.removed})` : ''} · ${t('mind_inspector.code_git_pill_hint')}`}
+      aria-expanded={pinnedOpen}
+      title={hint}
+      aria-label={hint}
     >
       <GitBranch size={12} />
-      <span className="codex-git-branch">{info.branch}</span>
+      {source && <Lock size={11} className="codex-git-source-lock" aria-hidden />}
+      <span className="codex-git-branch">{source && <span className="codex-git-source">{prefix}</span>}{info.branch}</span>
       {info.dirty && (
         <span className="codex-git-delta">
           {info.added > 0 && <em className="add">+{info.added}</em>}
@@ -3078,6 +3015,7 @@ const FileTypeIcon: React.FC<{ path: string }> = ({ path }) => {
 /** coding_read_file 命令返回的文件读取结果 */
 interface CodingFileRead {
   path: string;
+  revision?: string | null;
   name: string;
   kind: 'text' | 'image' | 'pdf' | 'office' | 'binary';
   content?: string | null;
@@ -3127,17 +3065,59 @@ const PreviewPanel: React.FC<{
   onOpenFromChat: (path: string) => void;
   messages: CodingMessage[];
   baseKey: string;
+  readOnlySource?: boolean;
   target?: { path: string; line: number; revision: number } | null;
   /** 「添加到对话」：把预览里选中的文字写进下方输入框（由 CodeAgentPage 注入） */
   onAddToConversation?: (text: string) => void;
   /** 页内错误提示（由 CodeAgentPage 注入，用于右键菜单动作失败时的反馈） */
   onNotifyError?: (msg: string) => void;
-}> = ({ tabHost, panelActive = true, fullView, onToggleFullView, tabs, activePath, onSelect, onClose, onCloseAll, onOpenFromChat, messages, baseKey, target, onAddToConversation, onNotifyError }) => {
+}> = ({ tabHost, panelActive = true, fullView, onToggleFullView, tabs, activePath, onSelect, onClose, onCloseAll, onOpenFromChat, messages, baseKey, readOnlySource, target, onAddToConversation, onNotifyError }) => {
   const { t } = useTranslation();
   const tabsRef = useWheelHorizontalScroll<HTMLDivElement>();
   // path → 预览状态缓存（按会话隔离，LRU 上限 12 条，关闭 tab 时同步淘汰避免大文件/base64 堆积）
   const MAX_PREVIEW_CACHE = 12;
-  const cache = useRef<Map<string, PreviewItem>>(new Map()).current;
+  const cache = useMemo(() => new Map<string, PreviewItem>(), [baseKey]);
+  // Dirty buffers live outside the bounded read cache. A closed or evicted tab
+  // cannot erase an edit by unmounting its editor.
+  const drafts = useRef(new Map<string, PreviewDraft>()).current;
+  const [dirty, setDirty] = useState(false);
+  const rememberDraft = useCallback((path: string, draft: PreviewDraft | null, expected?: PreviewDraft) => {
+    if (expected && drafts.get(path) !== expected) return;
+    const had = drafts.has(path);
+    if (draft) drafts.set(path, draft);
+    else drafts.delete(path);
+    if (had !== !!draft) {
+      setDirty(drafts.size > 0);
+      setBump(value => value + 1);
+    }
+  }, [drafts]);
+  const tabSelection = useRef(tabs);
+  tabSelection.current = tabs;
+  const allowDiscard = useCallback(async (paths: string[], closingWindow = false) => {
+    const selectedTabs = tabSelection.current;
+    const snapshot = closingWindow ? new Map(drafts) : new Map(paths.map(path => [path, drafts.get(path)]));
+    const pending = paths.filter(path => drafts.has(path));
+    if (!pending.length) return true;
+    const confirmed = await confirmDialog(`${t('workbench.dropPreviews')}\n${pending.join('\n')}`, { kind: 'warning' }).catch(() => false);
+    if (!confirmed || (!closingWindow && tabSelection.current !== selectedTabs)) return false;
+    if (closingWindow && [...drafts.keys()].some(path => !snapshot.has(path))) return false;
+    if (paths.some(path => drafts.has(path) && drafts.get(path) !== snapshot.get(path))) return false;
+    for (const path of pending) rememberDraft(path, null, snapshot.get(path));
+    return true;
+  }, [drafts, rememberDraft, t]);
+  useEffect(() => {
+    if (!dirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (drafts.size) { event.preventDefault(); event.returnValue = true; }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    let disposed = false;
+    let off: UnlistenFn | undefined;
+    void getCurrentWindow().onCloseRequested(async event => {
+      if (disposed || !await allowDiscard([...drafts.keys()], true)) event.preventDefault();
+    }).then(stop => { if (disposed) stop(); else off = stop; }).catch(() => {});
+    return () => { disposed = true; off?.(); window.removeEventListener('beforeunload', beforeUnload); };
+  }, [dirty, drafts, allowDiscard]);
 
   const ensure = useCallback((path: string): PreviewItem => {
     const existing = cache.get(path);
@@ -3157,17 +3137,16 @@ const PreviewPanel: React.FC<{
     void (async () => {
       try {
         const data = await invoke<CodingFileRead>('coding_read_file', { path });
-        if (cache.has(path)) {
+        if (cache.get(path) === item) {
           cache.set(path, { path, loading: false, error: '', data });
         }
       } catch (e) {
-        if (cache.has(path)) {
+        if (cache.get(path) === item) {
           cache.set(path, { path, loading: false, error: String(e), data: null });
         }
       }
       // 触发重渲染（forceUpdate 语义：set 一个局部计数）
-      rerender.current += 1;
-      setBump(rerender.current);
+      setBump(current => current + 1);
     })();
     return item;
   }, [cache]);
@@ -3182,15 +3161,8 @@ const PreviewPanel: React.FC<{
 
   // 懒加载：当前激活 tab 第一次渲染时触发读取
   const [, setBump] = useState(0);
-  const rerender = useRef(0);
   const activeItem = activePath ? ensure(activePath) : null;
 
-  // 缓存会随会话切换被丢弃，但 ref 生命周期更长：根切换时整体重建
-  useEffect(() => {
-    cache.clear();
-    setBump((v) => v + 1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseKey]);
 
   const docPaths = useMemo(() => collectChatDocs(messages), [messages]);
 
@@ -3230,7 +3202,7 @@ const PreviewPanel: React.FC<{
     !!activeData && activeData.kind === 'text' && /\.(md|markdown)$/i.test(activeData.path);
 
   /** 超大文件只读了首段，写盘会截断未加载的部分 —— 禁用就地改写 */
-  const canInlineEdit = !!activeData && activeData.kind === 'text' && !activeData.truncated;
+  const canInlineEdit = !readOnlySource && !!activeData && activeData.kind === 'text' && !activeData.truncated && !drafts.has(activeData.path);
 
   /**
    * markdown 预览的块序列（每块带源码行区间）。
@@ -3253,13 +3225,13 @@ const PreviewPanel: React.FC<{
   const canInlineEditRef = useRef(false);
   canInlineEditRef.current = canInlineEdit;
 
-  const syncPreviewContent = useCallback((path: string, content: string) => {
+  const syncPreviewContent = useCallback((path: string, content: string, revision: string, original: CodingFileRead) => {
     const current = cache.get(path);
-    if (!current?.data) return;
+    if (!current?.data || (current.data !== original && current.data.revision !== original.revision)) return;
     const normalized = content.replace(/\r\n?/g, '\n');
     cache.set(path, {
       ...current,
-      data: { ...current.data, content: normalized, total_lines: normalized.split('\n').length, truncated: false },
+      data: { ...current.data, revision, content: normalized, total_lines: normalized.split('\n').length, truncated: false },
     });
     setPending((prev) => (prev?.path === path ? null : prev));
     setBump((v) => v + 1);
@@ -3299,13 +3271,17 @@ const PreviewPanel: React.FC<{
   }, []);
 
   // 切页签 / 切会话时，未裁决的卡片与浮卡都作废
-  useEffect(() => {
+  const previewGeneration = useRef(0);
+  useLayoutEffect(() => {
+    previewGeneration.current += 1;
+    setRewriting(false);
+    setPendingBusy(false);
     setPending(null);
     setPendingError(null);
     setBubble(null);
     setSelError(null);
     keepBubbleRef.current = false;
-  }, [activePath, baseKey]);
+  }, [activePath, baseKey, readOnlySource]);
 
   const closeBubble = useCallback(() => {
     keepBubbleRef.current = false;
@@ -3339,7 +3315,8 @@ const PreviewPanel: React.FC<{
   const runRewrite = useCallback(
     async (instr: string, from: 'bubble' | 'card') => {
       const s = selRef.current;
-      if (!s || rewriting) return;
+      if (!s || rewriting || !canInlineEdit) return;
+      const generation = previewGeneration.current;
       if (s.replaceStart === null || s.replaceEnd === null) {
         const message = '无法将选中内容映射回文件原文，请改用源码视图或直接手动编辑';
         if (from === 'bubble') setSelError(message);
@@ -3355,6 +3332,7 @@ const PreviewPanel: React.FC<{
           instruction: instr,
           context: s.context || null,
         });
+        if (previewGeneration.current !== generation || !canInlineEditRef.current) return;
         if (from === 'bubble') {
           setPending({
             path: activePath ?? '',
@@ -3378,20 +3356,22 @@ const PreviewPanel: React.FC<{
           setPending((prev) => (prev ? { ...prev, rewritten, instruction: instr } : prev));
         }
       } catch (e) {
+        if (previewGeneration.current !== generation) return;
         if (from === 'bubble') setSelError(String(e));
         else setPendingError(String(e));
       } finally {
-        setRewriting(false);
+        if (previewGeneration.current === generation) setRewriting(false);
       }
     },
-    [rewriting, activePath],
+    [rewriting, activePath, canInlineEdit],
   );
 
   /** 接受：把改写结果替换回它对应的那几行并写盘，然后刷新缓存让正文立刻更新 */
   const acceptEdit = useCallback(async () => {
     const p = pending;
     const d = activeItem?.data;
-    if (!p || !d || p.path !== d.path || pendingBusy) return;
+    if (!p || !d || p.path !== d.path || pendingBusy || readOnlySource) return;
+    const generation = previewGeneration.current;
     setPendingBusy(true);
     setPendingError(null);
     try {
@@ -3405,22 +3385,31 @@ const PreviewPanel: React.FC<{
       }
       const nextContent = `${currentContent.slice(0, p.replaceStart)}${p.rewritten}${currentContent.slice(p.replaceEnd)}`;
       const nextLines = nextContent.split('\n');
-      await invoke('coding_write_file', { path: p.path, content: nextContent });
-      cache.set(p.path, {
+      if (drafts.has(p.path)) throw new Error(t('workbench.saveFirst'));
+      const revision = await invoke<string>('coding_write_file', {
+        path: p.path, content: nextContent, expectedRevision: d.revision,
+      });
+      if (cache.get(p.path)?.data === d) cache.set(p.path, {
         path: p.path,
         loading: false,
         error: '',
-        data: { ...d, content: nextContent, total_lines: nextLines.length },
+        data: { ...d, revision, content: nextContent, total_lines: nextLines.length },
       });
+      if (generation !== previewGeneration.current) return;
       setPending(null);
       setContentRev((v) => v + 1);
       setBump((v) => v + 1);
     } catch (e) {
-      setPendingError(String(e));
+      if (generation !== previewGeneration.current) return;
+      if (String(e) === 'PREVIEW_CONFLICT') {
+        cache.delete(p.path);
+        setBump(v => v + 1);
+        setPendingError(t('workbench.selectAgain'));
+      } else setPendingError(String(e));
     } finally {
-      setPendingBusy(false);
+      if (generation === previewGeneration.current) setPendingBusy(false);
     }
-  }, [pending, activeItem, pendingBusy, cache]);
+  }, [pending, activeItem, pendingBusy, cache, readOnlySource, drafts, t]);
 
   // ============ 页签右键菜单 ============
   //
@@ -3481,12 +3470,12 @@ const PreviewPanel: React.FC<{
   const handleTabMenuAction = useCallback((action: 'open' | 'reveal' | 'saveAs' | 'closeAll') => {
     const path = tabMenu?.path;
     setTabMenu(null);
-    if (action === 'closeAll') { onCloseAll(); return; }
+    if (action === 'closeAll') { void allowDiscard(tabs.map(tab => tab.path)).then(ok => { if (ok) onCloseAll(); }); return; }
     if (!path) return;
     if (action === 'open') openWithSystem(path);
     else if (action === 'reveal') void revealInExplorer(path);
     else if (action === 'saveAs') void saveAs(path);
-  }, [tabMenu, onCloseAll, openWithSystem, revealInExplorer, saveAs]);
+  }, [tabMenu, tabs, allowDiscard, onCloseAll, openWithSystem, revealInExplorer, saveAs]);
 
   const renderContent = (item: PreviewItem | null) => {
     if (!item) {
@@ -3515,9 +3504,15 @@ const PreviewPanel: React.FC<{
         </div>
       );
     }
-    if (item.error) {
-      return <div className="codex-preview-error">{item.error}</div>;
+    const recover = drafts.get(item.path);
+    if (recover && item.data?.kind !== 'text') {
+      return <div className="codex-preview-text codex-recover-preview">
+        <div className="codex-src-error" role="alert">{item.error || t('workbench.notText')} {t('workbench.copyRecovered')}</div>
+        <textarea readOnly aria-label={t('workbench.unsavedText')} value={recover.text} onFocus={e => e.currentTarget.select()} />
+        <button type="button" className="codex-src-btn" onClick={() => { cache.delete(item.path); setBump(v => v + 1); }}>{t('workbench.reread')}</button>
+      </div>;
     }
+    if (item.error) return <div className="codex-preview-error">{item.error}</div>;
     const d = item.data!;
     if (d.kind === 'image') {
       return (
@@ -3561,12 +3556,16 @@ const PreviewPanel: React.FC<{
     return (
       <div className="codex-preview-text">
         <SourceFileView
-          key={`${d.path}#${contentRev}`}
+          key={`${d.path}#${contentRev}#${!!readOnlySource}`}
           data={d}
           targetLine={target?.path === d.path ? target.line : undefined}
           navigationRevision={target?.path === d.path ? target.revision : undefined}
           initialMode={/\.(md|markdown)$/i.test(d.path) ? 'rendered' : 'source'}
-          onContentSaved={(content) => syncPreviewContent(d.path, content)}
+          readOnlySource={readOnlySource}
+          pendingDraft={drafts.get(d.path)}
+          onDraft={(draft, expected) => rememberDraft(d.path, draft, expected)}
+          onReload={() => { cache.delete(d.path); setBump(v => v + 1); }}
+          onContentSaved={(content, revision) => syncPreviewContent(d.path, content, revision, d)}
         />
       </div>
     );
@@ -3603,12 +3602,12 @@ const PreviewPanel: React.FC<{
                 title={tab.path}
               >
                 <FileText size={11} />
-                <span>{tab.path.split(/[\\/]/).pop()}</span>
+                <span>{drafts.has(tab.path) && <b className="codex-dirty" aria-label={t('workbench.unsavedDot')}>● </b>}{tab.path.split(/[\\/]/).pop()}</span>
                 <button
                   type="button"
                   className="codex-preview-tab-close"
                   title={t('mind_inspector.code_preview_close')}
-                  onClick={(e) => { e.stopPropagation(); onClose(tab.path); }}
+                  onClick={async (e) => { e.stopPropagation(); if (await allowDiscard([tab.path])) onClose(tab.path); }}
                 >
                   <X size={10} />
                 </button>
@@ -3920,21 +3919,34 @@ const WorkQuestionCard: React.FC<{ question: WorkQuestionRequest; onDone: () => 
   );
 };
 
+function useSessionFlags(key: string) {
+  const [flags, setFlags] = useState<Set<string>>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(key) || '[]');
+      return new Set<string>(Array.isArray(stored) ? stored.filter(id => typeof id === 'string') : []);
+    } catch { return new Set<string>(); }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(key, JSON.stringify([...flags])); } catch { /* Keep in-memory flags available. */ }
+  }, [flags, key]);
+  return [flags, setFlags] as const;
+}
+
 const CodeAgentPage: React.FC = () => {
   const [initialSnapshot] = useState(readWorkbenchSnapshot);
   const { t, i18n } = useTranslation();
   /** 工作智能体挂起中的提问；非空时在输入区上方显示待答卡片。 */
   const [ask, setAsk] = useState<WorkQuestionRequest | null>(null);
-  /** 正在运行的子 agent（委派出去的子任务），给用户一个"还在跑"的信号。 */
-  const [subagent, setSubagent] = useState<SubagentRun | null>(null);
-  /** 后台子任务的运行计数（work_delegate 的 background 模式）。 */
-  const [bgJobs, setBgJobs] = useState(0);
-  /** 后台子任务的运行计数（work_delegate 的 background 模式）。 */
+  const [subagents, setSubagents] = useState(new Map<string, SubagentRun>());
   const [sessions, setSessions] = useState<CodingSession[]>([]);
   const sessionRefresh = useRef(0);
   const deletedSessionIds = useRef(new Set<string>());
   const sessionSelection = useRef(0);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const workTasks = useWorkTasks(activeId);
+  const bgJobs = workTasks.items.filter(task => task.bucket === 'in_progress').length;
+  const subagent = useMemo(() => [...subagents.values()].filter(run => run.sessionId === activeId)
+    .sort((a, b) => b.depth - a.depth)[0], [activeId, subagents]);
   /**
    * 预备会话：点「新会话」后、首条消息发出前的那个「待创建」会话。
    *
@@ -3944,9 +3956,30 @@ const CodeAgentPage: React.FC = () => {
    * 它**不落库**（侧边栏不会出现一条「未命名」），但草稿要留着——切到别的会话
    * 再点「新会话」能接着写。首条消息发出、会话转正后清掉。
    */
-  const [draftWorkspace, setDraftWorkspace] = useState<string | null>(null);
-  const [draftIsolated, setDraftIsolated] = useState(false);
+  const [draftWorkspace, setDraftWorkspace] = useState(initialSnapshot.draftWorkspace);
+  const [draftIsolated, setDraftIsolated] = useState(initialSnapshot.draftIsolated);
+  const [draftBranch, setDraftBranch] = useState(initialSnapshot.draftBranch);
+  const [draftPermission, setDraftPermission] = useState(initialSnapshot.draftPermission);
+  const [draftReasoning, setDraftReasoning] = useState(initialSnapshot.draftReasoning);
+  const [restoring, setRestoring] = useState(true);
+  const initialView = initialSnapshot.activeId ?? draftViewKey(initialSnapshot.draftWorkspace);
+  const draftKey = draftViewKey(draftWorkspace);
+  const [projectSettings] = useState(() => new Map<string, DraftSettings>(
+    initialSnapshot.composers.flatMap(entry => entry.settings ? [[entry.id, entry.settings] as const] : [])));
+  const viewKeyRef = useRef(initialView);
+  const [savedDrafts] = useState(() => new Map<string, ComposerDraft>(
+    initialSnapshot.composers.map(entry => [entry.id, { text: entry.text, refs: entry.refs, images: [] }])));
+  const viewDraftsRef = useRef(savedDrafts);
+  const [draftRevision, bumpDraftRevision] = useState(0);
+  const composerDraftRef = useRef<ComposerDraft>({ text: initialSnapshot.input, images: [], refs: [] });
+  const pendingAttachments = useRef(new Map<string, number>());
+  const submitting = useRef(new Set<string>());
+  const queuing = useRef(new Set<string>());
+  const [failedDrafts, setFailedDrafts] = useState<Record<string, ComposerDraft>>({});
+  const permissionChangeQueue = useRef(new Map<string, Promise<unknown>>());
   const navigation = useNavigation();
+  const workPageActive = !navigation || navigation.activePage === 'code';
+  const todoPlan = navigation?.pageParams.todoPlan;
   const requestedSession = typeof navigation?.pageParams.workSessionId === 'string' ? navigation.pageParams.workSessionId : undefined;
   const requestedSessionRef = useRef(requestedSession);
   requestedSessionRef.current = requestedSession;
@@ -3955,7 +3988,7 @@ const CodeAgentPage: React.FC = () => {
   const [summarizing, setSummarizing] = useState(false);
   useEffect(() => { setSummarizing(false); }, [activeId]);
   useEffect(() => { if (!running) setSummarizing(false); }, [running]);
-  const [input, setInput] = useState(initialSnapshot.input);
+  const [input, setInput] = useState(savedDrafts.get(initialView)?.text ?? initialSnapshot.input);
   const [nextStepSuggestions, setNextStepSuggestions] = useState<Record<string, string>>({});
   const dismissedSuggestionsRef = useRef<Map<string, string>>(new Map());
   const [creating, setCreating] = useState(false);
@@ -3986,22 +4019,17 @@ const CodeAgentPage: React.FC = () => {
   }, [modelHighlight]);
   const [modelSettingsBusy, setModelSettingsBusy] = useState(false);
   const reasoningChanges = useRef(Promise.resolve());
-  const [reasoningLevel, setReasoningLevel] = useState<string>('auto');
+  const [reasoningLevel, setReasoningLevel] = useState(initialSnapshot.draftReasoning);
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashSelected, setSlashSelected] = useState(0);
   const slashTrigger = useRef<HTMLButtonElement>(null);
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const closeSlash = useCallback(() => setSlashOpen(false), []);
-  // @-mention 文件引用：菜单状态 + 待发送引用 + 可筛选文件列表
-  const [atMenu, setAtMenu] = useState<{
-    visible: boolean;
-    query: string;
-    position: { x: number; y: number };
-  }>({ visible: false, query: '', position: { x: 0, y: 0 } });
-  const [draftRefs, setDraftRefs] = useState<{ path: string; label: string }[]>([]);
-  const [atFiles, setAtFiles] = useState<{ path: string; label: string }[]>([]);
+  const [draftRefs, setDraftRefs] = useState<{ path: string; label: string }[]>(() =>
+    savedDrafts.get(initialView)?.refs ?? []);
   // 单条消息级反馈（下标 → "up" / "down"）
-  const [msgFeedback, setMsgFeedback] = useState<Record<number, string>>({});
+  const [pendingFeedback, setPendingFeedback] = useState<Record<string, string>>({});
+  const feedbackRequests = useRef(new Set<string>());
   const [stats, setStats] = useState<CodingStats | null>(null);
   const [deliverables, setDeliverables] = useState<string[]>([]);
   const [artifactVersions, setArtifactVersions] = useState<WorkArtifact[]>([]);
@@ -4009,14 +4037,11 @@ const CodeAgentPage: React.FC = () => {
   const [workViewSessionId, setWorkViewSessionId] = useState<string | null>(null);
   const [artifactCodeCopied, setArtifactCodeCopied] = useState<string | null>(null);
   const deliveryRef = useRef<HTMLElement>(null);
-  const [pendingEffects, setPendingEffects] = useState<WorkEffect[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<WorkSessionUpdate['pending_approvals']>([]);
   const [approvalRechecks, setApprovalRechecks] = useState<NonNullable<WorkSessionUpdate['interrupted_approvals']>>([]);
-  const [effectNotes, setEffectNotes] = useState<Record<string, string>>({});
-  const [effectOutcomes, setEffectOutcomes] = useState<Record<string, 'ran' | 'not_run'>>({});
-  const [savingEffect, setSavingEffect] = useState<string | null>(null);
   const [approvalReview, setApprovalReview] = useState<WorkApproval | null>(null);
   const [openingApproval, setOpeningApproval] = useState<number | null>(null);
+  const autoOpenedApprovals = useRef(new Map<string, number>());
   const workView = useRef<{ id: string; selection: number; cursor?: string; messages: CodingMessage[]; busy: boolean; again: boolean } | null>(null);
   const resultDurations = useRef(new Map<string, number>());
   const pendingInputs = useWorkInputQueue(activeId);
@@ -4093,11 +4118,12 @@ const CodeAgentPage: React.FC = () => {
   }, [layout.autoLeft, cancelLeftPeekClose]);
   useEffect(() => { setLeftDrawerOpen(false); }, [activeId]);
   useEffect(() => {
-    if (!layout.rightDrawer && !leftDrawer) return;
+    if (!workPageActive || (!layout.rightDrawer && !leftDrawer)) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = rootRef.current?.querySelector<HTMLElement>(leftDrawer ? '.codex-sidebar.drawer' : '.codex-inspector.drawer');
     Array.from(panel?.querySelectorAll<HTMLElement>('button, select, [tabindex="0"]') || []).find((element) => element.getClientRects().length > 0)?.focus();
     const onKey = (event: KeyboardEvent) => {
+      if (document.querySelector('.codex-summary-overlay, .change-review-wide-dialog, .mind-confirm-backdrop')) return;
       if (event.key === 'Tab' && panel) {
         const controls = Array.from(panel.querySelectorAll<HTMLElement>('button:not(:disabled), select, input, textarea, [tabindex="0"]')).filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
         const first = controls[0];
@@ -4114,7 +4140,7 @@ const CodeAgentPage: React.FC = () => {
       window.removeEventListener('keydown', onKey);
       if (previousFocus?.isConnected && !previousFocus.closest('[inert]')) previousFocus.focus();
     };
-  }, [layout.rightDrawer, leftDrawer]);
+  }, [layout.rightDrawer, leftDrawer, workPageActive]);
   const resizeRef = useRef<{ side: 'left' | 'right'; startX: number; startWidth: number; maxWidth: number } | null>(null);
   /**
    * 正在拖拽调宽的那一侧。
@@ -4146,7 +4172,9 @@ const CodeAgentPage: React.FC = () => {
       return false;
     }
   });
-  const togglePinnedSummary = useCallback(() => {
+  const [gitRevision, setGitRevision] = useState(0);
+  const [pinnedDrawer, setPinnedDrawer] = useState(false);
+  const togglePinnedInline = useCallback(() => {
     setPinnedVisible((prev) => {
       const next = !prev;
       try {
@@ -4169,6 +4197,40 @@ const CodeAgentPage: React.FC = () => {
   const [mainBodyW, setMainBodyW] = useState(0);
   const pinnedAvailable = !focusMode && mainBodyW >= CHAT_MIN_W + PINNED_W_MIN + PINNED_GAP_W;
   const shownPinned = pinnedVisible && pinnedAvailable;
+  const summaryOpen = shownPinned || pinnedDrawer;
+  const openPinnedSummary = () => {
+    if (pinnedAvailable && !layout.rightDrawer) {
+      if (!shownPinned) togglePinnedInline();
+    } else setPinnedDrawer(true);
+  };
+  const togglePinnedSummary = () => {
+    if (pinnedDrawer) setPinnedDrawer(false);
+    else if (shownPinned) togglePinnedInline();
+    else openPinnedSummary();
+  };
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { setPinnedDrawer(false); }, [activeId, workPageActive, draftWorkspace]);
+  useEffect(() => {
+    if (!pinnedDrawer) return;
+    const origin = document.activeElement;
+    drawerRef.current?.querySelector('button')?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') { event.preventDefault(); setPinnedDrawer(false); }
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(drawerRef.current?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]'
+      ) ?? []).filter(el => el.getClientRects().length);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (origin instanceof HTMLElement && origin.isConnected) origin.focus();
+    };
+  }, [pinnedDrawer]);
 
   /**
    * 对话区滚动条的实测宽度。
@@ -4218,8 +4280,14 @@ const CodeAgentPage: React.FC = () => {
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
   const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
-  const [pinnedSessions, setPinnedSessions] = useState<Set<string>>(() => new Set());
-  const [unreadSessions, setUnreadSessions] = useState<Set<string>>(() => new Set());
+  const [pinnedSessions, setPinnedSessions] = useSessionFlags('vivian.workbench.pinned.v1');
+  const [unreadSessions, setUnreadSessions] = useSessionFlags('vivian.workbench.unread.v1');
+  useEffect(() => {
+    if (activeId) setUnreadSessions(current => {
+      if (!current.has(activeId)) return current;
+      const next = new Set(current); next.delete(activeId); return next;
+    });
+  }, [activeId, setUnreadSessions]);
 
   /** 设置里配置的默认工作区：新建任务直接建到这里，不再强制弹目录选择框。空串表示未设置。 */
   const [defaultWorkspace, setDefaultWorkspace] = useState('');
@@ -4237,7 +4305,7 @@ const CodeAgentPage: React.FC = () => {
     if (!['preview', 'browser', 'terminal'].includes(rightTab)) setPreviewFullView(false);
   }, [rightTab]);
   const [termTabs, setTermTabs] = useState<{ id: string; label: string; workingDirectory: string; ownerSessionId: string }[]>([]);
-  const [activeTermTab, setActiveTermTab] = useState<string | null>(null);
+  const [selectedTerminals, setSelectedTerminals] = useState<Record<string, string>>({});
   const termTabCounter = useRef(0);
   // 横向页签栏滚轮左右滑动
   const inspectorTabsRef = useWheelHorizontalScroll<HTMLDivElement>();
@@ -4256,14 +4324,27 @@ const CodeAgentPage: React.FC = () => {
   const [previewTabs, setPreviewTabs] = useState<{ path: string; key: string }[]>(initialSnapshot.previewTabs);
   const [activePreview, setActivePreview] = useState<string | null>(initialSnapshot.activePreview);
   const [previewTarget, setPreviewTarget] = useState<{ path: string; line: number; revision: number } | null>(null);
-  const previewCounter = useRef(0);
+  const previewCounter = useRef(initialSnapshot.previewTabs.length);
+  const previewViews = useRef(new Map<string, { tabs: typeof previewTabs; selected: string | null }>());
+  const previewOwner = useRef(initialView);
+  const previewState = useRef({ tabs: previewTabs, selected: activePreview });
+  previewState.current = { tabs: previewTabs, selected: activePreview };
+  const switchPreview = useCallback((key: string) => {
+    if (key === previewOwner.current) return;
+    previewViews.current.set(previewOwner.current, previewState.current);
+    previewOwner.current = key;
+    const state = previewViews.current.get(key);
+    setPreviewTabs(state?.tabs ?? []);
+    setActivePreview(state?.selected ?? null);
+    setPreviewTarget(null);
+  }, []);
   useLayoutEffect(() => {
     if (!pageGroup) return;
     const frame = requestAnimationFrame(() => {
       if (termTabsRef.current) revealWorkbenchTab(termTabsRef.current);
     });
     return () => cancelAnimationFrame(frame);
-  }, [rightTab, activePreview, activeTermTab, pageGroup, termTabsRef]);
+  }, [rightTab, activePreview, selectedTerminals, pageGroup, termTabsRef]);
 
 
   /** 打开一个文件到预览页：已开则切换过去，未开则新增页签。 */
@@ -4341,6 +4422,9 @@ const CodeAgentPage: React.FC = () => {
   const voiceRecordingRef = useRef(false);
   voiceRecordingRef.current = voiceRecording;
   const asrPartialRef = useRef('');
+  const asrOwnerRef = useRef<string | null>(null);
+  const asrGeneration = useRef(0);
+  const voiceBusy = useRef(false);
   // 本次录音开始时输入框已有文本长度（润色只处理 ASR 追加的尾部）
   const asrBaseLenRef = useRef(0);
 
@@ -4349,26 +4433,77 @@ const CodeAgentPage: React.FC = () => {
    * 草稿态的目标目录，直接供展示用：指定了目录就用它，用默认工作区（''）就回落到
    * 配置里的默认目录。没有草稿时是空串——调用方据此保留"未选择工作区"的原义。
    */
-  const draftDirectory = draftWorkspace === null ? '' : (draftWorkspace || defaultWorkspace || '');
+  const draftDirectory = !activeId ? (draftWorkspace || defaultWorkspace || '') : '';
+  composerDraftRef.current = { text: input, images: draftImages, refs: draftRefs };
+  const composerSettings = useMemo(() => ({ isolated: draftIsolated, branch: draftBranch, permission: draftPermission, reasoning: draftReasoning }),
+    [draftIsolated, draftBranch, draftPermission, draftReasoning]);
+  const settingsRef = useRef(composerSettings);
+  settingsRef.current = composerSettings;
+  const failedRef = useRef(failedDrafts);
+  failedRef.current = failedDrafts;
+  const imageSignature = useRef('[]');
+  const snapshotError = useRef(false);
   const snapshotRef = useRef<WorkbenchSnapshot>(initialSnapshot);
-  snapshotRef.current = { activeId, input, rightTab, workflowView, previewTabs, activePreview, previewFullView, sessionView, sessionSort, workspaceTreeOpen, scroll: snapshotRef.current.scroll };
+  snapshotRef.current = {
+    activeId, input, draftActive: !activeId, draftWorkspace, draftIsolated, draftBranch, draftPermission,
+    draftReasoning, composers: [], rightTab, workflowView, previewTabs, activePreview, previewFullView,
+    sessionView, sessionSort, workspaceTreeOpen, scroll: snapshotRef.current.scroll,
+  };
   const saveSnapshot = useCallback(() => {
-    // Do not overwrite the previous session while its backend state is loading.
-    if (!snapshotRef.current.activeId && initialSnapshot.activeId) return;
+    if (restoring) return;
+    const all = new Map(viewDraftsRef.current);
+    all.set(viewKeyRef.current, composerDraftRef.current);
+    projectSettings.set(draftViewKey(snapshotRef.current.draftWorkspace), settingsRef.current);
+    const files = new Map<string, File>();
+    for (const id of Object.keys(failedRef.current)) {
+      if (!all.has(id)) all.set(id, { text: '', images: [], refs: [] });
+    }
+    snapshotRef.current.composers = [...all].flatMap(([id, draft]) => {
+      const failed = failedRef.current[id];
+      if (deletedSessionIds.current.has(id) || (!draft.text && !draft.refs.length && !draft.images.length && !failed)) return [];
+      return [{ id, ...snapshotContent(id, draft, files), settings: projectSettings.get(id),
+        failed: failed ? snapshotContent(id, failed, files) : undefined }];
+    });
     const scroll = { ...snapshotRef.current.scroll };
     for (const selector of SNAPSHOT_SCROLL_SELECTORS) {
       const node = rootRef.current?.querySelector<HTMLElement>(selector);
       if (node) scroll[selector] = node.scrollTop;
     }
     snapshotRef.current.scroll = scroll;
-    try { localStorage.setItem(WORKBENCH_SNAPSHOT_KEY, JSON.stringify(snapshotRef.current)); } catch { /* storage disabled/full */ }
-  }, [initialSnapshot.activeId]);
+    try {
+      localStorage.setItem(WORKBENCH_SNAPSHOT_KEY, JSON.stringify(snapshotRef.current));
+      snapshotError.current = false;
+    } catch {
+      if (!snapshotError.current) notifyError(t('workbench.draftFull'));
+      snapshotError.current = true;
+      return;
+    }
+    const signature = JSON.stringify([...files.keys()].sort());
+    if (signature === imageSignature.current) return;
+    imageSignature.current = signature;
+    void saveDraftImages(files).catch(() => {
+      if (imageSignature.current !== signature) return;
+      imageSignature.current = '';
+      notifyError(t('workbench.draftImageError'));
+    });
+  }, [restoring, projectSettings, notifyError, t]);
   useEffect(() => {
     saveSnapshot();
-  }, [activeId, input, rightTab, workflowView, previewTabs, activePreview, previewFullView, sessionView, sessionSort, workspaceTreeOpen, saveSnapshot]);
+  }, [activeId, input, draftRefs, draftImages, draftRevision, failedDrafts, draftWorkspace, draftIsolated, draftBranch, draftPermission,
+    draftReasoning, rightTab, workflowView, previewTabs, activePreview, previewFullView, sessionView,
+    sessionSort, workspaceTreeOpen, saveSnapshot]);
+  const scrollSaveTimer = useRef<number>();
+  const scheduleScrollSave = useCallback(() => {
+    window.clearTimeout(scrollSaveTimer.current);
+    scrollSaveTimer.current = window.setTimeout(saveSnapshot, 180);
+  }, [saveSnapshot]);
   useLayoutEffect(() => {
     window.addEventListener('pagehide', saveSnapshot);
-    return () => { saveSnapshot(); window.removeEventListener('pagehide', saveSnapshot); };
+    return () => {
+      window.clearTimeout(scrollSaveTimer.current);
+      saveSnapshot();
+      window.removeEventListener('pagehide', saveSnapshot);
+    };
   }, [saveSnapshot]);
   const snapshotRestoredRef = useRef(false);
   useEffect(() => {
@@ -4406,43 +4541,47 @@ const CodeAgentPage: React.FC = () => {
     setDeliverables(activeSession?.deliverables ?? []);
   }, [activeSession]);
 
-  // 消息级反馈跟随活动会话
-  useEffect(() => {
-    setMsgFeedback(activeSession?.message_feedback ?? {});
-  }, [activeSession]);
+  const msgFeedback = activeSession?.message_feedback ?? {};
 
   // 宿主记录的本轮改动清单（消息下标 → 改动项），跟随活动会话
-  const msgChanges = useMemo(() => activeSession?.message_changes ?? {}, [activeSession]);
+  const msgChanges = activeSession?.message_changes;
+  const [turnRequest, setTurnRequest] = useState<{ owner: string | null; index: number; serial: number }>();
+  const requestedTurn = turnRequest?.owner === activeId ? turnRequest : undefined;
+  const reviewIndex = useMemo(() => requestedTurn?.index
+    ?? Object.keys(msgChanges ?? {}).reduce((latest, key) => Math.max(latest, Number(key)), -1),
+    [msgChanges, requestedTurn]);
+  const reviewFiles = msgChanges?.[reviewIndex];
+  const reviewStamp = messages[reviewIndex]?.timestamp;
+  const reviewTurn = useMemo<TurnReview | undefined>(() => {
+    if (!reviewFiles?.length) return;
+    const label = reviewStamp ? new Date(reviewStamp).toLocaleString(i18n.language) : '#' + (reviewIndex + 1);
+    return { label, files: reviewFiles };
+  }, [reviewFiles, reviewStamp, reviewIndex, i18n.language]);
+  useEffect(() => {
+    if (rightTab !== 'changes' || turnRequest?.owner !== activeId) setTurnRequest(undefined);
+  }, [rightTab, activeId, turnRequest]);
+
+  // Keep background terminals mounted, but only expose tabs for this checkout and session.
+  const terminalOwner = activeSession?.session_id ?? '';
+  const terminalDirectory = activeSession?.working_directory || (!activeId && !draftIsolated ? draftDirectory : '');
+  const terminalScope = JSON.stringify([terminalOwner, terminalDirectory]);
+  const currentTermTabs = useMemo(() => termTabs.filter(tab =>
+    tab.ownerSessionId === terminalOwner && tab.workingDirectory === terminalDirectory),
+    [termTabs, terminalOwner, terminalDirectory]);
+  const activeTermTab = currentTermTabs.find(tab => tab.id === selectedTerminals[terminalScope])?.id
+    ?? currentTermTabs[currentTermTabs.length - 1]?.id ?? null;
+  const selectTerminal = useCallback((id: string) => {
+    setSelectedTerminals(previous => ({ ...previous, [terminalScope]: id }));
+    setRightTab('terminal');
+  }, [terminalScope]);
 
   useEffect(() => {
-    if (!activeSession?.session_id) return;
-    setTermTabs(tabs => tabs.map(tab => !tab.ownerSessionId
-      && (!tab.workingDirectory || tab.workingDirectory === activeSession.working_directory)
-      ? { ...tab, ownerSessionId: activeSession.session_id } : tab));
-  }, [activeSession?.session_id, activeSession?.working_directory]);
-
-  // 无工作区时 cwd 为空串，后端 ConPTY 以当前目录启动
-  const ensureTermTab = useCallback((): string | null => {
-    const cwd = activeSession?.working_directory ?? '';
-    const existing = termTabs.find((t) => t.workingDirectory === cwd && t.ownerSessionId === (activeSession?.session_id ?? ''));
-    if (existing) {
-      setActiveTermTab(existing.id);
-      return existing.id;
+    if (!restoring && rightTab === 'terminal' && !activeTermTab) {
+      setRightTab('overview');
+      setPreviewFullView(false);
+      lastPage.current = 'browser';
     }
-    termTabCounter.current += 1;
-    const id = `term-${Date.now()}-${termTabCounter.current}`;
-    const label = cwd ? (cwd.split(/[\\/]/).pop() || cwd) : t('mind_inspector.code_tab_terminal');
-    setTermTabs((prev) => [...prev, { id, label, workingDirectory: cwd, ownerSessionId: activeSession?.session_id ?? '' }]);
-    setActiveTermTab(id);
-    return id;
-  }, [activeSession, termTabs, t]);
-
-  // 切到终端视图且无终端时自动开一个
-  useEffect(() => {
-    if (rightTab === 'terminal' && termTabs.length === 0) {
-      ensureTermTab();
-    }
-  }, [rightTab, termTabs.length, ensureTermTab]);
+  }, [restoring, rightTab, activeTermTab]);
 
   const toggleRightSidebar = useCallback(() => {
     setFocusMode(false);
@@ -4506,25 +4645,39 @@ const CodeAgentPage: React.FC = () => {
   }, []);
 
   const handleAddTermTab = useCallback(() => {
-    const cwd = activeSession?.working_directory ?? '';
-    termTabCounter.current += 1;
-    const id = `term-${Date.now()}-${termTabCounter.current}`;
-    const label = cwd ? (cwd.split(/[\\/]/).pop() || cwd) : t('mind_inspector.code_tab_terminal');
-    setTermTabs((prev) => [...prev, { id, label, workingDirectory: cwd, ownerSessionId: activeSession?.session_id ?? '' }]);
-    setActiveTermTab(id);
-    setRightTab('terminal');
-  }, [activeSession, t]);
+    if (restoring || !terminalDirectory) {
+      notifyError(!activeId && draftIsolated ? t('workbench.terminalAfterSend') : t('workbench.terminalPick'));
+      return;
+    }
+    const id = `term-${Date.now()}-${++termTabCounter.current}`;
+    const label = terminalDirectory.split(/[\\/]/).pop() || t('mind_inspector.code_tab_terminal');
+    setTermTabs(previous => [...previous, { id, label, workingDirectory: terminalDirectory, ownerSessionId: terminalOwner }]);
+    selectTerminal(id);
+  }, [terminalDirectory, terminalOwner, selectTerminal, activeId, draftIsolated, restoring, notifyError, t]);
 
   const handleCloseTermTab = useCallback((id: string) => {
-    setTermTabs((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      setActiveTermTab((cur) => (cur === id ? (next.length > 0 ? next[next.length - 1].id : null) : cur));
-      if (next.length === 0) setRightTab(current => current === 'terminal' ? 'browser' : current);
-      return next;
-    });
+    setTermTabs(previous => previous.filter(tab => tab.id !== id));
+    if (currentTermTabs.length === 1 && rightTab === 'terminal') setRightTab('browser');
+  }, [currentTermTabs.length, rightTab]);
+
+  // A late attachment or failed send belongs to the originating composer.
+  const updateComposer = useCallback((owner: string, change: (draft: ComposerDraft) => ComposerDraft) => {
+    if (deletedSessionIds.current.has(owner)) return;
+    const visible = owner === viewKeyRef.current;
+    const previous = visible ? composerDraftRef.current : viewDraftsRef.current.get(owner);
+    const next = change(previous ?? { text: '', images: [], refs: [] });
+    if (visible) {
+      composerDraftRef.current = next;
+      setInput(next.text);
+      setDraftImages(next.images);
+      setDraftRefs(next.refs);
+    } else {
+      viewDraftsRef.current.set(owner, next);
+      bumpDraftRevision(v => v + 1);
+    }
   }, []);
 
-  const addImages = useCallback((files: readonly File[]) => {
+  const addImages = useCallback((files: readonly File[], owner = viewKeyRef.current) => {
     const images = files.filter((f) => IMAGE_MIME_TYPES.has(f.type));
     if (images.length !== files.length) {
       void emit('toast:show', {
@@ -4533,15 +4686,13 @@ const CodeAgentPage: React.FC = () => {
       });
     }
     if (images.length === 0) return;
-    setDraftImages((prev) => [
-      ...prev,
-      ...images.map((file) => ({
-        id: nextAttachmentId(),
-        file,
-        previewUrl: URL.createObjectURL(file),
-      })),
-    ]);
-  }, [t]);
+    updateComposer(owner, draft => ({
+      ...draft,
+      images: [...draft.images, ...images.map(file => ({
+        id: crypto.randomUUID(), file, previewUrl: URL.createObjectURL(file),
+      }))],
+    }));
+  }, [t, updateComposer]);
 
   const removeImage = useCallback((id: string) => {
     setDraftImages((prev) => {
@@ -4551,47 +4702,56 @@ const CodeAgentPage: React.FC = () => {
     });
   }, []);
 
-  const addFilePaths = useCallback(async (paths: string[]) => {
-    for (const path of paths) {
-      try {
-        if (/\.(png|jpe?g|webp|gif)$/i.test(path)) {
-          const resp = await fetch(convertFileSrc(path));
-          if (!resp.ok) throw new Error(t('mind_inspector.code_img_read_failed'));
-          const blob = await resp.blob();
-          const ext = path.split('.').pop()?.toLowerCase();
-          const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`;
-          addImages([new File([blob], path.split(/[\\/]/).pop() || 'image', { type: mime })]);
-        } else {
-          const file = await saveSharedFile(path);
-          setDraftRefs((prev) => [...prev, { path: file.path, label: file.filename }]);
-        }
-      } catch (e) {
-        notifyError(`${path.split(/[\\/]/).pop()}: ${String(e)}`);
-      }
-    }
-    inputRef.current?.focus();
-  }, [addImages, notifyError, t]);
-
-  const handleAttachClick = useCallback(async () => {
+  const addFilePaths = useCallback(async (source: string[] | (() => Promise<string | string[] | null>)) => {
+    const owner = viewKeyRef.current;
+    if (restoring || (owner.startsWith(DRAFT_VIEW_KEY) && creating)) return;
+    // Include the native picker in the pending window, even before it returns a path.
+    const counts = pendingAttachments.current;
+    counts.set(owner, (counts.get(owner) ?? 0) + 1);
+    bumpDraftRevision(v => v + 1);
     try {
-      const picked = await openDialog({
-        directory: false,
-        multiple: true,
-        defaultPath: activeSession?.working_directory || draftDirectory || undefined,
-      });
-      if (picked === null) return;
-      const paths = Array.isArray(picked) ? picked : [picked];
-      await addFilePaths(paths);
+      const picked = typeof source === 'function' ? await source() : source;
+      if (!picked) return;
+      for (const path of Array.isArray(picked) ? picked : [picked]) {
+        if (deletedSessionIds.current.has(owner)) return;
+        try {
+          if (/\.(png|jpe?g|webp|gif)$/i.test(path)) {
+            const resp = await fetch(convertFileSrc(path));
+            if (!resp.ok) throw new Error(t('mind_inspector.code_img_read_failed'));
+            const blob = await resp.blob();
+            const ext = path.split('.').pop()?.toLowerCase();
+            const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`;
+            addImages([new File([blob], path.split(/[\\/]/).pop() || 'image', { type: mime })], owner);
+          } else {
+            const file = await saveSharedFile(path);
+            updateComposer(owner, draft => ({
+              ...draft, refs: [...draft.refs, { path: file.path, label: file.filename }],
+            }));
+          }
+        } catch (e) {
+          notifyError((path.split(/[\\/]/).pop() || path) + ' · ' + String(e));
+        }
+      }
     } catch (e) {
       notifyError(t('mind_inspector.code_img_add_failed', { e: String(e) }));
+    } finally {
+      const left = (counts.get(owner) ?? 1) - 1;
+      if (left) counts.set(owner, left); else counts.delete(owner);
+      bumpDraftRevision(v => v + 1);
+      if (owner === viewKeyRef.current) inputRef.current?.focus();
     }
-  }, [activeSession, draftDirectory, addFilePaths, t, notifyError]);
+  }, [addImages, notifyError, t, updateComposer, restoring, creating]);
+
+  const handleAttachClick = useCallback(() => addFilePaths(() => openDialog({
+    directory: false, multiple: true,
+    defaultPath: activeSession?.working_directory || draftDirectory || undefined,
+  })), [activeSession, draftDirectory, addFilePaths]);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
     void getCurrentWindow().onDragDropEvent(({ payload }) => {
-      if (disposed) return;
+      if (disposed || !workPageActive) return;
       if (payload.type === 'leave') { setDragActive(false); return; }
       // Native positions are physical pixels relative to the webview.
       const rect = rootRef.current?.querySelector('.codex-main')?.getBoundingClientRect();
@@ -4606,7 +4766,7 @@ const CodeAgentPage: React.FC = () => {
       disposed = true;
       unlisten?.();
     };
-  }, [addFilePaths, notifyError]);
+  }, [addFilePaths, notifyError, workPageActive]);
 
   const loadSessionMatches = useCallback((query: string) => invoke<CodingSession[]>('coding_list_sessions', { query }), []);
 
@@ -4689,18 +4849,6 @@ const CodeAgentPage: React.FC = () => {
     });
   }, [t]);
 
-  /**
-   * 输入框草稿按「视图」存：正式会话用 session_id 作键，预备会话用
-   * [`DRAFT_VIEW_KEY`]。切视图时先存当前、再装目标，输入框里的字就不会串到
-   * 别的会话去——预备会话的草稿也因此能一直留着。
-   */
-  const viewDraftsRef = useRef(new Map<string, ComposerDraft>());
-  /** 当前输入框归属的视图键；初始为空串（还没绑定任何会话）。 */
-  const viewKeyRef = useRef('');
-  /** 输入框当前值的镜像，供切换视图时同步读取（state 在回调闭包里可能过期）。 */
-  const composerDraftRef = useRef<ComposerDraft>({ text: input, images: [], refs: [] });
-  composerDraftRef.current = { text: input, images: draftImages, refs: draftRefs };
-
   // 卸载时释放未发送草稿和各视图暂存草稿里的 Blob previewUrl，避免 ObjectURL 泄漏
   useEffect(() => {
     return () => {
@@ -4714,35 +4862,61 @@ const CodeAgentPage: React.FC = () => {
         }
       };
       revokeAll(composerDraftRef.current.images);
-      for (const draft of viewDraftsRef.current.values()) {
-        revokeAll(draft.images);
-      }
+      for (const draft of viewDraftsRef.current.values()) revokeAll(draft.images);
+      for (const failed of Object.values(failedRef.current)) revokeAll(failed.images);
     };
   }, []);
 
   const switchComposerDraft = useCallback((to: string) => {
     const from = viewKeyRef.current;
     if (from === to) return;
-    viewDraftsRef.current.set(from, composerDraftRef.current);
+    if (!deletedSessionIds.current.has(from)) viewDraftsRef.current.set(from, composerDraftRef.current);
     const next = viewDraftsRef.current.get(to) ?? { text: '', images: [], refs: [] };
+    viewDraftsRef.current.delete(to);
     viewKeyRef.current = to;
+    composerDraftRef.current = next;
     setInput(next.text);
     setDraftImages(next.images);
     setDraftRefs(next.refs);
   }, []);
 
   useEffect(() => {
+    let canceled = false;
     void (async () => {
-      setDefaultWorkspace(await refreshDefaultWorkspace());
+      const keys = new Set<string>();
+      for (const entry of initialSnapshot.composers) {
+        for (const id of entry.imageIds ?? []) keys.add(imageKey(entry.id, id));
+        for (const id of entry.failed?.imageIds ?? []) keys.add(imageKey(entry.id, id));
+      }
+      const files = await loadDraftImages(keys).catch(() => new Map<string, File>());
+      if (canceled) return;
+      if (files.size !== keys.size) notifyError(t('workbench.draftImageMissing'));
+      imageSignature.current = JSON.stringify([...files.keys()].sort());
+      const failures: Record<string, ComposerDraft> = {};
+      for (const entry of initialSnapshot.composers) {
+        if (entry.failed) failures[entry.id] = restoreContent(entry.id, entry.failed, files);
+        if (entry.imageIds?.length) {
+          const { images } = restoreContent(entry.id, entry, files);
+          updateComposer(entry.id, draft => ({ ...draft, images: [...images, ...draft.images] }));
+        }
+      }
+      setFailedDrafts(failures);
+      const defaultDir = await refreshDefaultWorkspace();
+      if (canceled) return;
+      setDefaultWorkspace(defaultDir);
       const list = await refreshSessions();
-      if (list.length > 0 && !activeIdRef.current && !requestedSessionRef.current) {
+      if (list.length > 0 && !initialSnapshot.draftActive && !activeIdRef.current
+        && !requestedSessionRef.current && sessionSelection.current === 0
+        && (initialSnapshot.activeId || !composerDraftRef.current.text)) {
         let latest = list.find(session => session.session_id === initialSnapshot.activeId);
         if (!latest && initialSnapshot.activeId) {
           latest = (await invoke<CodingSession[]>('coding_list_sessions', { sessionId: initialSnapshot.activeId }))[0];
           if (latest) { const restored = latest; setSessions(previous => [...previous, restored]); }
         }
         latest ??= [...list].sort((a, b) => b.updated_at - a.updated_at)[0];
-        if (initialSnapshot.activeId && latest.session_id !== initialSnapshot.activeId) { setPreviewTabs([]); setActivePreview(null); setInput(''); setPreviewFullView(false); }
+        if (initialSnapshot.activeId && latest.session_id !== initialSnapshot.activeId) {
+          setPreviewTabs([]); setActivePreview(null); setPreviewFullView(false);
+        }
         const selection = sessionSelection.current;
         latest = await hydrateSession(latest);
         const modelId = latest.model_id ?? await loadActiveModelId();
@@ -4750,28 +4924,40 @@ const CodeAgentPage: React.FC = () => {
         const restored = latest;
         setSessions(previous => previous.map(s => s.session_id === restored.session_id ? restored : s));
         setActiveId(latest.session_id);
-        // 快照里恢复出来的输入内容属于这个会话，绑定视图键后切走才能原样存回去
-        viewKeyRef.current = latest.session_id;
+        switchComposerDraft(latest.session_id);
+        previewOwner.current = latest.session_id;
         setRunning(latest.status === 'running');
         setMessages(latest.messages ?? []);
         setPermission(latest.permission ?? 'workspace_write');
         setStats(latest.stats ?? null);
         setReasoningLevel(latest.reasoning_level ?? 'high');
         setModelName(modelId ?? '');
-      } else if (list.length === 0) {
+      } else if (!requestedSessionRef.current && !activeIdRef.current && sessionSelection.current === 0) {
+        const directory = initialSnapshot.draftWorkspace || defaultDir;
+        const key = draftViewKey(directory);
+        if (viewKeyRef.current === DRAFT_VIEW_KEY && !viewDraftsRef.current.has(key)) {
+          // Pin legacy unowned input to the first visible default workspace.
+          viewKeyRef.current = key;
+          previewOwner.current = key;
+        }
+        setDraftWorkspace(directory);
+        switchComposerDraft(key);
+        switchPreview(key);
         // 无任何会话（未选择工作区）时也要加载全局激活工作模型，让模型下拉框显示正确
         const selection = sessionSelection.current;
         const active = await loadActiveModelId();
         if (active && selection === sessionSelection.current && !activeIdRef.current && !requestedSessionRef.current) setModelName(active);
       }
-    })().catch(error => setPageError(String(error)));
+    })().catch(error => { if (!canceled) setPageError(String(error)); })
+      .finally(() => { if (!canceled) setRestoring(false); });
+    return () => { canceled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const switchSession = useCallback(async (s: CodingSession) => {
+  const switchSession = useCallback(async (s: CodingSession, created = false) => {
     if (deletedSessionIds.current.has(s.session_id)) return false;
     const selection = ++sessionSelection.current;
-    try { s = await hydrateSession(s); }
+    try { if (!created) s = await hydrateSession(s); }
     catch (error) { if (selection === sessionSelection.current) notifyError(String(error)); return false; }
     if (selection !== sessionSelection.current || deletedSessionIds.current.has(s.session_id)) return false;
     const modelId = s.model_id ?? await loadActiveModelId();
@@ -4788,14 +4974,12 @@ const CodeAgentPage: React.FC = () => {
     setStreamingText('');
     setThinkingText('');
     setStats(s.stats ?? null);
-    // 切换会话清空预览页签
-    setPreviewTabs([]);
-    setActivePreview(null);
+    switchPreview(s.session_id);
     setPermission(s.permission ?? 'workspace_write');
     setReasoningLevel(s.reasoning_level ?? 'high');
     setModelName(modelId ?? '');
     return true;
-  }, [hydrateSession, loadActiveModelId, notifyError, switchComposerDraft]);
+  }, [hydrateSession, loadActiveModelId, notifyError, switchComposerDraft, switchPreview]);
 
   useEffect(() => {
     if (!requestedSession) return;
@@ -4818,31 +5002,51 @@ const CodeAgentPage: React.FC = () => {
   const createSessionInWorkspace = useCallback(async (dir: string, isolated = false): Promise<CodingSession | null> => {
     if (creating) return null;
     setCreating(true);
+    const selection = sessionSelection.current;
     try {
       const active = await invoke<{ character_id: string }>('get_active_character');
       const session = await invoke<CodingSession>('coding_new_session', {
         charId: active.character_id,
         workingDirectory: dir,
+        expectedWorkspace: !dir && defaultWorkspace || undefined,
         isolated,
+        startBranch: isolated && draftBranch ? draftBranch : undefined,
+        permission: draftPermission,
         reasoningLevel,
       });
-      const list = await refreshSessions();
-      const fresh = list.find((s) => s.session_id === session.session_id) || session;
-      // 必须 await：switchSession 内部要先读会话详情再落地 activeId/messages，
-      // 不等它的话，调用方（handleSend）随后写入的首条用户消息会被它的
-      // setMessages(空历史) 覆盖掉。
-      await switchSession(fresh);
-      setDraftWorkspace(null);
-      setInput('');
-      inputRef.current?.focus();
-      return fresh;
+      // Compare the full creation response, never the asynchronously refreshed sidebar row.
+      // Windows canonicalized paths can have a verbatim prefix and backslashes.
+      const directoryKey = (value: string) => {
+        const path = value.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '').replace(/\/+$/, '');
+        return /^([a-z]:|\/\/)/i.test(path) ? path.toLowerCase() : path;
+      };
+      const target = session.isolation;
+      const expected = dir || defaultWorkspace;
+      if (!session.session_id || !session.working_directory || session.permission !== draftPermission
+        || !!target !== isolated || (expected && directoryKey(target?.source || session.working_directory) !== directoryKey(expected))
+        || (target && (!target.source || !target.directory || (draftBranch && !target.base)
+          || directoryKey(target.directory) !== directoryKey(session.working_directory)
+          || directoryKey(target.directory) === directoryKey(target.source)))) {
+        throw new Error(t('workbench.targetMismatch'));
+      }
+      if (!isolated) {
+        setTermTabs(tabs => tabs.map(tab => !tab.ownerSessionId && tab.workingDirectory === session.working_directory
+          ? { ...tab, ownerSessionId: session.session_id } : tab));
+      }
+      // Creating a thread is asynchronous. Do not steal a later selection.
+      if (selection === sessionSelection.current) {
+        const selected = await switchSession(session, true);
+        if (selected !== false) inputRef.current?.focus();
+      }
+      void refreshSessions();
+      return session;
     } catch (e) {
       notifyError(t('mind_inspector.code_create_ws_failed', { e: String(e) }));
       return null;
     } finally {
       setCreating(false);
     }
-  }, [creating, refreshSessions, switchSession, t, notifyError, reasoningLevel]);
+  }, [creating, refreshSessions, switchSession, t, notifyError, reasoningLevel, draftBranch, draftPermission, defaultWorkspace]);
 
   /** 弹出目录选择框；用户取消或对话框失败返回 null。 */
   const pickDirectory = useCallback(async (): Promise<string | null> => {
@@ -4855,15 +5059,6 @@ const CodeAgentPage: React.FC = () => {
     }
   }, [t, notifyError]);
 
-  /** Backend resolves the configured default or the system Documents/Vivian folder. */
-  const createSessionByDefault = useCallback(async (isolated = false): Promise<CodingSession | null> => {
-    const created = await createSessionInWorkspace('', isolated);
-    if (created) return created;
-    const dir = await pickDirectory();
-    if (!dir) return null;
-    return createSessionInWorkspace(dir, isolated);
-  }, [createSessionInWorkspace, pickDirectory]);
-
   /**
    * 进入预备会话：只把界面切到「待创建」空态，不调后端。
    * 真正落库推迟到 [`ensureSession`]（用户提交第一条消息时）。
@@ -4875,12 +5070,23 @@ const CodeAgentPage: React.FC = () => {
     if (creating) return;
     // 作废进行中的会话切换，避免它稍后把视图又覆盖回旧会话
     sessionSelection.current += 1;
-    // 输入框跟着视图走：把当前会话的草稿存好，装回预备会话上次写的草稿
-    switchComposerDraft(DRAFT_VIEW_KEY);
-    setDraftWorkspace(prev => dir ?? prev ?? '');
-    if (activeIdRef.current) setDraftIsolated(false);
+    // Each target owns a separate draft, attachment queue, permissions and set of previews.
+    // A blank target inherits the isolation choice but never inherits full access.
+    const directory = (dir ?? draftWorkspace) || defaultWorkspace;
+    const key = draftViewKey(directory);
+    projectSettings.set(draftKey, composerSettings);
+    const target = projectSettings.get(key) ?? {
+      isolated: draftIsolated, branch: '', reasoning: draftReasoning,
+      permission: draftPermission === 'read_only' ? draftPermission : 'workspace_write',
+    };
+    switchComposerDraft(key);
+    setDraftWorkspace(directory);
+    setDraftIsolated(target.isolated);
+    setDraftBranch(target.branch);
+    setDraftPermission(target.permission);
+    setDraftReasoning(target.reasoning);
+    setReasoningLevel(target.reasoning);
     if (activeIdRef.current) {
-      setReasoningLevel('auto');
       setModelName('');
       const selection = sessionSelection.current;
       void loadActiveModelId().then(id => {
@@ -4894,26 +5100,19 @@ const CodeAgentPage: React.FC = () => {
     setStreamingText('');
     setThinkingText('');
     setStats(null);
-    setPreviewTabs([]);
-    setActivePreview(null);
+    switchPreview(key);
     inputRef.current?.focus();
-  }, [creating, switchComposerDraft, loadActiveModelId]);
+  }, [creating, switchComposerDraft, loadActiveModelId, draftWorkspace, draftReasoning, switchPreview,
+    defaultWorkspace, draftKey, projectSettings, composerSettings, draftIsolated, draftPermission]);
 
-  /**
-   * 保证存在一个可用会话：已有则复用；预备会话则此时才真正创建会话；
-   * 都没有时按默认工作区新建。返回会话 id，取消/失败返回 null。
-   */
-  const ensureSession = useCallback(async (): Promise<string | null> => {
-    if (activeId) return activeId;
-    // 预备会话指定了具体目录：只在这个目录建，失败就停（不偷偷换去默认工作区）
-    if (draftWorkspace) {
-      const created = await createSessionInWorkspace(draftWorkspace, draftIsolated);
-      return created?.session_id ?? null;
-    }
-    // 预备会话用默认工作区（''）或压根没有预备会话：沿用"默认目录 → 失败再让用户选"的旧路径
-    const created = await createSessionByDefault(draftIsolated);
-    return created?.session_id ?? null;
-  }, [activeId, draftWorkspace, draftIsolated, createSessionInWorkspace, createSessionByDefault]);
+  // Resolve the exact target shown above the editor. Never retry a failed creation in another folder.
+  const ensureSession = useCallback(async (): Promise<CodingSession | null> => {
+    if (activeId) return activeSession;
+    if (draftDirectory) return createSessionInWorkspace(draftDirectory === defaultWorkspace ? '' : draftDirectory, draftIsolated);
+    const dir = await pickDirectory();
+    if (dir) openDraftSession(dir);
+    return null;
+  }, [activeId, activeSession, draftDirectory, defaultWorkspace, draftIsolated, createSessionInWorkspace, pickDirectory, openDraftSession]);
 
   /** 「新会话」主点击：回到预备会话（没有就开一个），草稿一直都在。 */
   const handleCreate = useCallback(async () => {
@@ -4924,8 +5123,9 @@ const CodeAgentPage: React.FC = () => {
   /** 「新会话」下拉菜单：本次手动指定目录，同样先进草稿。 */
   const handleCreateWithPick = useCallback(async () => {
     if (creating) return;
+    const selection = sessionSelection.current;
     const dir = await pickDirectory();
-    if (!dir) return;
+    if (!dir || selection !== sessionSelection.current) return;
     openDraftSession(dir);
   }, [creating, pickDirectory, openDraftSession]);
 
@@ -4947,6 +5147,16 @@ const CodeAgentPage: React.FC = () => {
     setSessions(previous => previous.filter(session => session.session_id !== id));
     try {
       await invoke('coding_delete_session', { sessionId: id });
+      const removedDraft = viewKeyRef.current === id ? composerDraftRef.current : viewDraftsRef.current.get(id);
+      for (const image of removedDraft?.images ?? []) URL.revokeObjectURL(image.previewUrl);
+      for (const image of failedRef.current[id]?.images ?? []) URL.revokeObjectURL(image.previewUrl);
+      setFailedDrafts(previous => { const next = { ...previous }; delete next[id]; return next; });
+      viewDraftsRef.current.delete(id);
+      bumpDraftRevision(v => v + 1);
+      previewViews.current.delete(id);
+      setTermTabs(tabs => tabs.filter(tab => tab.ownerSessionId !== id));
+      autoOpenedApprovals.current.delete(id);
+      setPinnedSessions(current => { const next = new Set(current); next.delete(id); return next; });
       if (activeIdRef.current === id) {
         const next = sessions.find(session => !deletedSessionIds.current.has(session.session_id));
         openDraftSession();
@@ -4955,6 +5165,7 @@ const CodeAgentPage: React.FC = () => {
       void refreshSessions();
     } catch (error) {
       deletedSessionIds.current.delete(id);
+      bumpDraftRevision(v => v + 1);
       ++sessionRefresh.current;
       if (target) setSessions(previous => previous.some(session => session.session_id === id) ? previous : [...previous, target].sort((a, b) => b.updated_at - a.updated_at));
       notifyError(String(error));
@@ -5012,20 +5223,23 @@ const CodeAgentPage: React.FC = () => {
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', onKey); };
   }, [sessionMenu]);
 
-  const handleSend = useCallback(async () => {
+  const handleSend = useCallback(async (steer = false) => {
+    if (steer && !running) return;
     const text = input.trim();
     const hasImages = draftImages.length > 0;
     const hasRefs = draftRefs.length > 0;
     if (!text && !hasImages && !hasRefs) return;
+    if (pendingAttachments.current.has(viewKeyRef.current)) { notifyError(t('workbench.waitForFiles')); return; }
     if (running) {
       const sid = activeIdRef.current;
-      if (!sid) return;
+      if (!sid || queuing.current.has(sid)) return;
+      queuing.current.add(sid);
       const sentImages = draftImages, sentRefs = draftRefs;
       try {
         const images = await Promise.all(sentImages.map(async draft => ({
           media_type: draft.file.type, data: await fileToBase64(draft.file), name: draft.file.name || null,
         })));
-        await pendingInputs.enqueue({ content: text, images, file_refs: sentRefs.map(ref => ({ path: ref.path })) });
+        await pendingInputs.enqueue({ content: text, images, file_refs: sentRefs.map(ref => ({ path: ref.path })) }, steer);
         const matches = (draft: ComposerDraft) => draft.text === input && draft.images === sentImages && draft.refs === sentRefs;
         let acceptedDraft = false;
         if (activeIdRef.current === sid && composerDraftRef.current.text === input
@@ -5035,77 +5249,104 @@ const CodeAgentPage: React.FC = () => {
         } else if (activeIdRef.current !== sid) {
           const saved = viewDraftsRef.current.get(sid);
           if (saved && matches(saved)) {
-            viewDraftsRef.current.set(sid, { text: '', images: [], refs: [] });
+            viewDraftsRef.current.delete(sid);
+            bumpDraftRevision(v => v + 1);
             acceptedDraft = true;
           }
         }
         if (acceptedDraft) for (const image of sentImages) URL.revokeObjectURL(image.previewUrl);
-      } catch (error) { notifyError(String(error)); }
+      } catch (error) {
+        if (activeIdRef.current === sid) notifyError(String(error));
+      } finally {
+        queuing.current.delete(sid);
+      }
       return;
     }
-    // 无工作模型时无法路由：先判模型再建会话，否则会白留一个空会话在侧边栏
-    if (modelSettingsBusy) return;
-    await reasoningChanges.current;
-    if (activeIdRef.current !== activeId) return;
-    const needsModel = slashNeedsModel(text);
-    if (needsModel && !(activeId && modelName) && !(await loadActiveModelId())) {
-      setModelHighlight(true);
-      notifyError(t('mind_inspector.code_no_work_model'));
-      return;
-    }
-    // 空态首次发送：先保证有会话（预备会话在此转正），再继续发送
-    const sid = await ensureSession();
-    if (!sid) return;
-    setBudgetStopped(false);
-    setBudgetHint(false);
-    setRunning(true);
-    atBottomRef.current = true;
-    setAtBottom(true);
-    const images: CodingImageView[] = [];
-    for (const d of draftImages) {
-      try {
-        images.push({
-          media_type: d.file.type,
-          data: await fileToBase64(d.file),
-          name: d.file.name || null,
-        });
-      } catch { /* 单张读取失败跳过 */ }
-    }
-    if (text || images.length > 0 || draftRefs.length > 0) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'user',
-          content: text,
-          images: images.length > 0 ? images : undefined,
-          file_refs: draftRefs.length > 0 ? draftRefs.map((r) => ({ path: r.path })) : undefined,
-          timestamp: Date.now(),
-        },
-      ]);
-    }
-    setInput('');
-    const sentDrafts = draftImages;
-    setDraftImages([]);
-    const sentRefs = draftRefs;
-    setDraftRefs([]);
+    // 无工作模型时无法路由。等待配置落地期间和附件编码期间都可能发生会话切换。
+    const owner = activeId ?? draftKey;
+    if (restoring || modelSettingsBusy || submitting.current.has(owner) || viewKeyRef.current !== owner) return;
+    submitting.current.add(owner);
+    const original: ComposerDraft = { text: input, images: draftImages, refs: draftRefs };
+    const matches = (draft: ComposerDraft | undefined) => draft?.text === input
+      && draft.images === draftImages && draft.refs === draftRefs;
+    const selection = sessionSelection.current;
+    const current = () => selection === sessionSelection.current && viewKeyRef.current === owner
+      && (activeId || settingsRef.current === composerSettings) && matches(composerDraftRef.current);
     try {
-      await invoke('coding_send_message', {
-        sessionId: sid,
-        message: text,
-        images: images.length > 0 ? images : undefined,
-        fileRefs: sentRefs.length > 0 ? sentRefs.map((r) => ({ path: r.path })) : undefined,
-      });
-      // 预备会话已转正：草稿作废，否则再点「新会话」会把刚发出去的内容又填回来
-      viewDraftsRef.current.delete(DRAFT_VIEW_KEY);
-      for (const d of sentDrafts) URL.revokeObjectURL(d.previewUrl);
-    } catch (e) {
-      setInput(text);
-      setDraftImages(sentDrafts);
-      setDraftRefs(sentRefs);
-      setMessages((prev) => [...prev, { role: 'error', content: String(e), timestamp: Date.now() }]);
-      setRunning(false);
+      await reasoningChanges.current;
+      if (activeId) await permissionChangeQueue.current.get(activeId);
+      if (!current()) return;
+      if (slashNeedsModel(text) && !(activeId && modelName) && !(await loadActiveModelId())) {
+        setModelHighlight(true);
+        notifyError(t('mind_inspector.code_no_work_model'));
+        return;
+      }
+      const images = await Promise.all(draftImages.map(async d => ({
+        media_type: d.file.type, data: await fileToBase64(d.file), name: d.file.name || null,
+      })));
+      if (!current() || pendingAttachments.current.has(owner)) return;
+      const session = await ensureSession();
+      if (!session) return;
+      const sid = session.session_id;
+      // A Git worktree contains the checkout. A non-Git isolation reads its source via
+      // a read-only extra workspace and must keep the absolute source references.
+      if (!activeId && session.isolation?.base) {
+        original.refs = draftRefs.map(ref => ({ ...ref, path: relativizeWorkspacePath(ref.path, draftDirectory) }));
+      }
+      // Only the originating draft is consumed. A pre-session draft may have been
+      // moved to the inactive map by switchSession while awaiting creation.
+      if (viewKeyRef.current === owner) {
+        if (matches(composerDraftRef.current)) updateComposer(owner, () => ({ text: '', images: [], refs: [] }));
+      } else if (matches(viewDraftsRef.current.get(owner))) {
+        viewDraftsRef.current.delete(owner);
+        bumpDraftRevision(v => v + 1);
+      }
+      if (!activeId) {
+        projectSettings.delete(owner);
+        setDraftWorkspace(null);
+        setDraftIsolated(false);
+        setDraftBranch('');
+        setDraftPermission('workspace_write');
+        setDraftReasoning('auto');
+      }
+      const optimistic: CodingMessage = {
+        role: 'user', content: text, images: images.length ? images : undefined,
+        file_refs: original.refs.length ? original.refs.map(r => ({ path: r.path })) : undefined,
+        timestamp: Date.now(),
+      };
+      if (viewKeyRef.current === sid) {
+        setBudgetStopped(false);
+        setBudgetHint(false);
+        setRunning(true);
+        atBottomRef.current = true;
+        setAtBottom(true);
+        setMessages(previous => [...previous, optimistic]);
+      }
+      try {
+        await invoke('coding_send_message', {
+          sessionId: sid, message: text, images: optimistic.images, fileRefs: optimistic.file_refs,
+        });
+        for (const d of draftImages) URL.revokeObjectURL(d.previewUrl);
+      } catch (error) {
+        if (deletedSessionIds.current.has(sid)) return;
+        updateComposer(sid, draft => {
+          if (!draft.text && !draft.images.length && !draft.refs.length) return original;
+          setFailedDrafts(previous => ({ ...previous, [sid]: previous[sid] ? mergeDrafts(previous[sid], original) : original }));
+          return draft;
+        });
+        if (viewKeyRef.current === sid) {
+          setMessages(previous => [...previous.filter(message => message !== optimistic),
+            { role: 'error', content: String(error), timestamp: Date.now() }]);
+          setRunning(false);
+        }
+      }
+    } catch (error) {
+      if (viewKeyRef.current === owner) notifyError(String(error));
+    } finally {
+      submitting.current.delete(owner);
     }
-  }, [input, running, draftImages, draftRefs, ensureSession, loadActiveModelId, notifyError, pendingInputs.enqueue, activeId, modelName, modelSettingsBusy]);
+  }, [input, running, draftImages, draftRefs, ensureSession, loadActiveModelId, notifyError, pendingInputs.enqueue,
+    activeId, draftKey, composerSettings, projectSettings, draftDirectory, modelName, modelSettingsBusy, restoring, updateComposer, t]);
 
   useEffect(() => {
     if (running) {
@@ -5155,17 +5396,22 @@ const CodeAgentPage: React.FC = () => {
   /** 消息级反馈（up / down，再点取消）。 */
   const handleFeedback = useCallback(async (index: number, rating: string) => {
     if (!activeId) return;
-    const prev = msgFeedback[index];
-    const next = rating === prev ? '' : rating;
-    setMsgFeedback((m) => ({ ...m, [index]: next }));
+    const key = `${activeId}:${index}`;
+    if (feedbackRequests.current.has(key)) return;
+    const next = rating === msgFeedback[index] ? '' : rating;
+    feedbackRequests.current.add(key);
+    setPendingFeedback(m => ({ ...m, [key]: next }));
     try {
-      await invoke('coding_set_message_feedback', {
-        sessionId: activeId, messageIndex: index, rating: next,
-      });
-    } catch {
-      setMsgFeedback((m) => ({ ...m, [index]: prev }));
+      await invoke('coding_set_message_feedback', { sessionId: activeId, messageIndex: index, rating: next });
+      setSessions(list => list.map(s => s.session_id === activeId
+        ? { ...s, message_feedback: { ...s.message_feedback, [index]: next } } : s));
+    } catch (error) {
+      if (activeIdRef.current === activeId) notifyError(String(error));
+    } finally {
+      feedbackRequests.current.delete(key);
+      setPendingFeedback(m => { const copy = { ...m }; delete copy[key]; return copy; });
     }
-  }, [activeId, msgFeedback]);
+  }, [activeId, msgFeedback, notifyError]);
 
   /** 从指定消息派生新会话并切换到它。 */
   const handleFork = useCallback(async (index: number) => {
@@ -5214,7 +5460,6 @@ const CodeAgentPage: React.FC = () => {
         setWorkViewSessionId(id);
         setArtifactVersions(update.artifacts);
         setWorkDeliveries(update.deliveries ?? []);
-        setPendingEffects(update.pending_effects);
         setPendingApprovals(update.pending_approvals);
         setApprovalRechecks(update.interrupted_approvals ?? []);
         const serverSuggestion = typeof update.next_step_suggestion === 'string'
@@ -5245,12 +5490,8 @@ const CodeAgentPage: React.FC = () => {
     setAsk(null);
     setArtifactVersions([]);
     setWorkDeliveries([]);
-    setPendingEffects([]);
     setPendingApprovals([]);
     setApprovalRechecks([]);
-    setEffectNotes({});
-    setEffectOutcomes({});
-    setSavingEffect(null);
     setApprovalReview(null);
     setOpeningApproval(null);
     if (!activeId) { workView.current = null; return; }
@@ -5279,31 +5520,20 @@ const CodeAgentPage: React.FC = () => {
     } catch (error) { notifyError(String(error)); }
   };
 
-  const reconcileEffect = async (effect: WorkEffect) => {
-    const outcome = effectOutcomes[effect.id];
-    if (!activeId || !outcome || savingEffect) return;
-    const result = t(outcome === 'ran' ? 'workbench.effectRan' : 'workbench.effectNotRun');
-    const detail = effectNotes[effect.id]?.trim();
-    setSavingEffect(effect.id);
-    try {
-      await invoke('coding_reconcile_effect', { sessionId: activeId, effectId: effect.id, note: detail ? `${result}\n${detail}` : result });
-      await syncWorkView();
-    } catch (error) { if (activeIdRef.current === activeId) notifyError(String(error)); }
-    finally { if (activeIdRef.current === activeId) setSavingEffect(null); }
-  };
-
-  const openApproval = async (id: number) => {
-    if (!activeId || openingApproval !== null) return;
+  const openApproval = useCallback(async (id: number) => {
+    if (!workPageActive || !activeId || openingApproval !== null) return;
+    const selection = sessionSelection.current;
+    const current = () => activeIdRef.current === activeId && selection === sessionSelection.current;
     setOpeningApproval(id);
     try {
       const list = await invoke<WorkApproval[]>('get_pending_tool_confirmations');
-      if (activeIdRef.current !== activeId) return;
+      if (!current()) return;
       const request = list.find(item => item.request_id === id);
       if (request) setApprovalReview(request);
       else { notifyError(t('workbench.approvalExpired')); await syncWorkView(); }
-    } catch (error) { if (activeIdRef.current === activeId) notifyError(String(error)); }
-    finally { if (activeIdRef.current === activeId) setOpeningApproval(null); }
-  };
+    } catch (error) { if (current()) notifyError(String(error)); }
+    finally { setOpeningApproval(pending => pending === id ? null : pending); }
+  }, [workPageActive, activeId, openingApproval, notifyError, syncWorkView]);
 
   useEffect(() => {
     const unlistens: UnlistenFn[] = [];
@@ -5336,21 +5566,17 @@ const CodeAgentPage: React.FC = () => {
         void syncWorkView();
       });
       await add('coding:question_resolved', () => { void syncWorkView(); });
-      await add('coding:job', (p) => {
-        if (!isMine(p)) return;
-        const ev = p as { status: string };
-        if (ev.status === 'started') setBgJobs((n) => n + 1);
-        else setBgJobs((n) => Math.max(0, n - 1));
-        void syncWorkView();
-      });
-      await add('coding:subagent', (p) => {
-        if (!isMine(p)) return;
-        const ev = p as { phase: string; depth: number; task?: string };
-        if (ev.phase === 'started') {
-          setSubagent({ depth: ev.depth ?? 1, task: ev.task ?? '' });
-        } else {
-          setSubagent(null);
-        }
+      await add('coding:job', p => { if (isMine(p)) void syncWorkView(); });
+      await add('coding:subagent', p => {
+        if (!guard(p) || deletedSessionIds.current.has(p.session_id)) return;
+        const ev = p as typeof p & { run_id?: string; phase: string; depth?: number; task?: string };
+        const key = ev.session_id + ':' + (ev.run_id ?? ev.depth ?? 1);
+        setSubagents(current => {
+          const next = new Map(current);
+          if (ev.phase === 'started') next.set(key, { sessionId: ev.session_id, depth: ev.depth ?? 1, task: ev.task ?? '' });
+          else next.delete(key);
+          return next;
+        });
       });
       await add('coding:thinking', (p) => {
         if (!isMine(p)) return;
@@ -5546,33 +5772,6 @@ const CodeAgentPage: React.FC = () => {
     return () => { cancelled = true; unlistens.forEach((fn) => fn()); };
   }, [refreshSessions, refreshDefaultWorkspace, notifyError, syncWorkView]);
 
-  // Ctrl+B：切换左侧边栏（工作页快捷键）。
-  //
-  // 语义对齐 VS Code —— 焦点落在输入框 / 正文里也照常生效，刻意不做「正在输入」守卫。
-  // 理由：光标停在对话输入框里按 Ctrl+B 才是最自然的时机，若这里静默忽略，用户只会
-  // 觉得快捷键坏了。工作页里 Ctrl+B 本来也没有别的归属：就地编辑器只吃
-  // Ctrl+Z / Ctrl+Y / Enter（见 MarkdownLiveEditor.onKeyDown），而浏览器给
-  // contenteditable 的默认「加粗」动作恰好被 preventDefault 挡掉 —— 那件事本来就不该
-  // 发生，它会把 <b> 塞进 DOM、破坏就地编辑的偏移换算。
-  //
-  // 监听挂在 window 上：组件本身只在工作页挂载（MindInspector 的 case 'code'），
-  // 所以天然只对工作页生效，不会污染别的页面。
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-      if (e.key.toLowerCase() !== 'b') return;
-      // 输入法组合期间不抢键：部分中文输入法用 Ctrl+B 翻页
-      if (e.isComposing) return;
-      // 长按不重复触发，否则每帧翻一次、配合宽度过渡会抖成一团
-      if (e.repeat) return;
-      // 必须挡：浏览器默认用 Ctrl+B 打开书签管理器
-      e.preventDefault();
-      toggleLeftSidebar();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [toggleLeftSidebar]);
-
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
@@ -5589,15 +5788,12 @@ const CodeAgentPage: React.FC = () => {
   }, [workspaceMenuOpen]);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k' && !event.isComposing) {
-        event.preventDefault();
-        if (!event.repeat) { setLeftDrawerOpen(false); setCommandPaletteOpen((open) => !open); }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+    if (!workPageActive) {
+      setCommandPaletteOpen(false); setSessionSearchOpen(false); setSessionMenu(null);
+      setWorkspaceMenuOpen(false); setNewMenuOpen(false); setSlashOpen(false);
+      return;
+    }
+  }, [workPageActive]);
 
   // 「新会话」下拉菜单：点击外部或按 Esc 关闭（与页面其它下拉框一致）
   useEffect(() => {
@@ -5637,12 +5833,12 @@ const CodeAgentPage: React.FC = () => {
     if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [messages, thinking, streamingText, thinkingText, queue]);
 
-  const canSend = input.trim().length > 0 || draftImages.length > 0 || draftRefs.length > 0;
+  const canSend = !pendingAttachments.current.has(viewKeyRef.current)
+    && (input.trim().length > 0 || draftImages.length > 0 || draftRefs.length > 0);
   const stoppedSeconds = activeId ? stoppedTurns[activeId] : undefined;
   const currentWorkView = workViewSessionId === activeId;
   const visibleApprovals = currentWorkView ? pendingApprovals : [];
-  const disputedEffects = currentWorkView ? pendingEffects.filter(effect => !effect.active) : [];
-  const canResume = !running && !canSend && !disputedEffects.length && (stoppedSeconds !== undefined || activeSession?.resume_available === true || activeSession?.status === 'canceled');
+  const canResume = !running && !canSend && (stoppedSeconds !== undefined || activeSession?.resume_available === true || activeSession?.status === 'canceled');
   const isEmptyChat = !activeSession || messages.length === 0;
   const deliveryIndex = useMemo(() => currentWorkView && !workDeliveries.length ? deliveryReply(messages, artifactVersions) : -1,
     [currentWorkView, messages, artifactVersions, workDeliveries.length]);
@@ -5696,48 +5892,24 @@ const CodeAgentPage: React.FC = () => {
     }
   }, [activeId, running, stoppedTurns, notifyError]);
 
-  /** 拉取工作目录文件列表（@-mention 菜单用，深度 4 覆盖常见嵌套）。 */
-  const loadAtFiles = useCallback(async () => {
-    // 草稿态还没有会话，但目录已经定了：@-mention 也应该能列出那个目录
-    const cwd = activeSession?.working_directory || draftDirectory;
-    if (!cwd) {
-      setAtFiles([]);
-      return;
-    }
-    try {
-      const tree = await invoke<FileNode[]>('coding_list_dir_tree', { directory: cwd, maxDepth: 4 });
-      const out: { path: string; label: string }[] = [];
-      const walk = (nodes: FileNode[], prefix: string) => {
-        for (const n of nodes) {
-          const label = prefix ? `${prefix}/${n.name}` : n.name;
-          if (n.is_dir) {
-            walk(n.children ?? [], label);
-          } else {
-            out.push({ path: n.path, label });
-          }
-        }
-      };
-      walk(tree ?? [], '');
-      setAtFiles(out);
-    } catch {
-      setAtFiles([]);
-    }
-  }, [activeSession, draftDirectory]);
+  const workspaceFiles = useWorkspaceFiles(workPageActive, activeId ?? draftKey,
+    [activeSession?.working_directory || draftDirectory, ...(activeSession?.extra_workspaces ?? []).map(w => w.path)],
+    ({ path, label }, query) => {
+      if (!inputRef.current?.replaceMention(query, label)) return;
+      setDraftRefs(prev => prev.some(r => r.path === path) ? prev : [...prev, { path, label }]);
+    }, openPreview);
+  const mentionOpen = workspaceFiles.visible?.mode === 'mention';
+  const { show: showFiles, close: closeFiles } = workspaceFiles;
 
-  const handleInputChange = useCallback((value: string) => {
+  const handleInputChange = useCallback((value: string, mention?: string | null) => {
     setInput(value);
     const query = slashQuery(value);
     setSlashOpen(query !== null);
     setSlashSelected(0);
-    const lastWord = value.split(/\s+/).pop() ?? '';
-    const rect = composerRef.current?.getBoundingClientRect();
-    if (query === null && lastWord.startsWith('@') && activeSession && rect) {
-      setAtMenu({ visible: true, query: lastWord.slice(1), position: { x: rect.left, y: rect.bottom + 8 } });
-      void loadAtFiles();
-    } else {
-      setAtMenu(previous => previous.visible ? { ...previous, visible: false } : previous);
-    }
-  }, [activeSession, loadAtFiles]);
+    if (query === null && mention != null && (activeSession?.working_directory || draftDirectory)) {
+      showFiles('mention', mention);
+    } else closeFiles();
+  }, [activeSession?.working_directory, draftDirectory, showFiles, closeFiles]);
 
   // ── 语音输入 ──
   // 录音期间监听 ASR 事件，把识别结果实时写入输入框（与 ChatWindow 相同的追加/替换逻辑）
@@ -5747,19 +5919,18 @@ const CodeAgentPage: React.FC = () => {
     let cancelled = false;
     (async () => {
       unlisten = await listen<{ type: string; text?: string; message?: string }>('asr:event', (e) => {
+        const owner = asrOwnerRef.current;
+        if (cancelled || !owner || owner !== viewKeyRef.current) return;
         const { type, text } = e.payload;
-        if (type === 'final_result' && text) {
-          setInput((prev) => {
-            const base = prev.slice(0, prev.length - asrPartialRef.current.length);
-            asrPartialRef.current = '';
-            const separator = base === '' || base.endsWith(' ') ? '' : ' ';
-            return base + separator + text;
-          });
-        } else if (type === 'partial_result' && text) {
-          setInput((prev) => {
-            const base = prev.slice(0, prev.length - asrPartialRef.current.length);
-            asrPartialRef.current = text;
-            return base + text;
+        if ((type === 'partial_result' || type === 'final_result') && text) {
+          const previous = asrPartialRef.current;
+          const final = type === 'final_result';
+          asrPartialRef.current = final ? '' : text;
+          updateComposer(owner, draft => {
+            const base = previous && draft.text.endsWith(previous)
+              ? draft.text.slice(0, -previous.length) : draft.text;
+            const separator = final && base && !base.endsWith(' ') ? ' ' : '';
+            return { ...draft, text: base + separator + text };
           });
         } else if (type === 'stopped') {
           setVoiceRecording(false);
@@ -5774,7 +5945,7 @@ const CodeAgentPage: React.FC = () => {
       unlisten?.();
       asrPartialRef.current = '';
     };
-  }, [voiceRecording]);
+  }, [voiceRecording, updateComposer]);
 
   // 录音结束后，对输入框中 ASR 追加的尾部文本做 LLM 润色
   // 延迟 300ms 等待尾部 final_result 写入；用户已编辑或润色失败时保留原文
@@ -5782,11 +5953,14 @@ const CodeAgentPage: React.FC = () => {
   useEffect(() => {
     const was = prevVoiceRecordingRef.current;
     prevVoiceRecordingRef.current = voiceRecording;
-    if (!was || voiceRecording) return;
+    const owner = asrOwnerRef.current;
+    const generation = asrGeneration.current;
+    if (!was || voiceRecording || !owner) return;
+    const currentVoice = () => generation === asrGeneration.current && owner === viewKeyRef.current;
     const timer = window.setTimeout(() => {
       void (async () => {
         const el = inputRef.current;
-        if (!el) return;
+        if (!el || !currentVoice()) return;
         const current = el.getMarkdown();
         const baseLen = asrBaseLenRef.current;
         if (baseLen > current.length) return;
@@ -5796,7 +5970,7 @@ const CodeAgentPage: React.FC = () => {
         try {
           const polished = await invoke<string>('polish_asr_text', { text: asrPart });
           const trimmed = (polished ?? '').trim();
-          if (!trimmed || inputRef.current?.getMarkdown() !== current) return;
+          if (!currentVoice() || !trimmed || inputRef.current?.getMarkdown() !== current) return;
           setInput(base.trim() ? `${base.replace(/\s+$/, '')} ${trimmed}` : trimmed);
         } catch {
           // 润色失败保留原文
@@ -5807,50 +5981,41 @@ const CodeAgentPage: React.FC = () => {
   }, [voiceRecording]);
 
   const toggleVoiceRecording = useCallback(async () => {
+    if (voiceBusy.current) return;
+    voiceBusy.current = true;
     const isRecording = voiceRecordingRef.current;
+    const generation = ++asrGeneration.current;
     try {
       if (isRecording) {
         await invoke('stop_recognition');
         setVoiceRecording(false);
       } else {
+        asrOwnerRef.current = viewKeyRef.current;
         asrBaseLenRef.current = inputRef.current?.getMarkdown().length ?? 0;
         await invoke('start_recognition');
+        if (generation !== asrGeneration.current || asrOwnerRef.current !== viewKeyRef.current) {
+          await invoke('stop_recognition');
+          return;
+        }
         setVoiceRecording(true);
       }
     } catch (e) {
       const msg = typeof e === 'string' ? e : (e instanceof Error ? e.message : String(e));
       console.warn('[code] 语音识别切换失败:', e);
-      notifyError(msg);
-    }
+      if (generation === asrGeneration.current) notifyError(msg);
+    } finally { voiceBusy.current = false; }
   }, [notifyError]);
 
-  // 离开页面（切换页签）时自动停止录音，防止 AsrManager 状态泄漏
-  useEffect(() => {
+  // Stop recognition and invalidate outstanding transcription/polish results on navigation.
+  const voiceView = workPageActive ? activeId ?? draftKey : null;
+  useLayoutEffect(() => {
+    setVoiceRecording(false);
     return () => {
-      if (voiceRecordingRef.current) {
-        void invoke('stop_recognition').catch(() => {});
-      }
+      asrGeneration.current += 1;
+      asrOwnerRef.current = null;
+      if (voiceRecordingRef.current) void invoke('stop_recognition').catch(() => {});
     };
-  }, []);
-
-  /** 选中文件引用：替换 @query 词为 @label，并加入待发送引用列表。 */
-  const handleFileRefSelect = useCallback((path: string) => {
-    setAtMenu((prev) => ({ ...prev, visible: false }));
-    const cwd = activeSession?.working_directory ?? '';
-    const normCwd = cwd.replace(/\\/g, '/').replace(/\/+$/, '');
-    const normP = path.replace(/\\/g, '/');
-    const label = normP.startsWith(normCwd + '/') ? normP.slice(normCwd.length + 1) : normP;
-    const words = input.split(/\s+/);
-    const lastIdx = words.length - 1;
-    if (lastIdx >= 0 && words[lastIdx].startsWith('@')) {
-      words[lastIdx] = '@' + label;
-    } else {
-      words.push('@' + label);
-    }
-    setInput(words.join(' '));
-    setDraftRefs((prev) => (prev.some((r) => r.path === path) ? prev : [...prev, { path, label }]));
-    inputRef.current?.focus();
-  }, [input, activeSession]);
+  }, [voiceView]);
 
   /** 移除待发送文件引用。 */
   const removeRef = useCallback((path: string) => {
@@ -5858,18 +6023,18 @@ const CodeAgentPage: React.FC = () => {
   }, []);
 
   const permissionChangeSequence = useRef(0);
-  const permissionChangeQueue = useRef<Promise<unknown>>(Promise.resolve());
   const handlePermissionChange = useCallback((perm: string) => {
     const sequence = ++permissionChangeSequence.current;
-    if (!activeId) { setPermission(perm); return; }
-    const change = permissionChangeQueue.current.catch(() => {}).then(() => invoke('coding_set_permission', { sessionId: activeId, permission: perm }));
-    permissionChangeQueue.current = change;
+    if (!activeId) { setDraftPermission(perm); return; }
+    const change = (permissionChangeQueue.current.get(activeId) ?? Promise.resolve()).catch(() => {}).then(() => invoke('coding_set_permission', { sessionId: activeId, permission: perm }));
+    permissionChangeQueue.current.set(activeId, change);
     void change.then(() => {
       setSessions(prev => prev.map(s => s.session_id === activeId ? { ...s, permission: perm } : s));
       if (activeIdRef.current === activeId) {
         setPermission(perm);
       }
-    }).catch(error => { if (sequence === permissionChangeSequence.current && activeIdRef.current === activeId) notifyError(String(error)); });
+    }).catch(error => { if (sequence === permissionChangeSequence.current && activeIdRef.current === activeId) notifyError(String(error)); })
+      .finally(() => { if (permissionChangeQueue.current.get(activeId) === change) permissionChangeQueue.current.delete(activeId); });
   }, [activeId, notifyError]);
 
   const handleModelChange = useCallback(async (model: WorkModelChoice) => {
@@ -5885,6 +6050,7 @@ const CodeAgentPage: React.FC = () => {
       } else {
         await invoke('select_work_model', { modelId });
         level = modelLevel(reasoningLevel, model.reasoning.levels);
+        setDraftReasoning(level);
       }
       if (activeIdRef.current === activeId) {
         setModelName(modelId);
@@ -5903,7 +6069,7 @@ const CodeAgentPage: React.FC = () => {
   const handleReasoningChange = useCallback((level: string) => {
     if (running || modelSettingsBusy) return;
     setReasoningLevel(level);
-    if (!activeId) return;
+    if (!activeId) { setDraftReasoning(level); return; }
     const commit = reasoningChanges.current.then(async () => {
       await invoke('coding_set_reasoning_level', { sessionId: activeId, level });
     });
@@ -5956,7 +6122,11 @@ const CodeAgentPage: React.FC = () => {
   const quickStarts = (
     <div className="codex-quick-starts">
       {(['Project', 'Changes', 'Fix'] as const).map((kind) => (
-        <button key={kind} type="button" onClick={() => { handleInputChange(t(`workbench.prompt${kind}`)); inputRef.current?.focus(); }}>
+        <button key={kind} type="button" disabled={creating || restoring} onClick={() => {
+          const prompt = t(`workbench.prompt${kind}`);
+          handleInputChange(input && !input.endsWith('\n') ? `${input}\n${prompt}` : input + prompt);
+          inputRef.current?.focus();
+        }}>
           {kind === 'Project' ? <FolderTree size={15} /> : kind === 'Changes' ? <FileDiff size={15} /> : <Wrench size={15} />}
           <span>{t(`workbench.example${kind}`)}</span><ChevronRight size={13} />
         </button>
@@ -5964,12 +6134,16 @@ const CodeAgentPage: React.FC = () => {
     </div>
   );
   const workQuestion = ask?.session_id === activeId ? ask : null;
-  // P0-1: 首条待审批项自动展开，省去二次点击「审查操作」的摩擦
+  // Attempt each head request only once, even if loading fails or the user closes it.
   useEffect(() => {
-    if (!visibleApprovals.length || openingApproval !== null) return;
+    if (!workPageActive || !activeId || !currentWorkView || openingApproval !== null) return;
+    const first = visibleApprovals[0];
+    if (!first) { autoOpenedApprovals.current.delete(activeId); return; }
     if (approvalReview && visibleApprovals.some(item => item.request_id === approvalReview.request_id)) return;
-    void openApproval(visibleApprovals[0].request_id);
-  }, [visibleApprovals, approvalReview, openingApproval]);
+    if (autoOpenedApprovals.current.get(activeId) === first.request_id) return;
+    autoOpenedApprovals.current.set(activeId, first.request_id);
+    void openApproval(first.request_id);
+  }, [activeId, currentWorkView, workPageActive, visibleApprovals, approvalReview, openingApproval, openApproval]);
 
   const recentWorkspaces = useMemo(() => {
     const seen = new Set<string>();
@@ -5983,52 +6157,27 @@ const CodeAgentPage: React.FC = () => {
     push(activeSession?.isolation?.source ?? activeSession?.working_directory);
     push(draftDirectory);
     push(defaultWorkspace);
+    for (const key of viewDraftsRef.current.keys()) {
+      if (key.startsWith(DRAFT_VIEW_KEY)) push(key.slice(DRAFT_VIEW_KEY.length));
+    }
     for (const s of [...sessions].sort((a, b) => b.updated_at - a.updated_at)) {
       push(s.isolation?.source ?? s.working_directory);
     }
     return list;
-  }, [activeSession?.working_directory, activeSession?.isolation?.source, draftDirectory, defaultWorkspace, sessions]);
+  }, [activeSession?.working_directory, activeSession?.isolation?.source, draftDirectory, defaultWorkspace, sessions, draftRevision]);
 
   const handleOpenTerminalQuick = useCallback(() => {
     setFocusMode(false);
     setLeftDrawerOpen(false);
     setRightCollapsed(false);
-    if (termTabs.length > 0) {
-      setActiveTermTab(cur => cur ?? termTabs[0].id);
-      setRightTab('terminal');
-    } else {
-      handleAddTermTab();
-    }
-  }, [termTabs, handleAddTermTab]);
+    if (activeTermTab) selectTerminal(activeTermTab);
+    else handleAddTermTab();
+  }, [activeTermTab, selectTerminal, handleAddTermTab]);
 
   const handleCompactContext = useCallback(() => {
     if (!activeId || running) return;
     void sendContinuation('/compact', true);
   }, [activeId, running, sendContinuation]);
-
-  const handleSendSteer = useCallback(async () => {
-    if (!running) return;
-    const text = input.trim();
-    const hasImages = draftImages.length > 0;
-    const hasRefs = draftRefs.length > 0;
-    if (!text && !hasImages && !hasRefs) return;
-    const sid = activeIdRef.current;
-    if (!sid) return;
-    const sentImages = draftImages, sentRefs = draftRefs;
-    try {
-      const images = await Promise.all(sentImages.map(async draft => ({
-        media_type: draft.file.type, data: await fileToBase64(draft.file), name: draft.file.name || null,
-      })));
-      const id = crypto.randomUUID();
-      await pendingInputs.action('add', id, { content: text, images, file_refs: sentRefs.map(ref => ({ path: ref.path })) });
-      await pendingInputs.action('steer', id);
-      if (activeIdRef.current === sid && composerDraftRef.current.text === input
-        && composerDraftRef.current.images === sentImages && composerDraftRef.current.refs === sentRefs) {
-        setInput(''); setDraftImages([]); setDraftRefs([]);
-        for (const image of sentImages) URL.revokeObjectURL(image.previewUrl);
-      }
-    } catch (error) { notifyError(String(error)); }
-  }, [running, input, draftImages, draftRefs, pendingInputs, notifyError]);
 
   const commandQuery = slashOpen ? slashQuery(input) : null;
   const commandOptions = useMemo(() => commandQuery === null ? [] : slashOptions(commandQuery, i18n.language),
@@ -6095,6 +6244,7 @@ const CodeAgentPage: React.FC = () => {
   };
 
   const onSlashKey = (event: React.KeyboardEvent) => {
+    if (mentionOpen && workspaceFiles.handleKey(event)) return true;
     if (commandQuery === null || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
     if (event.key === 'Escape') { closeSlash(); return true; }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -6117,8 +6267,33 @@ const CodeAgentPage: React.FC = () => {
     return false;
   };
 
+  const showProjectSearch = () => { closeSlash(); setLeftDrawerOpen(false); showFiles('search'); };
+  const showChanges = () => {
+    setFocusMode(false); setLeftDrawerOpen(false); setRightCollapsed(false); setRightTab('changes');
+  };
+  const nextAttention = () => {
+    const sorted = [...searchSessionsData].sort((a, b) => b.updated_at - a.updated_at);
+    const start = sorted.findIndex(s => s.session_id === activeId) + 1;
+    const next = [...sorted.slice(start), ...sorted.slice(0, start)].find(s =>
+      s.stage === 'answer' || s.stage === 'blocked' || unreadSessions.has(s.session_id) ||
+      ask?.session_id === s.session_id || (s.session_id === activeId && visibleApprovals.length));
+    if (!next) { notifyError(t('workbench.nothingPending')); return; }
+    setLeftDrawerOpen(false);
+    if (next.session_id !== activeId) void switchSession(next);
+    else document.querySelector('.codex-work-attention')?.scrollIntoView({ block: 'nearest' });
+  };
+  useWorkShortcuts(workPageActive && !sessionSearchOpen && !lightbox && !commandPaletteOpen, {
+    sidebar: toggleLeftSidebar,
+    palette: () => { closeFiles(); closeSlash(); setLeftDrawerOpen(false); setCommandPaletteOpen(true); },
+    file: showProjectSearch,
+    create: () => { closeFiles(); closeSlash(); setLeftDrawerOpen(false); void handleCreate(); },
+    review: showChanges,
+    attention: nextAttention,
+    terminal: handleOpenTerminalQuick,
+  });
+
   const visibleRechecks = currentWorkView ? approvalRechecks : [];
-  const pendingActions = (workQuestion || visibleApprovals.length > 0 || visibleRechecks.length > 0 || disputedEffects.length > 0) && <section className="codex-work-attention" aria-label={t('workbench.actionNeeded')}>
+  const pendingActions = (workQuestion || visibleApprovals.length > 0 || visibleRechecks.length > 0) && <section className="codex-work-attention" aria-label={t('workbench.actionNeeded')}>
     <h3>{t('workbench.actionNeeded')}</h3>
     {visibleRechecks.map(item => <div className="codex-attention-row" key={item.request_id}>
       <span>{t('workbench.approvalRecheck', { tool: toolLabel(item.tool, t) })}</span>
@@ -6133,50 +6308,17 @@ const CodeAgentPage: React.FC = () => {
           {approvalReview?.request_id === item.request_id ? t('workbench.dismiss') : t('workbench.reviewAction')}
         </button>
       </div>
-      {approvalReview?.request_id === item.request_id && <ConfirmToast inline key={item.request_id}
+      {workPageActive && approvalReview?.request_id === item.request_id && <ConfirmToast inline key={item.request_id}
         requestId={item.request_id} tool={approvalReview.tool} reason={approvalReview.reason} args={approvalReview.arguments}
         riskLevel={approvalReview.risk_level} allowAlwaysScope={approvalReview.allow_always_scope} charId={approvalReview.char_id}
         onDone={() => { setApprovalReview(current => current?.request_id === item.request_id ? null : current); void syncWorkView(); }} />}
     </div>)}
-    {disputedEffects.map(effect => {
-      const evidence = effectEvidence(messages, effect.call_id);
-      return <details className="codex-attention-item codex-effect-review" key={effect.id}>
-        <summary>{t('workbench.effectUnknown')} · {toolLabel(effect.tool, t)}</summary>
-        {effect.target && <p title={effect.target}>{effect.target}</p>}
-        {evidence.command && <pre>{evidence.command}</pre>}
-        <details className="codex-effect-evidence"><summary>{t('workbench.effectReceipt')}</summary>
-          <code>{effect.call_id}</code>
-          {evidence.receipt && <pre>{evidence.receipt}</pre>}
-        </details>
-        <form onSubmit={event => { event.preventDefault(); void reconcileEffect(effect); }}>
-          <p>{t('workbench.effectReviewHint')}</p>
-          <label>{t('workbench.effectOutcome')}
-            <select value={effectOutcomes[effect.id] ?? ''} onChange={event => {
-              const value = event.target.value;
-              setEffectOutcomes(outcomes => {
-                const next = { ...outcomes };
-                if (value === 'ran' || value === 'not_run') next[effect.id] = value;
-                else delete next[effect.id];
-                return next;
-              });
-            }}>
-              <option value="">{t('workbench.effectUncertain')}</option>
-              <option value="ran">{t('workbench.effectRan')}</option>
-              <option value="not_run">{t('workbench.effectNotRun')}</option>
-            </select>
-          </label>
-          <label>{t('workbench.effectNote')}<input value={effectNotes[effect.id] ?? ''} maxLength={850}
-            onChange={event => setEffectNotes(notes => ({ ...notes, [effect.id]: event.target.value }))} /></label>
-          <button type="submit" className="codex-goalplan-btn" disabled={!!savingEffect || !effectOutcomes[effect.id]}>{t('workbench.effectConfirm')}</button>
-        </form>
-      </details>;
-    })}
     {workQuestion && <WorkQuestionCard key={workQuestion.question_id} question={workQuestion} onDone={() => { setAsk(null); void syncWorkView(); }} />}
   </section>;
   const deliveryCard = currentWorkView && activeId && <>
     <WorkDeliveryCard artifacts={artifactVersions} deliveries={workDeliveries} evidenceDetails={id => effectEvidence(messages, id)} copied={artifactCodeCopied === activeId}
       onSave={artifact => void saveArtifact(artifact)} onShare={() => void copyArtifactCode()} cardRef={deliveryRef} />
-    {activeSession?.isolation && <WorkIsolationReview key={activeId} sessionId={activeId} source={activeSession.isolation.source} running={running} />}
+    {activeSession?.isolation && <WorkIsolationReview key={`isolation:${activeId}`} sessionId={activeId} source={activeSession.isolation.source} running={running} />}
   </>;
 
   const goalPlanBar = (
@@ -6193,7 +6335,7 @@ const CodeAgentPage: React.FC = () => {
   );
 
   const composer = (
-    <div className="codex-composer">
+    <div className="codex-composer" aria-busy={creating || restoring} {...(restoring || (!activeId && creating) ? { inert: '' } : {})}>
       {draftImages.length > 0 && (
         <AttachmentRail
           items={draftImages}
@@ -6213,7 +6355,7 @@ const CodeAgentPage: React.FC = () => {
           {draftRefs.map((r) => (
             <span key={r.path} className="codex-fileref-chip" title={r.path}>
               <span className="codex-fileref-name">{r.label.split('/').pop()}</span>
-              <span className="codex-fileref-path">{r.label}</span>
+              {r.label.includes('/') && <span className="codex-fileref-path">{r.label.slice(0, r.label.lastIndexOf('/'))}</span>}
               <button
                 type="button"
                 className="codex-fileref-remove"
@@ -6226,6 +6368,17 @@ const CodeAgentPage: React.FC = () => {
           ))}
         </div>
       )}
+      {navigation && typeof todoPlan === 'string' && todoPlan.trim() && (
+        <div className="codex-recover-send">
+          <span style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }} title={todoPlan}>{todoPlan}</span>
+          <button type="button" disabled={!!input.trim() || !!workQuestion} onClick={() => {
+            setInput(`/plan “${todoPlan.trim()}”`);
+            navigation.clearPageParams();
+            inputRef.current?.focus();
+          }}>{t('tool_confirm.todo_insert')}</button>
+          <button type="button" onClick={navigation.clearPageParams}>{t('tool_confirm.todo_dismiss')}</button>
+        </div>
+      )}
       <WorkAttentionBar
         currentSessionId={activeId}
         sessions={sessions}
@@ -6234,8 +6387,20 @@ const CodeAgentPage: React.FC = () => {
           if (target) void switchSession(target);
         }}
       />
-      <WorkTaskDock sessionId={activeId} />
+      <WorkTaskDock key={`dock:${activeId}`} tasks={workTasks} onUnavailable={() => {
+        setFocusMode(false); setLeftDrawerOpen(false); setRightCollapsed(false); setRightTab('workflow');
+        notifyError(t('workbench.taskFallback'));
+      }} />
+      {activeId && failedDrafts[activeId] && <div className="codex-recover-send" role="status">
+        {t('workbench.sendFailedKept')}
+        <button type="button" onClick={() => {
+          const failed = failedDrafts[activeId];
+          updateComposer(activeId, draft => mergeDrafts(failed, draft));
+          setFailedDrafts(previous => { const next = { ...previous }; delete next[activeId]; return next; });
+        }}>{t('workbench.mergeUnsent')}</button>
+      </div>}
       <WorkInputQueue key={activeId ?? 'draft'} controller={pendingInputs} />
+      {pendingAttachments.current.has(viewKeyRef.current) && <div role="status" className="codex-upload-progress">{t('workbench.addingFiles')}</div>}
       <div className="codex-composer-input-row" ref={composerRef}>
         <ComposerEditor
           ref={inputRef}
@@ -6243,18 +6408,18 @@ const CodeAgentPage: React.FC = () => {
           onChange={handleInputChange}
           onSubmit={submitComposer}
           onCommandKey={onSlashKey}
-          commandListId={commandQuery !== null ? WORK_SLASH_LIST_ID : undefined}
-          commandOptionId={commandQuery !== null && commandOptions[slashSelected] ? workSlashOptionId(slashSelected) : undefined}
+          commandListId={mentionOpen ? workspaceFiles.listId : commandQuery !== null ? WORK_SLASH_LIST_ID : undefined}
+          commandOptionId={mentionOpen ? workspaceFiles.optionId : commandQuery !== null && commandOptions[slashSelected] ? workSlashOptionId(slashSelected) : undefined}
           onEscape={() => {
             closeSlash();
-            if (atMenu.visible) setAtMenu((prev) => ({ ...prev, visible: false }));
+            closeFiles();
           }}
           onPasteFiles={addImages}
           placeholder={running
             ? t('mind_inspector.code_input_thinking')
             : t('mind_inspector.code_input_compose')}
           ghostSuggestion={
-            !running && !workQuestion && commandQuery === null && !atMenu.visible && activeId
+            !running && !workQuestion && commandQuery === null && !mentionOpen && activeId
               ? (nextStepSuggestions[activeId] ?? '')
               : ''
           }
@@ -6307,9 +6472,7 @@ const CodeAgentPage: React.FC = () => {
             }}>
             <span aria-hidden="true">/</span>
           </button>
-          {activeSession && (
-            <PermissionDropdown value={permission} onChange={handlePermissionChange} />
-          )}
+          <PermissionDropdown value={activeSession ? permission : draftPermission} onChange={handlePermissionChange} />
         </div>
         <div className="codex-composer-right">
           {/* P0-3: 输入框底栏紧凑上下文环形胶囊 */}
@@ -6339,7 +6502,7 @@ const CodeAgentPage: React.FC = () => {
                 <>
                   {!slashText && <button
                     type="button"
-                    onClick={() => void handleSendSteer()}
+                    onClick={() => void handleSend(true)}
                     disabled={pendingInputs.busy}
                     title={t('mind_inspector.code_steer_hint')}
                     aria-label={t('mind_inspector.code_steer_aria')}
@@ -6386,9 +6549,27 @@ const CodeAgentPage: React.FC = () => {
     </div>
   );
 
+  const summary = (
+    <PinnedSummary
+      key={`${activeId ?? draftKey}:${activeSession?.working_directory || draftDirectory}:${draftIsolated}`}
+      workingDirectory={activeSession?.working_directory || draftDirectory}
+      visible={workPageActive && summaryOpen}
+      readOnlySource={!activeId && draftIsolated}
+      revision={gitRevision}
+      sessionId={activeId}
+      sessionRunning={running}
+      sessionIsolated={Boolean(activeSession?.isolation)}
+      onSessionUpdated={updated => {
+        setSessions(prev => prev.map(s => s.session_id === updated.session_id ? {
+          ...s, working_directory: updated.working_directory, isolation: updated.isolation ?? s.isolation,
+        } : s));
+        void syncWorkView();
+      }}
+    />
+  );
   return (
     <MarkdownFileContext.Provider value={mdFileCtx}>
-    <div className={`codex-theme workbench-root${focusMode ? ' focus-mode' : ''}${previewFullView ? ' preview-full-view' : ''}`} ref={rootRef} onScrollCapture={saveSnapshot} data-right-drawer={layout.rightDrawer || undefined}>
+    <div className={`codex-theme workbench-root${focusMode ? ' focus-mode' : ''}${previewFullView ? ' preview-full-view' : ''}`} ref={rootRef} onScrollCapture={scheduleScrollSave} data-right-drawer={layout.rightDrawer || undefined}>
       {(layout.rightDrawer || leftDrawer) && <button type="button" className="codex-drawer-backdrop" aria-label={t('workbench.dismiss')} onClick={() => { setLeftDrawerOpen(false); if (layout.rightDrawer) setRightCollapsed(true); }} />}
       {/* ===== 左侧：任务会话栏 ===== */}
       {leftPeekAvailable && <div className="codex-sidebar-peek-spacer" aria-hidden />}
@@ -6475,7 +6656,7 @@ const CodeAgentPage: React.FC = () => {
         </div>
 
         <div className="codex-sidebar-scroll" {...(shownLeftCollapsed ? { inert: '' } : {})}>
-          {activeSession?.working_directory ? (
+          {(activeSession?.working_directory || draftDirectory) ? (
             <div className="codex-sidebar-section codex-tree-section">
               <button
                 type="button"
@@ -6484,14 +6665,14 @@ const CodeAgentPage: React.FC = () => {
                 aria-expanded={workspaceTreeOpen}
               >
                 <FolderTree size={12} />
-                {t('mind_inspector.code_workspace_files', { defaultValue: '工作区文件' })}
+                {!activeId && draftIsolated ? t('workbench.sourceFiles') : t('mind_inspector.code_workspace_files', { defaultValue: '工作区文件' })}
                 <ChevronDown className={workspaceTreeOpen ? '' : 'collapsed'} size={12} />
               </button>
               {workspaceTreeOpen && (
                 <Suspense fallback={<div className="codex-tree-loading"><Loader2 size={13} className="codex-spin" /></div>}>
                   <WorkspaceFileTree
-                    key={`${activeSession.session_id}:${activeSession.working_directory}`}
-                    root={activeSession.working_directory}
+                    key={`${activeId}:${activeSession?.working_directory || draftDirectory}`}
+                    root={activeSession?.working_directory || draftDirectory}
                     onOpenFile={openPreview}
                   />
                 </Suspense>
@@ -6499,7 +6680,7 @@ const CodeAgentPage: React.FC = () => {
             </div>
           ) : null}
 
-          <SessionSidebar sessions={searchSessionsData} activeId={activeId} unread={unreadSessions} waitingId={ask ? activeId : null}
+          <SessionSidebar sessions={searchSessionsData} activeId={activeId} unread={unreadSessions} pinned={pinnedSessions} waitingId={workQuestion?.session_id}
             onSelect={switchSession} onContextMenu={(session, event) => setSessionMenu({ id: session.session_id, x: event.clientX, y: event.clientY })}
             onSearch={() => { setLeftDrawerOpen(false); setSessionSearchOpen(true); }} workspaceName={workspaceDisplayName}
             onOpenProject={path => { void invoke('coding_reveal_in_explorer', { path }).catch(error => notifyError(String(error))); }}
@@ -6564,7 +6745,7 @@ const CodeAgentPage: React.FC = () => {
                       : t('mind_inspector.code_untitled', { defaultValue: '未命名' }))}
                 </span>
                 <span className="codex-topbar-path" title={activeSession?.working_directory || draftDirectory || defaultWorkspace}>
-                  {activeSession?.working_directory || draftDirectory || defaultWorkspace || t('mind_inspector.code_no_workspace')}
+                  <bdi dir="ltr">{activeSession?.working_directory || draftDirectory || defaultWorkspace || t('mind_inspector.code_no_workspace')}</bdi>
                 </span>
               </span>
               <ChevronDown size={12} className="codex-path-caret" />
@@ -6578,7 +6759,7 @@ const CodeAgentPage: React.FC = () => {
                   onClick={() => { setWorkspaceMenuOpen(false); void handleCreateWithPick(); }}
                 >
                   <FolderOpen size={14} />
-                  <span>选择新项目目录…</span>
+                  <span>{t('workbench.envChoose')}…</span>
                 </button>
                 {recentWorkspaces.length > 0 && <div className="codex-dropdown-sep" />}
                 {recentWorkspaces.slice(0, 8).map(dir => (
@@ -6604,8 +6785,10 @@ const CodeAgentPage: React.FC = () => {
             {activeId && <WorkMemoryPanel key={activeId} sessionId={activeId} />}
             <TopbarGitPill
               workingDirectory={activeSession?.working_directory || draftDirectory}
-              pinnedOpen={shownPinned}
-              disabled={!pinnedAvailable}
+              key={activeSession?.working_directory || draftDirectory}
+              pinnedOpen={summaryOpen}
+              source={!activeId && draftIsolated}
+              revision={gitRevision}
               onToggle={togglePinnedSummary}
             />
             <button
@@ -6641,16 +6824,15 @@ const CodeAgentPage: React.FC = () => {
               <button
                 type="button"
                 onClick={togglePinnedSummary}
-                disabled={!pinnedAvailable}
-                title={!pinnedAvailable ? t('workbench.summarySpace') : shownPinned
+                title={summaryOpen
                   ? t('mind_inspector.pinned_hide')
                   : t('mind_inspector.pinned_show')}
-                aria-label={!pinnedAvailable ? t('workbench.summarySpace') : shownPinned
+                aria-label={summaryOpen
                   ? t('mind_inspector.pinned_hide')
                   : t('mind_inspector.pinned_show')}
-                aria-pressed={shownPinned}
+                aria-pressed={summaryOpen}
                 className="codex-icon-btn"
-                style={{ background: shownPinned ? 'var(--codex-tape-blue)' : 'var(--codex-tape-yellow)' }}
+                style={{ background: summaryOpen ? 'var(--codex-tape-blue)' : 'var(--codex-tape-yellow)' }}
               >
                 <StickyNote size={15} />
               </button>
@@ -6731,15 +6913,25 @@ const CodeAgentPage: React.FC = () => {
                     <div className="codex-composer-inner" style={{ width: '100%' }}>
                       {pendingActions}
                       <ComposerEnvDock
+                        key={draftDirectory}
+                        disabled={creating || restoring || !workPageActive}
+                        onBranchChanged={() => setGitRevision(v => v + 1)}
                         workspace={draftDirectory || defaultWorkspace || ''}
                         hasCustomDraftWorkspace={Boolean(draftDirectory && draftDirectory !== defaultWorkspace)}
                         recentWorkspaces={recentWorkspaces}
+                        hasDraft={dir => {
+                          const key = draftViewKey(dir);
+                          const draft = viewDraftsRef.current.get(key);
+                          return pendingAttachments.current.has(key) || !!(draft?.text || draft?.images.length || draft?.refs.length);
+                        }}
                         workspaceName={workspaceDisplayName}
                         isolated={draftIsolated}
-                        onIsolatedChange={setDraftIsolated}
+                        startBranch={draftBranch}
+                        onStartBranch={setDraftBranch}
+                        onIsolatedChange={enabled => { setDraftIsolated(enabled); if (!enabled) setDraftBranch(''); }}
                         onPickWorkspace={() => void handleCreateWithPick()}
                         onSelectWorkspace={(dir) => openDraftSession(dir)}
-                        onClearDraftWorkspace={() => openDraftSession()}
+                        onClearDraftWorkspace={() => openDraftSession('')}
                       />
                       {composer}
                     </div>
@@ -6766,14 +6958,17 @@ const CodeAgentPage: React.FC = () => {
                       {groupChatMessages(messages, running && !summarizing).map((it) => {
                         if (it.kind === 'group') {
                           return (
+                            <React.Fragment key={`grp-${it.index}`}>
                             <ToolActivity
-                              key={`grp-${it.index}`}
                               msgs={it.msgs}
                               settled={it.settled}
                               completed={it.completed}
                               sessionRunning={running && !summarizing}
                               cwd={activeSession?.working_directory ?? ''}
                             />
+                            {it.msgs.map(delegatedTask).map(job => job &&
+                              <WorkTaskInlineCard key={job} task={workTasks.byId.get(job)} />)}
+                            </React.Fragment>
                           );
                         }
                         const { msg, index: i } = it;
@@ -6804,9 +6999,7 @@ const CodeAgentPage: React.FC = () => {
                           }
                           // 派发后台任务的那条工具结果后面跟一张同源任务卡：
                           // 任务号来自宿主写的 `job_<n>` 文本，不依赖模型自述。
-                          const delegatedJob = msg.role === 'tool_result' && msg.tool_name === 'work_delegate'
-                            ? msg.content.match(/job_\d+/)?.[0]
-                            : undefined;
+                          const delegatedJob = delegatedTask(msg);
                           return (
                             <React.Fragment key={`${msg.tool_call_id ?? i}-${i}`}>
                               <ToolCallRow
@@ -6825,7 +7018,7 @@ const CodeAgentPage: React.FC = () => {
                                 durationMs={msg.tool_duration_ms ?? null}
                                 cwd={activeSession?.working_directory ?? ''}
                               />
-                              {delegatedJob && <WorkTaskInlineCard sessionId={activeId} jobId={delegatedJob} />}
+                              {delegatedJob && <WorkTaskInlineCard task={workTasks.byId.get(delegatedJob)} />}
                             </React.Fragment>
                           );
                         }
@@ -6840,9 +7033,12 @@ const CodeAgentPage: React.FC = () => {
                             <MessageRow
                               index={i}
                               msg={msg}
-                              feedback={msgFeedback[i] ?? null}
-                              changedFiles={msgChanges[i] ?? null}
-                              onViewChanges={() => { setFocusMode(false); setLeftDrawerOpen(false); setRightCollapsed(false); setRightTab('changes'); }}
+                              feedback={pendingFeedback[`${activeId}:${i}`] ?? msgFeedback[i] ?? null}
+                              changedFiles={msgChanges?.[i] ?? null}
+                              onViewChanges={() => {
+                                setTurnRequest(prev => ({ owner: activeId, index: i, serial: (prev?.serial ?? 0) + 1 }));
+                                showChanges();
+                              }}
                               onCopy={handleCopyMessage}
                               onFork={(idx) => void handleFork(idx)}
                               onFeedback={(idx, rating) => void handleFeedback(idx, rating)}
@@ -6955,26 +7151,7 @@ const CodeAgentPage: React.FC = () => {
                 绝对定位贴在 `.codex-main-col` 的右边缘（滚动条左侧），所以它不参与
                 flex 分配——对话区靠上面那条 `--codex-pinned-reserve` 留白让位。
                 整块显隐由顶栏「模式下拉」与「检查器开关」之间的那个按钮控制。 */}
-            <PinnedSummary
-              key={activeSession?.working_directory || draftDirectory}
-              workingDirectory={activeSession?.working_directory || draftDirectory}
-              visible={shownPinned}
-              sessionId={activeId}
-              sessionRunning={running}
-              sessionIsolated={Boolean(activeSession?.isolation)}
-              onSessionUpdated={(updated) => {
-                setSessions((prev) => prev.map((s) => (
-                  s.session_id === updated.session_id
-                    ? {
-                        ...s,
-                        working_directory: updated.working_directory,
-                        isolation: updated.isolation ?? s.isolation,
-                      }
-                    : s
-                )));
-                void syncWorkView();
-              }}
-            />
+            {!pinnedDrawer && summary}
           </div>
         </div>
 
@@ -7022,7 +7199,7 @@ const CodeAgentPage: React.FC = () => {
             <button type="button" onClick={() => setRightTab(lastPage.current)}
               className={`codex-inspector-tab ${pageGroup ? 'active' : ''}`} title={t('workbench.pages')}>
               <Globe size={14} /><span className="codex-inspector-tab-label">{t('workbench.pages')}</span>
-              {running && termTabs.length > 0 && <span className="codex-tab-dot" aria-label={t('mind_inspector.code_working')} />}
+              {running && currentTermTabs.length > 0 && <span className="codex-tab-dot" aria-label={t('mind_inspector.code_working')} />}
             </button>
             <button
               type="button"
@@ -7041,7 +7218,7 @@ const CodeAgentPage: React.FC = () => {
               {/* 待办清单置顶（任务推进的核心） */}
               <WorkTodosCard key={activeId ?? 'none'} sessionId={activeId ?? ''} />
               {/* 任务轨：后台任务四态看板，只在概览页内展示，不占右栏顶部。 */}
-              <WorkTaskRail key={`rail:${activeId ?? 'none'}`} sessionId={activeId} />
+              <WorkTaskRail key={`rail:${activeId ?? 'none'}`} tasks={workTasks} />
 
               <DeliverablesCard cwd={activeSession?.working_directory ?? ''} deliverables={deliverables} onOpen={openPreview}
                 onShowDelivery={currentWorkView && (artifactVersions.length > 0 || workDeliveries.length > 0) ? () => { deliveryRef.current?.scrollIntoView({ block: 'center' }); deliveryRef.current?.focus({ preventScroll: true }); } : undefined} />
@@ -7088,7 +7265,10 @@ const CodeAgentPage: React.FC = () => {
           ) : rightTab === 'changes' ? (
             <div className="codex-inspector-pane">
               <Suspense fallback={<span>{t('workbench.pending')}</span>}>
-                <ChangesPanel key={`${activeId ?? 'draft'}:${activeSession?.working_directory || draftDirectory}`}
+                <ChangesPanel key={`${activeId ?? 'draft'}:${activeSession?.working_directory || draftDirectory}:${requestedTurn?.serial ?? 0}`}
+                  turn={reviewTurn} preferTurn={!!requestedTurn} active={workPageActive && !layout.rightCollapsed}
+                  readOnlySource={!activeId && draftIsolated}
+                  onApplied={() => setGitRevision(n => n + 1)} onOpenGit={openPinnedSummary}
                   workspace={activeSession?.working_directory || draftDirectory}
                   onOpen={openPreview} onAddToChat={handleAddPreviewSelectionToChat}
                   fallback={<ChangeListCard changes={activeSession?.file_changes ?? []} />} />
@@ -7100,8 +7280,8 @@ const CodeAgentPage: React.FC = () => {
             <div className="codex-unified-tabs" ref={termTabsRef} role="tablist" aria-label={t('workbench.pages')}>
               <div className="embedded-browser codex-unified-tab-host" ref={setBrowserTabHost} />
               <div className="codex-unified-tab-host" ref={setPreviewTabHost} />
-              {termTabs.map(tab => <div key={tab.id} className={`codex-unified-tab ${rightTab === 'terminal' && tab.id === activeTermTab ? 'active' : ''}`}>
-                <button type="button" role="tab" aria-selected={rightTab === 'terminal' && tab.id === activeTermTab} title={tab.workingDirectory || tab.label} onClick={() => { setActiveTermTab(tab.id); setRightTab('terminal'); }}><TerminalIcon size={12} /><span>{tab.label}</span></button>
+              {currentTermTabs.map(tab => <div key={tab.id} className={`codex-unified-tab ${rightTab === 'terminal' && tab.id === activeTermTab ? 'active' : ''}`}>
+                <button type="button" role="tab" aria-selected={rightTab === 'terminal' && tab.id === activeTermTab} title={tab.workingDirectory || tab.label} onClick={() => selectTerminal(tab.id)}><TerminalIcon size={12} /><span>{tab.label}</span></button>
                 <button type="button" title={t('mind_inspector.code_close_terminal')} onClick={() => handleCloseTermTab(tab.id)}><X size={12} /></button>
               </div>)}
               <button type="button" className="codex-icon-btn codex-unified-new-page" onClick={() => { setRightTab('browser'); setNewPageRequest(value => value + 1); }} title={t('workbench.newPage')} aria-label={t('workbench.newPage')}><Plus size={15} /></button>
@@ -7119,7 +7299,8 @@ const CodeAgentPage: React.FC = () => {
                 panelActive={rightTab === 'preview'}
                 fullView={previewFullView}
                 onToggleFullView={() => setPreviewFullView(value => !value)}
-                baseKey={activeId ?? 'none'}
+                baseKey={activeId ?? draftKey}
+                readOnlySource={!activeId && draftIsolated}
                 tabs={previewTabs}
                 activePath={activePreview}
                 messages={messages}
@@ -7159,15 +7340,26 @@ const CodeAgentPage: React.FC = () => {
       </aside>
 
       {/* ===== 覆盖层 ===== */}
+      {pinnedDrawer && workPageActive && <div className="codex-summary-overlay" onMouseDown={event => {
+        if (event.target === event.currentTarget) setPinnedDrawer(false);
+      }}>
+        <div className="codex-summary-drawer" ref={drawerRef} role="dialog" aria-modal="true" aria-label={t('changeReview.git')}>
+          <header><strong>{t('changeReview.git')}</strong>
+            <button type="button" className="codex-icon-btn" aria-label={t('mind_inspector.pinned_hide')}
+              onClick={() => setPinnedDrawer(false)}><X size={16} /></button>
+          </header>
+          {summary}
+        </div>
+      </div>}
       <WorkCommandPalette
-        open={commandPaletteOpen}
+        open={workPageActive && commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         sessions={searchSessionsData}
         activeId={activeId}
         workspaces={recentWorkspaces}
         workspaceName={workspaceDisplayName}
         focusMode={focusMode}
-        pinnedVisible={shownPinned}
+        pinnedVisible={summaryOpen}
         onSelectSession={(id) => {
           const target = sessions.find(s => s.session_id === id);
           if (target) { void switchSession(target); setLeftDrawerOpen(false); }
@@ -7176,13 +7368,15 @@ const CodeAgentPage: React.FC = () => {
         onPickWorkspace={() => void handleCreateWithPick()}
         onNewInWorkspace={(dir) => openDraftSession(dir)}
         onOpenTerminal={handleOpenTerminalQuick}
-        onOpenChanges={() => { setFocusMode(false); setLeftDrawerOpen(false); setRightCollapsed(false); setRightTab('changes'); }}
+        onOpenChanges={showChanges}
+        onOpenFileSearch={showProjectSearch}
+        onNextAttention={nextAttention}
         onToggleFocus={() => { setLeftDrawerOpen(false); setFocusMode(m => !m); }}
         onTogglePinned={togglePinnedSummary}
         onOpenFullSearch={() => { setLeftDrawerOpen(false); setSessionSearchOpen(true); }}
         onCompactContext={handleCompactContext}
       />
-      {sessionSearchOpen && <SessionSearch loadMatches={loadSessionMatches} sessions={searchSessionsData} onSelect={session => { switchSession(session); setLeftDrawerOpen(false); }} onClose={() => setSessionSearchOpen(false)} />}
+      {workPageActive && sessionSearchOpen && <SessionSearch loadMatches={loadSessionMatches} sessions={searchSessionsData} onSelect={session => { switchSession(session); setLeftDrawerOpen(false); }} onClose={() => setSessionSearchOpen(false)} />}
       {dragActive && <DropOverlay />}
       {lightbox && (
         <ImageLightbox
@@ -7191,20 +7385,12 @@ const CodeAgentPage: React.FC = () => {
           onClose={() => setLightbox(null)}
         />
       )}
-      {commandQuery !== null && (
+      {workPageActive && commandQuery !== null && (
         <WorkSlashMenu anchor={composerRef} trigger={slashTrigger} query={commandQuery}
           options={commandOptions} selected={slashSelected} language={i18n.language}
           onHover={setSlashSelected} onSelect={completeSlash} onClose={closeSlash} />
       )}
-      {atMenu.visible && (
-        <FileRefMenu
-          position={atMenu.position}
-          query={atMenu.query}
-          files={atFiles}
-          onSelect={handleFileRefSelect}
-          onClose={() => setAtMenu((prev) => ({ ...prev, visible: false }))}
-        />
-      )}
+      {workspaceFiles.visible && <WorkspaceFiles files={workspaceFiles} anchor={composerRef} />}
     </div>
     </MarkdownFileContext.Provider>
   );

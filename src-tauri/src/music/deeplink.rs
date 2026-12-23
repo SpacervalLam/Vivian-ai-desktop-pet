@@ -79,7 +79,7 @@ pub fn open_search(source: TrackSource, query: &str) -> Result<PlayOutcome, Stri
 
     Ok(PlayOutcome {
         message: format!(
-            "已在「{}」打开搜索页（关键词：{}）。深链只能打开搜索页，需要你点一下具体曲目才会播放。",
+            "已在「{}」打开搜索页（关键词：{}）。尚未播放，需在当前页面选择匹配的曲目并点击播放。",
             source.display_name(),
             query
         ),

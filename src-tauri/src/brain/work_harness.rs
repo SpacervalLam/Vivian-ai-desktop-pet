@@ -1,21 +1,6 @@
 //! Small policies shared by work execution; none require another model call.
 
-pub const CORE_TOOLS: &[&str] = &[
-    "read_file",
-    "write_file",
-    "edit_file",
-    "run_command",
-    "grep_search",
-    "glob",
-    "list_dir",
-    "read_spilled_result",
-    "web_search",
-    "tool_list",
-    "tool_search",
-    "work_ask_user",
-    "work_todo_write",
-    "goal",
-];
+pub use crate::tools::surface::WORK as CORE_TOOLS;
 pub const MAX_PARALLEL_READS: usize = 4;
 pub const STEP_TIMEOUT_SECS: u64 = 300;
 pub const MAX_PROVIDER_ATTEMPTS: usize = 6;

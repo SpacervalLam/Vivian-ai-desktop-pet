@@ -233,13 +233,6 @@ impl Call {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let pending = ids(&tx, &self.session)?;
-        if pending
-            .into_iter()
-            .any(|id| !active.contains(&(self.db.clone(), self.session.clone(), id)))
-        {
-            return Err("工作会话中已有结果待核验的命令或写入。请先检查已有回执。".into());
-        }
         let mut receipt = read(&tx, &self.session, &self.id)?.ok_or("缺少工具执行意图")?;
         if receipt.phase != Phase::Prepared {
             return Err("该工具调用已经派发或结算".into());
@@ -299,16 +292,6 @@ fn durable_result(result: &ToolResult) -> ToolResult {
     }
 }
 
-fn ids(db: &Connection, session: &str) -> Result<Vec<String>, String> {
-    let mut statement = db
-        .prepare("SELECT id FROM work_effects WHERE session=?1 AND phase='dispatched'")
-        .map_err(|e| e.to_string())?;
-    let rows = statement
-        .query_map([session], |row| row.get(0))
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
-}
-
 pub fn is_active(session: &str, id: &str) -> bool {
     ACTIVE
         .lock()
@@ -365,30 +348,6 @@ fn load(session: &str, pending_only: bool) -> Result<Vec<Receipt>, String> {
         serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     })
     .collect()
-}
-
-pub fn reconcile(session: &str, id: &str, note: &str) -> Result<(), String> {
-    let note = note.trim();
-    if note.is_empty() || note.chars().count() > 1000 {
-        return Err("请填写 1–1000 字的核验结果".into());
-    }
-    let path = database();
-    let active = ACTIVE.lock();
-    if active.contains(&(path.clone(), session.into(), id.into())) {
-        return Err("工具仍在执行，请等待结果。".into());
-    }
-    let mut db = connect(&path)?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let mut receipt = read(&tx, session, id)?.ok_or("找不到工具回执")?;
-    if receipt.phase != Phase::Dispatched {
-        return Err("该工具回执已经处理".into());
-    }
-    receipt.phase = Phase::Reconciled;
-    receipt.reconciliation = Some(note.into());
-    save(&tx, session, "reconciled", &receipt)?;
-    tx.commit().map_err(|e| e.to_string())
 }
 
 pub fn remove_session(session: &str) -> Result<(), String> {

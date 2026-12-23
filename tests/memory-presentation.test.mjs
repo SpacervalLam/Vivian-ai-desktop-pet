@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { conversationThreads, unifiedConversationThreads, sharedEventTimeline, isMemoryFact, isMemorySummary, isVisibleMemoryFact,
+import { factEventLabel, conversationThreads, unifiedConversationThreads, sharedEventTimeline, isMemoryFact, isMemorySummary, isVisibleMemoryFact,
   ongoingTaskOf, isVisibleOngoingTask, ongoingLabel, ongoingSearchText } from '../src/components/mind-inspector/pages/memoryPresentation.ts';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -8,6 +8,15 @@ registerCharacters([{ id: 'vivian', name: 'Vivian' }, { id: 'nana', name: 'Nana'
 const mobile = runInNewContext(readFileSync(new URL('../src-tauri/src/remote/frontend/memory-presentation.js', import.meta.url), 'utf8') + '; MemoryPresentation;');
 mobile.registerCharacters([{ id: 'vivian', name: 'Vivian' }, { id: 'nana', name: 'Nana' }]);
 const base = { id: 'old', content: '原文', memory_type: 'long_term', importance: .7, created_at: 1, tags: ['topic_summary'] };
+const plan = { ...base, metadata: { event_state: 'planned', event_date: '2026-01-01' } };
+assert.equal(factEventLabel(plan, new Date(2026, 0, 1, 23, 59)), 'records.memoryPlanned');
+assert.equal(factEventLabel(plan, new Date(2026, 0, 2)), 'records.memoryPastPlan');
+for (const [state, key] of [['completed', 'memoryComplete'], ['cancelled', 'memoryCancel']]) {
+  assert.equal(factEventLabel({ ...plan, metadata: { ...plan.metadata, event_state: state } }), 'records.' + key);
+}
+assert.equal(factEventLabel(base), null);
+assert.equal(mobile.factEventText(plan, new Date(2026, 0, 2)), '原计划日期已过，结果未确认');
+assert.equal(mobile.factEventText(base), '');
 assert.equal(isMemoryFact(base), false);
 assert.equal(isMemorySummary(base), false);
 assert.equal(isMemoryFact({ ...base, metadata: { record_kind: 'fact' } }), true);

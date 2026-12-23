@@ -161,6 +161,26 @@ pub struct LlmRouteTestParams {
     pub app_id: String,
 }
 
+impl LlmRouteTestParams {
+    pub(super) fn into_probe_route(self) -> crate::config::manager::TaskRouteConfig {
+        crate::config::manager::TaskRouteConfig {
+            provider_type: self.provider_type,
+            model: self.model,
+            api_key: self.api_key,
+            endpoint: self.endpoint,
+            api_secret: self.api_secret,
+            app_id: self.app_id,
+            send_temperature: Some(self.send_temperature),
+            send_max_tokens: Some(self.send_max_tokens),
+            reasoning_overrides: self.reasoning_overrides,
+            temperature: Some(0.0),
+            max_tokens: Some(16),
+            context_window: None,
+            reasoning: self.reasoning,
+        }
+    }
+}
+
 fn probe_parameter_enabled() -> bool { true }
 
 /// LLM 路由 API 可用性测试结果
@@ -192,21 +212,7 @@ pub async fn test_llm_route(
     use crate::providers::factory::{create_probe_provider, ClientCache};
     use crate::types::response::ChatMessage;
 
-    let route = crate::config::manager::TaskRouteConfig {
-        provider_type: params.provider_type,
-        model: params.model,
-        api_key: params.api_key,
-        endpoint: params.endpoint,
-        api_secret: params.api_secret,
-        app_id: params.app_id,
-                send_temperature: Some(params.send_temperature),
-                send_max_tokens: Some(params.send_max_tokens),
-                reasoning_overrides: params.reasoning_overrides,
-        temperature: Some(0.0),
-        max_tokens: Some(16),
-        context_window: None,
-        reasoning: params.reasoning,
-    };
+    let route = params.into_probe_route();
 
     // 配置读锁不能跨 await：先取快照再异步执行
     let app_config = {
@@ -224,9 +230,10 @@ pub async fn test_llm_route(
         ).await;
         return Ok(match result {
             Ok(choice) => {
-                crate::providers::quota_alerts::clear_quota_alert_for_endpoint(
+                crate::providers::quota_alerts::clear_quota_alert_for_endpoint_model(
                     Some(&app),
                     client.endpoint(),
+                    client.model(),
                 );
                 LlmRouteTestResult {
                     success: true, elapsed_ms: start.elapsed().as_millis() as u64,
@@ -260,9 +267,10 @@ pub async fn test_llm_route(
 
     match reply {
         Ok(text) => {
-            crate::providers::quota_alerts::clear_quota_alert_for_endpoint(
+            crate::providers::quota_alerts::clear_quota_alert_for_endpoint_model(
                 Some(&app),
                 provider.get_endpoint(),
+                provider.get_model(),
             );
             Ok(LlmRouteTestResult {
                 success: true,

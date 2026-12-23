@@ -12,6 +12,8 @@ use tokio::sync::Semaphore;
 use crate::config::manager::{AppConfig, TaskRouteConfig, WorkModelProfile};
 use crate::error::{VivianError, VivianResult};
 use crate::providers::base::TASK_WORK_AGENT;
+use super::compatibility::{Feature, Target};
+use super::routing::candidate_messages;
 use crate::providers::base::{
     scope_provider_call, BaseProvider, ChatResponse, LLMRequest, ProviderCallOptions, StreamEvent,
     ToolDefinition,
@@ -65,6 +67,13 @@ impl RouteProvider<'_> {
     }
 }
 
+// Task and tier IDs can overlap (memory, computer_use).
+#[derive(Default)]
+struct RouteReasoning {
+    tasks: HashMap<String, ReasoningPreference>,
+    tiers: HashMap<String, ReasoningPreference>,
+}
+
 /// 运行期可热重载的路由快照。
 ///
 /// 由 `ModelRouter::hot_reload_from` 原子替换：所有通过 `for_character` 派生的
@@ -77,7 +86,7 @@ struct LiveRouterSnapshot {
     enable_routing_matrix: bool,
     uses_proxy: bool,
     default_reasoning: ReasoningPreference,
-    task_reasoning: HashMap<String, ReasoningPreference>,
+    route_reasoning: RouteReasoning,
     presence_penalty: f64,
     frequency_penalty: f64,
 }
@@ -137,10 +146,10 @@ impl<'a> RouterView<'a> {
         }
     }
 
-    fn task_reasoning(&self) -> &HashMap<String, ReasoningPreference> {
+    fn route_reasoning(&self) -> &RouteReasoning {
         match self {
-            Self::Direct(r) => r.task_reasoning.as_ref(),
-            Self::Live(s) => &s.task_reasoning,
+            Self::Direct(r) => r.route_reasoning.as_ref(),
+            Self::Live(s) => &s.route_reasoning,
         }
     }
 
@@ -194,6 +203,7 @@ pub struct ModelRouter {
     jev_decision: Option<Arc<crate::providers::jev::JevClient>>,
     /// 热重载共享内核：`Some(snapshot)` 时所有派生的角色句柄统一从最新快照解析路由
     live_core: Arc<RwLock<Option<Arc<LiveRouterSnapshot>>>>,
+    ambient_daily_tokens: Arc<std::sync::atomic::AtomicU64>,
     /// 工作智能体模型热切换覆盖
     reasoning_override: Arc<RwLock<Option<Arc<Box<dyn BaseProvider>>>>>,
     /// 是否启用路由矩阵（关闭时所有请求走主 LLM API）
@@ -231,7 +241,7 @@ pub struct ModelRouter {
     /// 全局默认推理偏好（来自 `config.ai.reasoning`）
     default_reasoning: ReasoningPreference,
     /// 各任务路由自身的默认推理偏好。
-    task_reasoning: Arc<HashMap<String, ReasoningPreference>>,
+    route_reasoning: Arc<RouteReasoning>,
     /// 当前工作模型的默认推理偏好。
     work_reasoning: Arc<RwLock<Option<ReasoningPreference>>>,
     /// 陪伴对话默认存在惩罚（`config.ai.presence_penalty`）。
@@ -325,15 +335,16 @@ impl ModelRouter {
     /// 从一组路由配置构建 provider 表。
     ///
     /// 任务表与档位表共用这段逻辑：空配置跳过、Jev 只接 `simple_judge`、
-    /// 执行类补工作模型默认输出上限。`label` 只用于日志区分来源。
+    /// 执行类补工作模型默认输出上限。
     fn build_providers(
         config: &AppConfig,
         client_cache: &ClientCache,
         entries: &HashMap<String, TaskRouteConfig>,
-        label: &str,
+        is_task: bool,
         jev_decision: &mut Option<Arc<crate::providers::jev::JevClient>>,
         reasoning_out: &mut HashMap<String, ReasoningPreference>,
     ) -> HashMap<String, Box<dyn BaseProvider>> {
+        let label = if is_task { "任务" } else { "档位" };
         let mut built = HashMap::new();
         for (key, route_config) in entries {
             // 跳过空配置（未填写 model 或 endpoint）→ 交给下一层解析兜底
@@ -341,7 +352,7 @@ impl ModelRouter {
                 tracing::debug!("[ModelRouter] {label} {key} 未配置完整，跳过");
                 continue;
             }
-            if key == "simple_judge" && route_config.provider_type == "jev" {
+            if is_task && key == "simple_judge" && route_config.provider_type == "jev" {
                 match crate::providers::jev::JevClient::new(route_config) {
                     Ok(client) => *jev_decision = Some(Arc::new(client)),
                     Err(e) => tracing::warn!("[ModelRouter] Jev route invalid: {e}"),
@@ -355,8 +366,7 @@ impl ModelRouter {
             let mut cfg = route_config.clone();
             apply_execution_budget(key, &mut cfg);
             // 任务契约自带的采样默认值：只在用户没填时生效，用户配置始终优先。
-            // 档位键不在任务目录里，因此这里天然只作用于任务级覆盖。
-            if let Some(spec) = super::task_catalog::find(key) {
+            if let Some(spec) = super::task_catalog::find(key).filter(|_| is_task) {
                 if cfg.temperature.is_none() { cfg.temperature = spec.temperature; }
                 if cfg.max_tokens.is_none() { cfg.max_tokens = spec.max_tokens; }
             }
@@ -428,23 +438,23 @@ impl ModelRouter {
         // 2. 任务与档位 provider（来自 routing_matrix / routing_tiers）
         //    仅在 enable_routing_matrix=true 时构建；关闭时跳过，所有任务回退到主 API
         let mut jev_decision = None;
-        let mut task_reasoning = HashMap::new();
+        let mut route_reasoning = RouteReasoning::default();
         let (task_providers, tier_providers) = if config.enable_routing_matrix {
             let tasks = Self::build_providers(
                 config,
                 client_cache,
                 &config.routing_matrix,
-                "任务",
+                true,
                 &mut jev_decision,
-                &mut task_reasoning,
+                &mut route_reasoning.tasks,
             );
             let tiers = Self::build_providers(
                 config,
                 client_cache,
                 &config.routing_tiers,
-                "档位",
+                false,
                 &mut jev_decision,
-                &mut task_reasoning,
+                &mut route_reasoning.tiers,
             );
             (tasks, tiers)
         } else {
@@ -473,7 +483,7 @@ impl ModelRouter {
                 || !config.network.quic_proxy_url.trim().is_empty()
                 || !config.network.quic_tunnel_urls.trim().is_empty(),
             default_reasoning: config.ai.reasoning.unwrap_or(ReasoningPreference::AUTO),
-            task_reasoning,
+            route_reasoning,
             presence_penalty: config.ai.presence_penalty,
             frequency_penalty: config.ai.frequency_penalty,
         }
@@ -501,6 +511,7 @@ impl ModelRouter {
             tier_providers: Arc::new(snapshot.tier_providers),
             jev_decision: snapshot.jev_decision,
             live_core: Arc::new(RwLock::new(None)),
+            ambient_daily_tokens: Arc::new(std::sync::atomic::AtomicU64::new(config.world.ambient_daily_tokens)),
             reasoning_override: Arc::new(RwLock::new(reasoning_override)),
             enable_routing_matrix: snapshot.enable_routing_matrix,
             default_character: None,
@@ -518,7 +529,7 @@ impl ModelRouter {
             uses_proxy: snapshot.uses_proxy,
             strict_broken: Arc::new(RwLock::new(load_strict_broken_models())),
             default_reasoning: snapshot.default_reasoning,
-            task_reasoning: Arc::new(snapshot.task_reasoning),
+            route_reasoning: Arc::new(snapshot.route_reasoning),
             work_reasoning: Arc::new(RwLock::new(
                 config
                     .active_work_model
@@ -578,6 +589,144 @@ impl ModelRouter {
                 configured_endpoints.insert(profile.route.endpoint.clone());
             }
         }
+        if config.memory.embedding.enabled && !config.memory.embedding.endpoint.trim().is_empty() {
+            configured_endpoints.insert(config.memory.embedding.endpoint.clone());
+        }
+        if config.memory.vector_store.source.eq_ignore_ascii_case("external")
+            && !config.memory.vector_store.external_url.trim().is_empty()
+            && !super::quota_alerts::is_local_endpoint(&config.memory.vector_store.external_url)
+        {
+            configured_endpoints.insert(config.memory.vector_store.external_url.clone());
+        }
+        if let Some(image_gen) = config.routing_matrix.get("image_gen") {
+            if !image_gen.endpoint.trim().is_empty()
+                && !super::quota_alerts::is_local_endpoint(&image_gen.endpoint)
+            {
+                configured_endpoints.insert(image_gen.endpoint.clone());
+            }
+        }
+        for provider_id in &config.web_search.providers {
+            match provider_id.trim().to_ascii_lowercase().as_str() {
+                "deepseek" => {
+                    let base = config.web_search.deepseek.base_url.trim().trim_end_matches('/');
+                    let base = if base.is_empty() {
+                        "https://api.deepseek.com/anthropic/v1"
+                    } else {
+                        base
+                    };
+                    configured_endpoints.insert(format!("{base}/messages"));
+                }
+                "tavily" => {
+                    configured_endpoints.insert("https://api.tavily.com/search".to_string());
+                }
+                "exa" => {
+                    let base = config.web_search.exa.base_url.trim();
+                    configured_endpoints.insert(if base.is_empty() {
+                        "https://api.exa.ai".to_string()
+                    } else {
+                        base.to_string()
+                    });
+                }
+                "perplexity" => {
+                    let base = config.web_search.perplexity.base_url.trim();
+                    configured_endpoints.insert(if base.is_empty() {
+                        "https://api.perplexity.ai".to_string()
+                    } else {
+                        base.to_string()
+                    });
+                }
+                "openai" => {
+                    let base = config.web_search.openai.base_url.trim();
+                    configured_endpoints.insert(if base.is_empty() {
+                        "https://api.openai.com/v1".to_string()
+                    } else {
+                        base.to_string()
+                    });
+                }
+                "xai" => {
+                    let base = config.web_search.xai.base_url.trim();
+                    configured_endpoints.insert(if base.is_empty() {
+                        "https://api.x.ai/v1".to_string()
+                    } else {
+                        base.to_string()
+                    });
+                }
+                "anthropic" => {
+                    let base = config.web_search.anthropic.base_url.trim();
+                    configured_endpoints.insert(if base.is_empty() {
+                        "https://api.anthropic.com/v1".to_string()
+                    } else {
+                        base.to_string()
+                    });
+                }
+                _ => {}
+            }
+        }
+        match config.speech_recognition.engine.trim().to_ascii_lowercase().as_str() {
+            "aliyun" => {
+                configured_endpoints.insert("https://nls-meta.cn-shanghai.aliyuncs.com/".to_string());
+            }
+            "azure" => {
+                let region = config.speech_recognition.azure.speech_region.trim();
+                if !region.is_empty() {
+                    configured_endpoints.insert(format!(
+                        "https://{region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1"
+                    ));
+                }
+            }
+            "openai_whisper" | "openaiwhisper" => {
+                let base = config
+                    .speech_recognition
+                    .openai_whisper
+                    .base_url
+                    .trim()
+                    .trim_end_matches('/');
+                let base = if base.is_empty() {
+                    "https://api.openai.com"
+                } else {
+                    base
+                };
+                configured_endpoints.insert(format!("{base}/v1/audio/transcriptions"));
+            }
+            "gemini_transcribe" | "geminitranscribe" | "gemini" => {
+                let raw = config
+                    .speech_recognition
+                    .gemini_transcribe
+                    .base_url
+                    .trim()
+                    .trim_end_matches('/');
+                let endpoint = if raw.is_empty() {
+                    "https://generativelanguage.googleapis.com/v1beta/interactions".to_string()
+                } else if raw.ends_with("/interactions") {
+                    raw.to_string()
+                } else if let Ok(mut url) = reqwest::Url::parse(raw) {
+                    let path = url.path().trim_end_matches('/');
+                    if path.is_empty() {
+                        url.set_path("/v1beta/interactions");
+                        url.to_string()
+                    } else if path == "/v1" || path == "/v1beta" {
+                        url.set_path(&format!("{path}/interactions"));
+                        url.to_string()
+                    } else {
+                        format!("{raw}/interactions")
+                    }
+                } else {
+                    format!("{raw}/interactions")
+                };
+                configured_endpoints.insert(endpoint);
+            }
+            _ => {}
+        }
+        if config.realtime_voice.enabled {
+            if config.realtime_voice.provider.eq_ignore_ascii_case("gemini_live") {
+                configured_endpoints
+                    .insert(crate::speech::realtime_voice::GEMINI_LIVE_ENDPOINT.to_string());
+            } else {
+                configured_endpoints
+                    .insert(crate::speech::realtime_voice::DOUBAO_ENDPOINT.to_string());
+            }
+        }
+        self.ambient_daily_tokens.store(config.world.ambient_daily_tokens, std::sync::atomic::Ordering::Relaxed);
         *self.live_core.write() = Some(Arc::new(snapshot));
         let handle = self.app_handle.read().clone();
         super::quota_alerts::prune_quota_alerts_not_in(handle.as_ref(), &configured_endpoints);
@@ -819,24 +968,18 @@ impl ModelRouter {
         character_id: &str,
         requested: ReasoningPreference,
     ) -> ReasoningPreference {
-        if requested == ReasoningPreference::AUTO {
-            if task_type == TASK_WORK_AGENT {
-                if let Some(pref) = *self.work_reasoning.read() {
-                    return pref;
-                }
-            }
-            if let Some(primary) = self.character_primary_route(view, task_type, character_id) {
-                if let Some(pref) = view.task_reasoning().get(primary).copied() {
-                    return pref;
-                }
-            }
-            super::task_catalog::route_keys(task_type)
-                .into_iter()
-                .find_map(|key| view.task_reasoning().get(key).copied())
-                .unwrap_or_else(|| view.default_reasoning())
-        } else {
-            requested
+        if requested != ReasoningPreference::AUTO {
+            return requested;
         }
+        let prefs = view.route_reasoning();
+        let candidates = self.route_candidates_in(view, task_type, false, character_id);
+        let selected = match candidates.first() {
+            Some(RouteProvider::Override(_)) => *self.work_reasoning.read(),
+            Some(RouteProvider::Task { route, .. }) => prefs.tasks.get(*route).copied(),
+            Some(RouteProvider::Tier { tier, .. }) => prefs.tiers.get(*tier).copied(),
+            _ => None,
+        };
+        selected.unwrap_or_else(|| view.default_reasoning())
     }
 
     /// 本请求应使用的惩罚参数。非"角色说话"的任务返回 `(None, None)`。
@@ -1094,6 +1237,19 @@ impl ModelRouter {
         let spoken_char_route = self.character_primary_route(view, task_type, effective_char);
         if let Some(key) = spoken_char_route {
             if let Some((route, provider)) = view.task_providers().get_key_value(key) {
+                if view.task_providers().contains_key(task_type) && task_type != key {
+                    static WARNED_SHADOWED: once_cell::sync::Lazy<std::sync::Mutex<HashSet<String>>> =
+                        once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashSet::new()));
+                    let sig = format!("{task_type}->{key}");
+                    if WARNED_SHADOWED.lock().map(|mut s| s.insert(sig)).unwrap_or(false) {
+                        tracing::warn!(
+                            task = task_type,
+                            resolved_route = route.as_str(),
+                            model = provider.get_model(),
+                            "Explicit spoken task route is shadowed by character primary route to keep character voice isolated"
+                        );
+                    }
+                }
                 candidates.push(RouteProvider::Task {
                     route: route.as_str(),
                     provider,
@@ -1107,7 +1263,7 @@ impl ModelRouter {
 
         if view.enable_routing_matrix() {
             for key in super::task_catalog::route_keys(task_type) {
-                if key == "companion" && spoken_char_route.is_some() {
+                if key == crate::providers::base::TASK_DIALOGUE && spoken_char_route.is_some() {
                     continue;
                 }
                 if let Some((route, provider)) = view.task_providers().get_key_value(key) {
@@ -1130,14 +1286,17 @@ impl ModelRouter {
             candidates.push(RouteProvider::Main(provider));
         }
         candidates.retain(|candidate| {
-            let supported = !require_tools || candidate.provider().supports_native_function_calling();
+            let provider = candidate.provider();
+            let profile = Target::provider(provider.as_ref()).profile();
+            let supported = profile.allows(Feature::Chat) && (!require_tools ||
+                (provider.supports_native_function_calling() && profile.allows(Feature::Tools)));
             if !supported {
                 tracing::info!(
                     task = task_type,
                     character = effective_char,
                     route = candidate.route(),
                     model = candidate.provider().get_model(),
-                    "Route candidate does not support native tools; text transport remains available"
+                    "Route candidate does not support the required model capabilities"
                 );
             }
             supported
@@ -1218,9 +1377,10 @@ impl ModelRouter {
         );
         // 某 endpoint 成功返回即代表额度/余额已恢复，自动清除对应告警。
         let handle = self.app_handle.read().clone();
-        super::quota_alerts::clear_quota_alert_for_endpoint(
+        super::quota_alerts::clear_quota_alert_for_endpoint_model(
             handle.as_ref(),
             candidate.provider().get_endpoint(),
+            candidate.provider().get_model(),
         );
         // A successful main fallback must not paint a failed task provider green.
         if !matches!(candidate, RouteProvider::Main(_)) {
@@ -1286,13 +1446,13 @@ impl ModelRouter {
         F: FnMut(Option<serde_json::Value>) -> Fut,
         Fut: std::future::Future<Output = VivianResult<T>>,
     {
-        super::routing::with_candidate_schema(
+        Box::pin(super::routing::with_candidate_schema(
             provider.as_ref(),
             &self.strict_broken,
             save_strict_broken_models,
             schema,
             operation,
-        )
+        ))
         .await
     }
 
@@ -1315,6 +1475,15 @@ impl ModelRouter {
             error,
             VivianError::Timeout(reason) if reason == super::routing::FIRST_OUTPUT_TIMEOUT_MESSAGE
         );
+        let request_issue = if error_text.contains("Penalty is not enabled") {
+            Some("unsupported_penalty")
+        } else if error_text.contains("must be passed back")
+            && (error_text.contains("reasoning_text") || error_text.contains("reasoning_content"))
+        {
+            Some("missing_tool_reasoning")
+        } else {
+            None
+        };
         tracing::warn!(
             task_type,
             character_id,
@@ -1323,6 +1492,7 @@ impl ModelRouter {
             error_code = error.code(),
             error_kind = ?error_kind,
             http_status,
+            request_issue,
             first_output_timeout,
             will_fallback = has_next,
             "model_route_failed"
@@ -1353,33 +1523,109 @@ impl ModelRouter {
         }
     }
 
+    fn first_output_limit(task_type: &str, has_fallback: bool) -> std::time::Duration {
+        // 仅在还有候选时快速回退。最后一个候选仍受总请求预算和首字上限约束。
+        if has_fallback && task_type == crate::providers::base::TASK_DIALOGUE {
+            std::time::Duration::from_secs(12)
+        } else {
+            super::routing::FIRST_OUTPUT_TIMEOUT
+        }
+    }
+
+    fn validate_downgrade(schema: &serde_json::Value, text: &str) -> VivianResult<()> {
+        let value = serde_json::from_str(text.trim()).map_err(|_| {
+            VivianError::Provider("Model returned invalid JSON after schema downgrade".into())
+        })?;
+        crate::tools::custom_tools::validate_schema_value(schema, &value, "$", 0)
+            .map_err(|_| VivianError::Provider("Model response failed local schema validation".into()))
+    }
+
+    /// Only buffer a downgraded JSON answer. No invalid JSON is exposed as a
+    /// partial success. Native tool deltas remain subject to the tool executor.
+    fn validate_downgraded_stream(mut source: mpsc::Receiver<StreamEvent>) -> mpsc::Receiver<StreamEvent> {
+        let Some(schema) = super::routing::downgraded_schema() else { return source };
+        let (tx, rx) = mpsc::channel(32);
+        tokio::spawn(async move {
+            let mut text = String::new();
+            let mut tool = false;
+            loop {
+                let event = tokio::select! {
+                    _ = tx.closed() => return,
+                    event = source.recv() => event,
+                };
+                match &event {
+                    Some(StreamEvent::Text { content }) if !tool => {
+                        if text.len() + content.len() > 4 * 1024 * 1024 {
+                            let _ = tx.send(StreamEvent::Error { message: "JSON response too large".into() }).await;
+                            return;
+                        }
+                        text.push_str(content);
+                        continue;
+                    }
+                    Some(StreamEvent::ToolCallDelta { .. }) if !tool => {
+                        tool = true;
+                        if !text.is_empty() && tx.send(StreamEvent::Text { content: std::mem::take(&mut text) }).await.is_err() {
+                            return;
+                        }
+                    }
+                    None | Some(StreamEvent::Done { .. }) if !tool => {
+                        if let Err(error) = Self::validate_downgrade(&schema, &text) {
+                            let _ = tx.send(StreamEvent::Error { message: error.to_string() }).await;
+                            return;
+                        }
+                        if tx.send(StreamEvent::Text { content: std::mem::take(&mut text) }).await.is_err() { return; }
+                    }
+                    _ => {}
+                }
+                let Some(event) = event else { return };
+                let terminal = matches!(event, StreamEvent::Done { .. } | StreamEvent::Error { .. });
+                if tx.send(event).await.is_err() || terminal { return; }
+            }
+        });
+        rx
+    }
+
     async fn with_candidate_stream<F, Fut>(
         &self,
         task_type: &str,
+        has_fallback: bool,
         provider: &dyn BaseProvider,
         schema: Option<serde_json::Value>,
-        open: F,
+        mut open: F,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>>
     where
         F: FnMut(Option<serde_json::Value>) -> Fut,
         Fut: std::future::Future<Output = VivianResult<mpsc::Receiver<StreamEvent>>>,
     {
-        // 日常伴侣对话（companion）对首字延迟敏感：12 秒未吐出首字即快速回退到备用模型，
-        // 避免主模型拥堵/假死时卡满全局 30 秒超时；吐出首字后不再受该上限限制。
-        let first_output_timeout = if task_type == crate::providers::base::TASK_COMPANION {
-            std::time::Duration::from_secs(12)
-        } else {
-            super::routing::FIRST_OUTPUT_TIMEOUT
-        };
-        super::routing::with_candidate_stream_timeout(
+        Box::pin(super::routing::with_candidate_stream_timeout(
             provider,
             &self.strict_broken,
             save_strict_broken_models,
             schema,
-            first_output_timeout,
-            open,
-        )
+            Self::first_output_limit(task_type, has_fallback),
+            |schema| {
+                let pending = open(schema);
+                async move { pending.await.map(Self::validate_downgraded_stream) }
+            },
+        ))
         .await
+    }
+
+    fn request_candidates<'a>(
+        &self, view: &'a RouterView<'_>, task: &str, character: &str,
+        messages: &[ChatMessage], tools: bool, streaming: bool,
+    ) -> Vec<RouteProvider<'a>> {
+        let mut candidates = self.route_candidates_in(view, task, tools, character);
+        let images = messages.iter().any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
+        let system = messages.iter().any(|m| m.role == "system");
+        candidates.retain(|candidate| {
+            let profile = Target::provider(candidate.provider().as_ref()).profile();
+            (!streaming || profile.allows(Feature::Streaming))
+                && (!streaming || !tools || profile.allows(Feature::StreamingTools))
+                && (!images || profile.allows(Feature::Vision))
+                && (!system || profile.allows(Feature::System))
+        });
+        candidates
     }
 
     async fn query_with_fallback(
@@ -1395,7 +1641,7 @@ impl ModelRouter {
             .acquire_route_permit_for(task_type, effective_char)
             .await?;
         let view = self.active_view();
-        let candidates = self.route_candidates_in(&view, task_type, false, effective_char);
+        let candidates = self.request_candidates(&view, task_type, effective_char, &messages, false, false);
         let mut last_error = VivianError::Provider("没有可用的提供商".into());
         let mut endpoint = String::new();
         for (index, candidate) in candidates.iter().enumerate() {
@@ -1405,11 +1651,11 @@ impl ModelRouter {
             // companion 的非流式调用也要有单次上限：拥挤的上游不设限时会把一整轮
             // 对话拖到一分半才降级，用户看到的就是"卡死不回复"。上限取 20 秒，
             // 足够正常生成一段口语回复，又能在真正挂死时及时切换候选。
-            let attempt_deadline = (task_type == crate::providers::base::TASK_COMPANION)
+            let attempt_deadline = (task_type == crate::providers::base::TASK_DIALOGUE)
                 .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(20));
             let result = self
                 .with_candidate_schema(provider, json_schema.clone(), |schema| {
-                    let messages = messages.clone();
+                    let messages = candidate_messages(&messages);
                     async move {
                         let call = provider.call_chat_with_search(
                             messages,
@@ -1418,14 +1664,18 @@ impl ModelRouter {
                                 .unwrap_or_else(|| self.is_enable_search()),
                             schema,
                         );
-                        match attempt_deadline {
+                        let text = match attempt_deadline {
                             Some(deadline) => tokio::time::timeout_at(deadline, call)
                                 .await
                                 .map_err(|_| VivianError::Timeout(
                                     super::routing::FIRST_OUTPUT_TIMEOUT_MESSAGE.into(),
                                 ))?,
                             None => call.await,
+                        }?;
+                        if let Some(schema) = super::routing::downgraded_schema() {
+                            Self::validate_downgrade(&schema, &text)?;
                         }
+                        Ok(text)
                     }
                 })
                 .await;
@@ -1436,7 +1686,8 @@ impl ModelRouter {
                     return Ok(content);
                 }
                 Err(error) => {
-                    let failover = crate::providers::transport::may_failover(&error);
+                    let failover = crate::providers::transport::may_failover(&error)
+                        && (Target::provider(provider.as_ref()).stateless() || !super::compatibility::can_failover(&error));
                     self.route_failure(
                         task_type,
                         candidate,
@@ -1469,7 +1720,7 @@ impl ModelRouter {
             .acquire_route_permit_for(task_type, effective_char)
             .await?;
         let view = self.active_view();
-        let candidates = self.route_candidates_in(&view, task_type, false, effective_char);
+        let candidates = self.request_candidates(&view, task_type, effective_char, &messages, false, true);
         let mut last_error = VivianError::Provider("没有可用的流式提供商".into());
         let mut endpoint = String::new();
         for (index, candidate) in candidates.iter().enumerate() {
@@ -1477,8 +1728,8 @@ impl ModelRouter {
             self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
-                .with_candidate_stream(task_type, provider.as_ref(), json_schema.clone(), |schema| {
-                    provider.call_stream_chat(messages.clone(), schema)
+                .with_candidate_stream(task_type, index + 1 < candidates.len(), provider.as_ref(), json_schema.clone(), |schema| {
+                    provider.call_stream_chat(candidate_messages(&messages), schema)
                 })
                 .await;
             match result {
@@ -1494,7 +1745,8 @@ impl ModelRouter {
                     ));
                 }
                 Err(error) => {
-                    let failover = crate::providers::transport::may_failover(&error);
+                    let failover = crate::providers::transport::may_failover(&error)
+                        && (Target::provider(provider.as_ref()).stateless() || !super::compatibility::can_failover(&error));
                     self.route_failure(
                         task_type,
                         candidate,
@@ -1618,64 +1870,17 @@ impl ModelRouter {
     /// 实际是否走原生路径还需 config 开关 `enable_native_function_calling` 配合。
     pub fn supports_native_function_calling(&self, task_type: &str) -> bool {
         let view = self.active_view();
-        if let Some(key) = self.character_primary_route(&view, task_type, "") {
-            if let Some(provider) = view.task_providers().get(key) {
-                return provider.supports_native_function_calling();
-            }
-        }
-        if self
-            .override_provider_for(task_type)
-            .is_some_and(|p| p.supports_native_function_calling())
-        {
-            return true;
-        }
-        if view.enable_routing_matrix() {
-            for key in super::task_catalog::route_keys(task_type) {
-                if view
-                    .task_providers()
-                    .get(key)
-                    .is_some_and(|p| p.supports_native_function_calling())
-                {
-                    return true;
-                }
-            }
-            if self
-                .tier_route_in(&view, task_type)
-                .is_some_and(|(_, p)| p.supports_native_function_calling())
-            {
-                return true;
-            }
-        }
-        view.main_provider()
-            .is_some_and(|p| p.supports_native_function_calling())
+        !self.route_candidates_in(&view, task_type, true, "").is_empty()
     }
 
-    /// 陪伴对话路由的 provider 是否支持原生 JSON Schema 约束
     pub fn supports_structured_output(&self) -> bool {
         let view = self.active_view();
-        if let Some(key) = self.character_primary_route(&view, "companion", "") {
-            if let Some(p) = view.task_providers().get(key) {
-                return p.supports_structured_output() || p.supports_json_mode();
-            }
-        }
-        let companion = crate::providers::base::TASK_COMPANION;
-        if view.enable_routing_matrix() {
-            if view
-                .task_providers()
-                .get(companion)
-                .is_some_and(|p| p.supports_structured_output() || p.supports_json_mode())
-            {
-                return true;
-            }
-            if self
-                .tier_route_in(&view, companion)
-                .is_some_and(|(_, p)| p.supports_structured_output() || p.supports_json_mode())
-            {
-                return true;
-            }
-        }
-        view.main_provider()
-            .is_some_and(|p| p.supports_structured_output() || p.supports_json_mode())
+        self.route_candidates_in(&view, crate::providers::base::TASK_DIALOGUE, false, "").iter().any(|candidate| {
+            let provider = candidate.provider();
+            let profile = Target::provider(provider.as_ref()).profile();
+            (provider.supports_structured_output() && profile.allows(Feature::StructuredOutput))
+                || (provider.supports_json_mode() && profile.allows(Feature::JsonMode))
+        })
     }
 
     // ========================================================================
@@ -1713,7 +1918,11 @@ impl ModelRouter {
             match jev.choose(state, instructions, choices).await {
                 Ok(choice) => {
                     let handle = self.app_handle.read().clone();
-                    super::quota_alerts::clear_quota_alert_for_endpoint(handle.as_ref(), jev.endpoint());
+                    super::quota_alerts::clear_quota_alert_for_endpoint_model(
+                        handle.as_ref(),
+                        jev.endpoint(),
+                        jev.model(),
+                    );
                     self.emit_route_status("simple_judge", "ok");
                     tracing::debug!(
                         "[simple_judge] Jev choice={} confidence={:.3}",
@@ -1827,7 +2036,11 @@ impl ModelRouter {
             return match jev.noul_batch(state, questions).await {
                 Ok(answers) => {
                     let handle = self.app_handle.read().clone();
-                    super::quota_alerts::clear_quota_alert_for_endpoint(handle.as_ref(), jev.endpoint());
+                    super::quota_alerts::clear_quota_alert_for_endpoint_model(
+                        handle.as_ref(),
+                        jev.endpoint(),
+                        jev.model(),
+                    );
                     self.emit_route_status("simple_judge", "ok");
                     Some(answers)
                 }
@@ -1904,7 +2117,11 @@ impl ModelRouter {
         match jev.classify_emotion(text, labels).await {
             Ok(result) => {
                 let handle = self.app_handle.read().clone();
-                super::quota_alerts::clear_quota_alert_for_endpoint(handle.as_ref(), jev.endpoint());
+                super::quota_alerts::clear_quota_alert_for_endpoint_model(
+                    handle.as_ref(),
+                    jev.endpoint(),
+                    jev.model(),
+                );
                 self.emit_route_status("simple_judge", "ok");
                 Some(result)
             }
@@ -1932,7 +2149,7 @@ impl ModelRouter {
         let info = crate::brain::coding_event_capture::request_info(&request);
         crate::brain::coding_event_capture::response(
             info,
-            self.generate_observed(request),
+            super::routing::limit_repairs(self.generate_observed(request)),
             |text| json!({"chars":text.chars().count()}),
         )
         .await
@@ -2006,7 +2223,7 @@ impl ModelRouter {
         request: LLMRequest,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
         let info = crate::brain::coding_event_capture::request_info(&request);
-        crate::brain::coding_event_capture::stream(info, self.generate_stream_observed(request))
+        crate::brain::coding_event_capture::stream(info, super::routing::limit_repairs(self.generate_stream_observed(request)))
             .await
     }
     async fn generate_stream_observed(
@@ -2055,7 +2272,7 @@ impl ModelRouter {
     /// 确认 provider 支持,否则应回退到文本路径。
     pub async fn generate_with_tools(&self, request: LLMRequest) -> VivianResult<ChatResponse> {
         let info = crate::brain::coding_event_capture::request_info(&request);
-        crate::brain::coding_event_capture::response(info, self.generate_with_tools_observed(request), |response| json!({
+        crate::brain::coding_event_capture::response(info, super::routing::limit_repairs(self.generate_with_tools_observed(request)), |response| json!({
             "chars":response.content.chars().count(),"usage":response.raw.get("usage"),"reported_model":response.raw.get("model"),"finish_reason":response.finish_reason,
             "tool_calls":response.tool_calls.iter().map(|c|json!({"call_id":c.id,"name":c.name})).collect::<Vec<_>>(),
         })).await
@@ -2104,7 +2321,7 @@ impl ModelRouter {
         let info = crate::brain::coding_event_capture::request_info(&request);
         crate::brain::coding_event_capture::stream(
             info,
-            self.generate_stream_with_tools_observed(request),
+            super::routing::limit_repairs(self.generate_stream_with_tools_observed(request)),
         )
         .await
     }
@@ -2142,6 +2359,10 @@ impl ModelRouter {
         rx
     }
 
+    pub(crate) fn ambient_available(&self) -> bool {
+        usage_store::ambient_available(self.ambient_daily_tokens.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn prepare_request(&self, request: &mut LLMRequest) -> VivianResult<()> {
         if request.character_id.as_deref().is_none_or(str::is_empty){request.character_id=self.default_character.clone();}
         if crate::companion_quiet::blocks_route(&request.task_type) {
@@ -2164,6 +2385,30 @@ impl ModelRouter {
         // 都不会送达，`factory.rs` 也就不再构建它。
         request.include_framework_instructions = Some(false);
         super::user_identity::personalize(request);
+        if request.task_type == crate::providers::base::TASK_DIALOGUE
+            || request.usage_tag.as_deref() == Some("current_thought") {
+            use crate::utils::token_estimate::{estimate_messages_tokens, estimate_tokens};
+            let messages = estimate_messages_tokens(&request.messages);
+            let tools = request.tools.iter().map(|tool|
+                estimate_tokens(&serde_json::to_string(tool).unwrap_or_default())).sum::<usize>();
+            let schema = request.json_schema.as_ref().map_or(0, |v| estimate_tokens(&v.to_string()));
+            tracing::debug!(tag = request.usage_tag.as_deref().unwrap_or(&request.task_type),
+                messages, tools, schema, total = messages + tools + schema,
+                "Estimated request tokens before provider serialization");
+        }
+        let tag = request.usage_tag.as_deref().unwrap_or(&request.task_type);
+        if let Some(cap) = usage_store::ambient_output_limit(tag) {
+            let output = request.max_tokens_override.unwrap_or(cap).min(cap);
+            let input = crate::utils::token_estimate::estimate_messages_tokens(&request.messages);
+            let schema = request.json_schema.as_ref().map_or(0, |value|
+                crate::utils::token_estimate::estimate_tokens(&value.to_string()));
+            let limit = self.ambient_daily_tokens.load(std::sync::atomic::Ordering::Relaxed);
+            if !usage_store::reserve_ambient((input + schema) as u64 + u64::from(output), limit) {
+                tracing::debug!(tag, input, output, limit, "Ambient request deferred by budget");
+                return Err(VivianError::Provider("后台陪伴预算不足或已达小时上限".into()));
+            }
+            request.max_tokens_override = Some(output);
+        }
         Ok(())
     }
 
@@ -2318,7 +2563,7 @@ impl ModelRouter {
             .acquire_route_permit_for(task_type, effective_char)
             .await?;
         let view = self.active_view();
-        let candidates = self.route_candidates_in(&view, task_type, true, effective_char);
+        let candidates = self.request_candidates(&view, task_type, effective_char, &messages, true, false);
         let mut last_error =
             VivianError::NotImplemented(format!("任务 {task_type} 没有支持工具调用的 provider"));
         let mut endpoint = String::new();
@@ -2328,9 +2573,15 @@ impl ModelRouter {
             endpoint = provider.get_endpoint().to_string();
             let result = self
                 .with_candidate_schema(provider, ProviderCallOptions::current_json_schema(), |_| {
-                    let messages = messages.clone();
+                    let messages = candidate_messages(&messages);
                     let tools = tools.clone();
-                    async move { Self::invoke_with_tools(provider, messages, tools).await }
+                    async move {
+                        let response = Self::invoke_with_tools(provider, messages, tools).await?;
+                        if let Some(schema) = super::routing::downgraded_schema().filter(|_| !response.has_tool_calls()) {
+                            Self::validate_downgrade(&schema, &response.content)?;
+                        }
+                        Ok(response)
+                    }
                 })
                 .await;
             match result {
@@ -2340,7 +2591,8 @@ impl ModelRouter {
                     return Ok(response);
                 }
                 Err(error) => {
-                    let failover = crate::providers::transport::may_failover(&error);
+                    let failover = crate::providers::transport::may_failover(&error)
+                        && (Target::provider(provider.as_ref()).stateless() || !super::compatibility::can_failover(&error));
                     self.route_failure(
                         task_type,
                         candidate,
@@ -2398,7 +2650,7 @@ impl ModelRouter {
 
     /// LLM 请求/响应日志辅助函数
     fn log_llm_request(task_type: &str, messages: &[ChatMessage], tools: &[ToolDefinition]) {
-        match task_type { "companion" => crate::voice_diagnostics::mark_chat("companion_provider_request"),
+        match task_type { "dialogue" => crate::voice_diagnostics::mark_chat("companion_provider_request"),
             "simple_judge" => crate::voice_diagnostics::mark_chat("intent_provider_request"), _ => {} }
         let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         let lines: Vec<String> = messages
@@ -2453,7 +2705,7 @@ impl ModelRouter {
             .acquire_route_permit_for(task_type, effective_char)
             .await?;
         let view = self.active_view();
-        let candidates = self.route_candidates_in(&view, task_type, true, effective_char);
+        let candidates = self.request_candidates(&view, task_type, effective_char, &messages, true, true);
         let mut last_error = VivianError::NotImplemented(format!(
             "任务 {task_type} 没有支持流式工具调用的 provider"
         ));
@@ -2463,8 +2715,8 @@ impl ModelRouter {
             self.record_route_attempt(task_type, candidate, effective_char);
             endpoint = provider.get_endpoint().to_string();
             let result = self
-                .with_candidate_stream(task_type, provider.as_ref(), ProviderCallOptions::current_json_schema(), |_| {
-                    provider.stream_with_tools(messages.clone(), tools.clone())
+                .with_candidate_stream(task_type, index + 1 < candidates.len(), provider.as_ref(), ProviderCallOptions::current_json_schema(), |_| {
+                    provider.stream_with_tools(candidate_messages(&messages), tools.clone())
                 })
                 .await;
             match result {
@@ -2480,7 +2732,8 @@ impl ModelRouter {
                     ));
                 }
                 Err(error) => {
-                    let failover = crate::providers::transport::may_failover(&error);
+                    let failover = crate::providers::transport::may_failover(&error)
+                        && (Target::provider(provider.as_ref()).stateless() || !super::compatibility::can_failover(&error));
                     self.route_failure(
                         task_type,
                         candidate,
@@ -2511,7 +2764,7 @@ mod conversational_penalty_tests {
     #[test]
     fn only_spoken_output_tasks_get_penalties() {
         for task in [
-            crate::providers::base::TASK_COMPANION,
+            crate::providers::base::TASK_DIALOGUE,
             "chat_partner",
             "pet_reaction",
         ] {
@@ -2595,7 +2848,7 @@ mod route_tests {
             calls: calls.clone(),
         })));
         router.task_providers = Arc::new(HashMap::from([(
-            crate::providers::base::TASK_COMPANION.into(),
+            crate::providers::base::TASK_DIALOGUE.into(),
             Box::new(MockProvider {
                 model: "primary",
                 events: primary,
@@ -2610,7 +2863,7 @@ mod route_tests {
     #[test]
     fn companion_missing_route_uses_main_and_explicit_route_wins() {
         let (mut router, _) = router(vec![], vec![]);
-        let task = crate::providers::base::TASK_COMPANION;
+        let task = crate::providers::base::TASK_DIALOGUE;
         router.task_providers = Arc::new(HashMap::new());
         assert_eq!(
             router.resolve_provider(task).unwrap().get_model(),
@@ -2631,6 +2884,30 @@ mod route_tests {
     }
 
     #[tokio::test]
+    async fn compatibility_downgrade_rejects_malformed_and_incomplete_json() {
+        let schema = json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}});
+        assert!(ModelRouter::validate_downgrade(&schema,r#"{"ok":true}"#).is_ok());
+        for invalid in ["plain text","{}",r#"{"ok":"true"}"#] {
+            assert!(ModelRouter::validate_downgrade(&schema,invalid).is_err());
+        }
+        let (router,_) = router(vec![],vec![]);
+        let view = router.active_view();
+        let provider = view.main_provider().unwrap();
+        let result = router.with_candidate_stream("dialogue",false,provider.as_ref(),Some(schema),|schema|{
+            async move {
+                if schema.is_some() {
+                    return Err(VivianError::ProviderHttp{status:400,message:"unsupported responseSchema".into(),retry_after_secs:None});
+                }
+                let (tx,rx) = mpsc::channel(2);
+                tx.try_send(StreamEvent::Text{content:"{}".into()}).unwrap();
+                tx.try_send(StreamEvent::Done{finish_reason:None}).unwrap();
+                Ok(rx)
+            }
+        }).await;
+        assert!(matches!(result, Err(VivianError::Provider(message)) if message.contains("local schema validation")));
+    }
+
+    #[tokio::test]
     async fn early_stream_error_falls_back_but_late_error_never_replays_generation() {
         let error = StreamEvent::Error {
             message: "upstream unavailable".into(),
@@ -2640,7 +2917,7 @@ mod route_tests {
         };
         let (router, calls) = router(vec![error.clone()], vec![text.clone()]);
         let mut rx = router
-            .query_stream(crate::providers::base::TASK_COMPANION, vec![], None, "", "test")
+            .query_stream(crate::providers::base::TASK_DIALOGUE, vec![], None, "", "test")
             .await
             .unwrap();
         assert!(
@@ -2650,7 +2927,7 @@ mod route_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let (router, calls) = self::router(vec![text, error], vec![]);
         let mut rx = router
-            .query_stream(crate::providers::base::TASK_COMPANION, vec![], None, "", "test")
+            .query_stream(crate::providers::base::TASK_DIALOGUE, vec![], None, "", "test")
             .await
             .unwrap();
         assert!(matches!(rx.recv().await, Some(StreamEvent::Text { .. })));
@@ -2678,7 +2955,7 @@ mod route_tests {
         let fallback = vec![usage, StreamEvent::Text { content: "ok".into() }];
         let (router, calls) = router(primary, fallback);
         let mut rx = router
-            .query_stream(crate::providers::base::TASK_COMPANION, vec![], None, "", "test")
+            .query_stream(crate::providers::base::TASK_DIALOGUE, vec![], None, "", "test")
             .await
             .unwrap();
         assert!(matches!(rx.recv().await, Some(StreamEvent::Usage { .. })));
@@ -2761,7 +3038,7 @@ mod route_tests {
             .acquire_route_permit("bystander_judge")
             .await
             .is_err());
-        for task in ["emotion_analysis", "intent_judge", "companion", "reasoning"] {
+        for task in ["emotion_analysis", "intent_judge", "dialogue", "reasoning"] {
             let _foreground = tokio::time::timeout(
                 std::time::Duration::from_millis(250),
                 router.acquire_route_permit(task),
@@ -2802,6 +3079,14 @@ mod route_tests {
 mod task_contract_tests {
     use super::*;
     use parking_lot::Mutex;
+
+    #[test]
+    fn only_companion_with_a_backup_uses_the_short_deadline() {
+        let normal = super::super::routing::FIRST_OUTPUT_TIMEOUT;
+        assert!(ModelRouter::first_output_limit("dialogue", true) < normal);
+        assert_eq!(ModelRouter::first_output_limit("dialogue", false), normal);
+        assert_eq!(ModelRouter::first_output_limit("computer_use", true), normal);
+    }
 
     #[derive(Clone)]
     struct Probe {
@@ -2895,13 +3180,43 @@ mod task_contract_tests {
                 ChatMessage::system("Caller-specific output protocol"),
                 ChatMessage::user("input"),
             ],
-        )
+        ).with_usage_tag("routing_probe")
     }
     async fn drain(mut rx: mpsc::Receiver<StreamEvent>, expected: &str) {
         let mut text = String::new();
         while let Some(event) = rx.recv().await { if let StreamEvent::Text { content } = event { text.push_str(&content); } }
         assert_eq!(text, expected);
     }
+    #[tokio::test]
+    async fn compatibility_skips_only_incompatible_routes_for_the_requested_mode() {
+        use super::super::compatibility::{set_overrides, Features, Support};
+        let (mut router, mut provider) = fixture();
+        provider.model = "test-capabilities-primary".into();
+        let target = Target::provider(&provider);
+        router.task_providers = Arc::new(HashMap::from([(
+            "computer_use".into(), Box::new(provider.clone()) as Box<dyn BaseProvider>,
+        )]));
+        let tools = vec![ToolDefinition {
+            name: "media_control".into(), description: "probe".into(), parameters: json!({"type":"object"}),
+        }];
+        let messages = vec![ChatMessage::user("test")];
+        set_overrides(&target, Features::from([
+            (Feature::StreamingTools, Support::Unsupported),
+            (Feature::Vision, Support::Unsupported),
+        ])).unwrap();
+        let answer = router.query_with_tools("computer_use", messages.clone(), tools.clone(), "").await.unwrap();
+        assert_eq!(answer.content, "test-capabilities-primary");
+        drain(router.query_stream_with_tools("computer_use", messages.clone(), tools.clone(), "", "test")
+            .await.unwrap(), "main").await;
+        let image = ChatMessage::user_with_images("test", vec![Default::default()]);
+        assert_eq!(router.query_with_fallback("computer_use", vec![image], None, "").await.unwrap(), "main");
+        set_overrides(&target, Features::from([(Feature::Tools, Support::Unsupported)])).unwrap();
+        assert!(router.supports_native_function_calling("computer_use"));
+        assert_eq!(router.query_with_tools("computer_use", messages.clone(), tools, "").await.unwrap().content, "main");
+        assert_eq!(router.query_with_fallback("computer_use", messages, None, "").await.unwrap(), "test-capabilities-primary");
+        set_overrides(&target, Features::new()).unwrap();
+    }
+
     #[tokio::test]
     async fn character_reply_routes_are_independent_in_all_transports() {
         let (mut router, probe) = fixture();
@@ -2915,28 +3230,28 @@ mod task_contract_tests {
         for character in ["vivian","nana","deepseek","claude","chatgpt"] {
             let expected=format!("companion_{character}");
             let scoped=router.for_character(character);
-            assert_eq!(scoped.generate(request("companion")).await.unwrap(),expected);
-            drain(scoped.generate_stream(request("companion")).await.unwrap(),&expected).await;
-            assert_eq!(scoped.generate_with_tools(request("companion")).await.unwrap().content,expected);
-            drain(scoped.generate_stream_with_tools(request("companion")).await.unwrap(),&expected).await;
+            assert_eq!(scoped.generate(request("dialogue")).await.unwrap(),expected);
+            drain(scoped.generate_stream(request("dialogue")).await.unwrap(),&expected).await;
+            assert_eq!(scoped.generate_with_tools(request("dialogue")).await.unwrap().content,expected);
+            drain(scoped.generate_stream_with_tools(request("dialogue")).await.unwrap(),&expected).await;
             assert_eq!(scoped.generate(request("pet_reaction")).await.unwrap(),expected);
             assert_eq!(scoped.generate(request("reasoning")).await.unwrap(),"reasoning");
             assert_eq!(scoped.generate(request("chat_partner")).await.unwrap(),"chat_partner");
         }
-        assert_eq!(router.generate(request("companion")).await.unwrap(),"companion");
-        assert_eq!(router.for_character("nana").generate(request("companion").with_character_id("vivian")).await.unwrap(),"companion_vivian");
+        assert_eq!(router.generate(request("dialogue")).await.unwrap(),"dialogue");
+        assert_eq!(router.for_character("nana").generate(request("dialogue").with_character_id("vivian")).await.unwrap(),"companion_vivian");
     }
     #[tokio::test]
     async fn missing_character_route_uses_shared_fallback_without_borrowing_another_character() {
         let (mut router,probe)=fixture();
         Arc::get_mut(&mut router.task_providers).unwrap().remove("companion_nana");
         // 角色专属回复路由缺失时只用通用 companion 路由，不再借用另一个角色的模型。
-        assert_eq!(router.for_character("nana").generate(request("companion")).await.unwrap(),"companion");
+        assert_eq!(router.for_character("nana").generate(request("dialogue")).await.unwrap(),"dialogue");
         let mut failed=probe.clone();failed.failed=true;
         Arc::get_mut(&mut router.task_providers).unwrap().insert("companion_vivian".into(),Box::new(failed));
-        assert_eq!(router.for_character("vivian").generate(request("companion")).await.unwrap(),"main");
+        assert_eq!(router.for_character("vivian").generate(request("dialogue")).await.unwrap(),"main");
         router.enable_routing_matrix=false;
-        assert_eq!(router.for_character("vivian").generate(request("companion")).await.unwrap(),"main");
+        assert_eq!(router.for_character("vivian").generate(request("dialogue")).await.unwrap(),"main");
     }
     #[tokio::test]
     async fn every_task_reaches_its_provider_with_a_distinct_prompt_in_all_four_modes() {
@@ -2983,11 +3298,11 @@ mod task_contract_tests {
     async fn inherited_routes_and_failed_providers_preserve_the_logical_task_prompt() {
         let (mut router, probe) = fixture();
         let mut memory = probe.clone(); memory.model = "memory".into();
-        let mut companion = probe.clone(); companion.model = "companion".into(); companion.failed = true;
+        let mut companion = probe.clone(); companion.model = "dialogue".into(); companion.failed = true;
         router.task_providers = Arc::new(HashMap::from([
             ("memory".into(), Box::new(memory) as Box<dyn BaseProvider>),
             (
-                "companion".into(),
+                "dialogue".into(),
                 Box::new(companion) as Box<dyn BaseProvider>,
             ),
         ]));
@@ -3025,12 +3340,31 @@ mod task_contract_tests {
         let mut work = probe.clone(); work.model = "work_override".into();
         router.set_reasoning_override(Some(Box::new(work)));
         assert_eq!(router.generate(request("work_agent")).await.unwrap(), "work_override");
+        assert_eq!(router.generate(request("computer_use")).await.unwrap(), "computer_use");
         assert_eq!(router.generate(request("reasoning")).await.unwrap(), "reasoning");
-        assert_eq!(router.generate(request("companion")).await.unwrap(), "companion");
+        assert_eq!(router.generate(request("dialogue")).await.unwrap(), "dialogue");
         assert_eq!(router.generate(request("faithfulness")).await.unwrap(), "faithfulness");
         let captures = probe.calls.lock();
-        for (i, task) in ["work_agent", "reasoning", "companion", "faithfulness"].iter().enumerate() {
+        for (i, task) in ["work_agent", "computer_use", "reasoning", "dialogue", "faithfulness"].iter().enumerate() {
             assert_eq!(captures[i].1[0].content, super::super::task_catalog::prompt(super::super::task_catalog::find(task).unwrap()));
+        }
+    }
+
+    #[test]
+    fn reasoning_tracks_the_selected_source_even_with_identical_ids() {
+        let (mut router, probe) = fixture();
+        let on = ReasoningPreference::on(None);
+        let prefs = Arc::get_mut(&mut router.route_reasoning).unwrap();
+        prefs.tiers.insert("memory".into(), on);
+        prefs.tiers.insert("execution".into(), on);
+        router.tier_providers = Arc::new(HashMap::from([
+            ("memory".into(), Box::new(probe.clone()) as Box<dyn BaseProvider>),
+            ("execution".into(), Box::new(probe) as Box<dyn BaseProvider>),
+        ]));
+        assert_eq!(router.call_options(&request("memory")).reasoning, Some(ReasoningPreference::AUTO));
+        router.task_providers = Arc::new(HashMap::new());
+        for task in ["memory", "query_rewrite", "reasoning"] {
+            assert_eq!(router.call_options(&request(task)).reasoning, Some(on));
         }
     }
 
@@ -3043,7 +3377,7 @@ mod task_contract_tests {
             "dialogue".into(),
             Box::new(tier) as Box<dyn BaseProvider>,
         )]));
-        assert_eq!(router.generate(request("companion")).await.unwrap(), "dialogue-tier");
+        assert_eq!(router.generate(request("dialogue")).await.unwrap(), "dialogue-tier");
         assert_eq!(router.generate(request("pet_reaction")).await.unwrap(), "dialogue-tier");
         // 其他档位的任务不该借用 dialogue 档
         assert_eq!(router.generate(request("memory")).await.unwrap(), "main");
@@ -3055,7 +3389,7 @@ mod task_contract_tests {
         let mut companion = probe.clone(); companion.model = "companion-route".into();
         let mut tier = probe.clone(); tier.model = "dialogue-tier".into();
         router.task_providers = Arc::new(HashMap::from([(
-            "companion".into(),
+            "dialogue".into(),
             Box::new(companion) as Box<dyn BaseProvider>,
         )]));
         router.tier_providers = Arc::new(HashMap::from([(
@@ -3063,7 +3397,7 @@ mod task_contract_tests {
             Box::new(tier) as Box<dyn BaseProvider>,
         )]));
         // 任务级覆盖优先
-        assert_eq!(router.generate(request("companion")).await.unwrap(), "companion-route");
+        assert_eq!(router.generate(request("dialogue")).await.unwrap(), "companion-route");
         // pet_reaction 自身没配，先走 fallback 链上的 companion，而不是档位
         assert_eq!(router.generate(request("pet_reaction")).await.unwrap(), "companion-route");
         assert_eq!(router.dialogue_model_name("pet_reaction"), "companion-route");
@@ -3149,7 +3483,7 @@ mod multi_brain_isolation_tests {
                 ChatMessage::system("Isolated brain test"),
                 ChatMessage::user("hello"),
             ],
-        )
+        ).with_usage_tag("routing_probe")
     }
 
     #[tokio::test]
@@ -3173,10 +3507,10 @@ mod multi_brain_isolation_tests {
         let nana = root.for_character("nana");
 
         // 1. 发言路由按角色严格隔离，绝不跨角色借用
-        assert_eq!(claude.generate(req("companion")).await.unwrap(), "claude-sonnet");
-        assert_eq!(deepseek.generate(req("companion")).await.unwrap(), "deepseek-chat");
-        assert_eq!(vivian.generate(req("companion")).await.unwrap(), "main-model");
-        assert_eq!(nana.generate(req("companion")).await.unwrap(), "main-model");
+        assert_eq!(claude.generate(req("dialogue")).await.unwrap(), "claude-sonnet");
+        assert_eq!(deepseek.generate(req("dialogue")).await.unwrap(), "deepseek-chat");
+        assert_eq!(vivian.generate(req("dialogue")).await.unwrap(), "main-model");
+        assert_eq!(nana.generate(req("dialogue")).await.unwrap(), "main-model");
 
         // 2. 认知/后台任务共享标准路由（无需为每个角色强制拆分全套路由），但运行态仍按角色归属隔离
         for agent in [&claude, &deepseek, &vivian, &nana] {
@@ -3191,7 +3525,7 @@ mod multi_brain_isolation_tests {
         }
 
         // 3. 诊断信息准确反映各角色实际解析结果
-        let info = claude.resolved_route_info("companion", "");
+        let info = claude.resolved_route_info("dialogue", "");
         assert_eq!(info["primary"]["route"], "companion_claude");
         assert_eq!(info["primary"]["model"], "claude-sonnet");
         let cog_info = claude.resolved_route_info("inner_monologue", "");
@@ -3348,7 +3682,7 @@ mod multi_brain_isolation_tests {
         let root = ModelRouter::new(&initial).unwrap();
         let vivian = root.for_character("vivian");
         let nana = root.for_character("nana");
-        assert_eq!(vivian.dialogue_model_name("companion"), "gpt-main-v1");
+        assert_eq!(vivian.dialogue_model_name("dialogue"), "gpt-main-v1");
         assert_eq!(nana.dialogue_model_name("inner_monologue"), "gpt-main-v1");
         assert!(!vivian.uses_proxy());
 
@@ -3378,10 +3712,10 @@ mod multi_brain_isolation_tests {
         root.hot_reload_from(&updated).unwrap();
 
         // 既有的角色大脑句柄立刻读到热重载后的新模型与代理状态，不再停留在旧快照
-        assert_eq!(vivian.dialogue_model_name("companion"), "vivian-v2");
+        assert_eq!(vivian.dialogue_model_name("dialogue"), "vivian-v2");
         assert_eq!(vivian.dialogue_model_name("inner_monologue"), "cognition-v2");
         assert_eq!(nana.dialogue_model_name("inner_monologue"), "cognition-v2");
-        assert_eq!(nana.dialogue_model_name("companion"), "gpt-main-v1");
+        assert_eq!(nana.dialogue_model_name("dialogue"), "gpt-main-v1");
         assert!(vivian.uses_proxy());
         assert!(nana.uses_proxy());
     }
@@ -3453,8 +3787,8 @@ mod multi_brain_isolation_tests {
         vivian.set_temperature_override(Some(0.95));
         vivian.set_enable_search(true);
 
-        let v_opts = vivian.call_options(&req("companion").with_character_id("vivian"));
-        let n_opts = nana.call_options(&req("companion").with_character_id("nana"));
+        let v_opts = vivian.call_options(&req("dialogue").with_character_id("vivian"));
+        let n_opts = nana.call_options(&req("dialogue").with_character_id("nana"));
         assert_eq!(v_opts.temperature, Some(0.95));
         assert_eq!(v_opts.enable_search, Some(true));
         assert_eq!(n_opts.temperature, None);

@@ -72,6 +72,9 @@ pub async fn clear_chat_history(
         crate::chat_partner::resolve_dialogue(state.inner(), character_id.as_deref())?;
     dialogue.clear_history_file().map_err(|e| e.to_string())?;
     state.world_provider.environment.clear_topic_context(&char_id);
+    if let Some(brain) = crate::character_registry::get_brain(&char_id) {
+        brain.memory.topics.clear().map_err(|e| e.to_string())?;
+    }
     tracing::info!("[{}] 聊天历史已清空", char_id);
     Ok(())
 }

@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use super::executor::execute_tool_use;
 pub use super::catalog_tools::{AvailableToolsTool, ToolSearchTool};
 use super::registry::ToolSystem;
-use super::permission::is_confirmation_required_tool;
+use super::permission::companion_policy;
 use super::types::{
     Tool, ToolResult, ToolScene, ToolUseContext,
 };
@@ -211,44 +211,45 @@ impl ToolCallManager {
         &self,
         calls: &[crate::providers::base::StructuredToolCall],
     ) -> Vec<ToolCallResult> {
+        if calls.len() > 1 && calls.iter().any(|call| call.name == "plan_task") {
+            return calls.iter().map(|call|
+                mixed_plan_receipt(&call.name, call.arguments.clone(), call.id.clone())).collect();
+        }
         let tool_system = self.tool_system();
         let mut ctx = self.context_snapshot();
         let mut results = Vec::with_capacity(calls.len());
         let mut batch = Vec::new();
-        let mut last_result = None;
         for (index, call) in calls.iter().enumerate() {
             let mut args = call.arguments.clone();
             let dependent = has_placeholders(&args);
             if dependent {
                 flush_parallel_batch(&mut batch, &tool_system, &mut ctx, &mut results,
-                    &mut last_result, &self.context).await;
-                inject_placeholders(&mut args, &results, &last_result);
+                    &self.context).await;
+                inject_from_history(&mut args, &results);
             }
             // A declared dependency must never be sent as a literal to a side-effecting tool.
-            if has_placeholders(&args) {
+            if dependent && has_placeholders(&args) {
                 results.push(call_receipt(&call.name, args, call.id.clone(),
                     ToolResult::standard_error("Referenced tool result is unavailable", Some("UnresolvedDependency"), None)));
-                last_result = None;
                 continue;
             }
-            let parallel = !dependent && tool_system.find_tool(&call.name)
+            let parallel = !dependent && tool_system.find_tool(super::executor::dispatch_name(&call.name, &args))
                 .is_some_and(|tool| tool.is_read_only());
             if parallel {
                 batch.push((call.name.clone(), args, index, call.id.clone()));
                 continue;
             }
             flush_parallel_batch(&mut batch, &tool_system, &mut ctx, &mut results,
-                &mut last_result, &self.context).await;
+                &self.context).await;
             let mut result = execute_guarded(&call.name, args.clone(), &tool_system, &ctx).await;
             if let Some(modifier) = result.context_modifier.take() {
                 modifier(&mut ctx);
                 *self.context.write() = ctx.clone();
             }
-            last_result = if result.success { result.data.clone() } else { None };
             results.push(call_receipt(&call.name, args, call.id.clone(), result));
         }
         flush_parallel_batch(&mut batch, &tool_system, &mut ctx, &mut results,
-            &mut last_result, &self.context).await;
+            &self.context).await;
         results
     }
 
@@ -477,13 +478,18 @@ impl ToolCallManager {
 
         let mut results: Vec<ToolCallResult> = Vec::with_capacity(parsed.len());
         let mut executed: HashSet<String> = HashSet::new();
-        let mut last_result: Option<Value> = None;
         let mut iterations_used = 0usize;
         let invocation_batch = uuid::Uuid::new_v4();
         let mut final_status = ToolCallStatus::Success;
         // 并行批次：累积可并行的只读工具调用 (tool_name, arguments, iteration_index)
         let mut parallel_batch: ReadBatch = Vec::new();
 
+        if parsed.len() > 1 && parsed.iter().any(|call| call.tool == "plan_task") {
+            let iterations_used = parsed.len();
+            let results = parsed.into_iter().enumerate().map(|(index, call)|
+                mixed_plan_receipt(&call.tool, call.arguments, format!("call_{}_{}", invocation_batch, index + 1))).collect();
+            return MultiStepResult { results, immediate_response, status: ToolCallStatus::Error, iterations_used };
+        }
         for tc in parsed {
             if iterations_used >= self.max_iterations {
                 final_status = ToolCallStatus::MaxIterationsReached;
@@ -496,16 +502,14 @@ impl ToolCallManager {
             // Dependencies wait for prior reads before substitution, just like native calls.
             if has_placeholders(&arguments) {
                 flush_parallel_batch(&mut parallel_batch, &self.tool_system, &mut ctx_snapshot,
-                    &mut results, &mut last_result, &self.context).await;
+                    &mut results, &self.context).await;
+                inject_from_history(&mut arguments, &results);
             }
-            // 参数注入：把前一步结果注入 ${result} / ${step.N.result} 占位符
-            inject_placeholders(&mut arguments, &results, &last_result);
 
             if has_placeholders(&arguments) {
                 iterations_used += 1;
                 results.push(call_receipt(&tool_name, arguments, format!("call_{}_{}", invocation_batch, iterations_used),
                     ToolResult::standard_error("Referenced tool result is unavailable", Some("UnresolvedDependency"), None)));
-                last_result = None;
                 final_status = ToolCallStatus::Error;
                 continue;
             }
@@ -520,11 +524,10 @@ impl ToolCallManager {
                 // Reuse the verified receipt, but retain this invocation's step slot.
                 // Dropping it would shift ${step.N.result} for every later consumer.
                 flush_parallel_batch(&mut parallel_batch, &self.tool_system, &mut ctx_snapshot,
-                    &mut results, &mut last_result, &self.context).await;
+                    &mut results, &self.context).await;
                 iterations_used += 1;
                 if let Some(previous) = results.iter().rev().find(|result|
                     fingerprint(&result.tool_name, &result.arguments) == call_key).cloned() {
-                    last_result = if previous.success { previous.result.clone() } else { None };
                     let mut reused = previous;
                     reused.tool_call_id = format!("call_{}_{}", invocation_batch, iterations_used);
                     results.push(reused);
@@ -538,7 +541,7 @@ impl ToolCallManager {
             // 判断是否可并行：只读 + 参数无 ${result}/${step.} 引用
             let can_parallel = self
                 .tool_system
-                .find_tool(&tool_name)
+                .find_tool(super::executor::dispatch_name(&tool_name, &arguments))
                 .map(|t| t.is_read_only())
                 .unwrap_or(false)
                 && !has_placeholders(&arguments);
@@ -555,7 +558,6 @@ impl ToolCallManager {
                     &self.tool_system,
                     &mut ctx_snapshot,
                     &mut results,
-                    &mut last_result,
                     &self.context,
                 )
                 .await;
@@ -586,7 +588,6 @@ impl ToolCallManager {
                 ToolCallStatus::Error
             };
 
-            let result_data = tool_result.data.clone();
             // 应用上下文修改器（让本步工具结果影响下一步工具可见的 context）
             if let Some(modifier) = tool_result.context_modifier.take() {
                 modifier(&mut ctx_snapshot);
@@ -607,7 +608,6 @@ impl ToolCallManager {
             };
 
             // 仅阻塞工具的结果作为下一步注入源
-            last_result = if tool_result.success { result_data } else { None };
             results.push(call_result);
         }
 
@@ -618,7 +618,6 @@ impl ToolCallManager {
                 &self.tool_system,
                 &mut ctx_snapshot,
                 &mut results,
-                &mut last_result,
                 &self.context,
             )
             .await;
@@ -826,17 +825,23 @@ fn canonicalize_json(v: &Value) -> String { super::cache::canonical_json(v) }
 ///
 /// - `${result}`：上一步阻塞工具的结果
 /// - `${step.N.result}`：第 N 步（按 0 起算）的结果
-fn inject_placeholders(args: &mut Value, history: &[ToolCallResult], last: &Option<Value>) {
+fn inject_from_history(args: &mut Value, history: &[ToolCallResult]) {
+    let last = history.last().filter(|r| r.success).and_then(|r| r.result.as_ref());
     inject_value(args, history, last);
 }
 
-fn inject_value(v: &mut Value, history: &[ToolCallResult], last: &Option<Value>) {
+#[cfg(test)]
+fn inject_placeholders(args: &mut Value, history: &[ToolCallResult], last: &Option<Value>) {
+    inject_value(args, history, last.as_ref());
+}
+
+fn inject_value(v: &mut Value, history: &[ToolCallResult], last: Option<&Value>) {
     match v {
         Value::String(s) => {
             // A whole-value reference is JSON data, not a string interpolation.
             // Keep numeric IDs, arrays and objects in their original types.
             let exact = if s == "${result}" {
-                last.clone()
+                last.cloned()
             } else {
                 s.strip_prefix("${step.").and_then(|tail| tail.strip_suffix(".result}"))
                     .and_then(|index| index.parse::<usize>().ok())
@@ -914,6 +919,11 @@ async fn execute_guarded(name: &str, args: Value, tools: &ToolSystem, ctx: &Tool
     }
 }
 
+fn mixed_plan_receipt(name: &str, args: Value, id: String) -> ToolCallResult {
+    call_receipt(name, args, id, ToolResult::standard_error(
+        "No tools executed. Submit plan_task alone and await approval.", Some("PlanMustRunAlone"), None))
+}
+
 fn call_receipt(name: &str, args: Value, id: String, result: ToolResult) -> ToolCallResult {
     let requires_confirmation = matches!(result.error.as_deref(),
         Some("PermissionRequired" | "SandboxConfirmationRequired" | "UserDenied"));
@@ -929,16 +939,15 @@ fn call_receipt(name: &str, args: Value, id: String, result: ToolResult) -> Tool
 
 async fn flush_parallel_batch(
     batch: &mut ReadBatch, tool_system: &Arc<ToolSystem>, ctx: &mut ToolUseContext,
-    results: &mut Vec<ToolCallResult>, last_result: &mut Option<Value>,
+    results: &mut Vec<ToolCallResult>,
     shared_context: &Arc<RwLock<ToolUseContext>>,
 ) {
     use futures::StreamExt;
     if batch.is_empty() { return; }
-    let snapshot = ctx.clone();
+    let snapshot = &*ctx;
     let mut completed: Vec<_> = futures::stream::iter(batch.drain(..).map(|(name, args, index, id)| {
-        let snapshot = snapshot.clone();
         async move {
-            let result = execute_guarded(&name, args.clone(), tool_system, &snapshot).await;
+            let result = execute_guarded(&name, args.clone(), tool_system, snapshot).await;
             (index, name, args, id, result)
         }
     })).buffer_unordered(MAX_PARALLEL_READS).collect().await;
@@ -949,7 +958,6 @@ async fn flush_parallel_batch(
             modifier(ctx);
             context_changed = true;
         }
-        *last_result = if result.success { result.data.clone() } else { None };
         results.push(call_receipt(&name, args, id, result));
     }
     if context_changed { *shared_context.write() = ctx.clone(); }
@@ -1001,7 +1009,7 @@ impl ToolListTool {
     /// - enum/range/default 帮助 LLM 生成符合约束的参数
     /// - `should_defer=true` 的工具只显示在末尾的 `<available-deferred-tools>` 块中
     ///   （仅工具名，无 schema），需要 LLM 调用 `tool_search` 拿到完整 schema 后才能调用
-    /// - 场景不硬屏蔽工具，只在头部注入 `ToolScene::soft_hint()` 软提示，
+    /// - 场景不硬屏蔽工具，只在头部注入 `ToolScene::soft_hint_in()` 软提示，
     ///   引导 LLM 自主判断；危险操作由 `check_permissions` 在执行时确认
     pub fn get_tools_for_ai_with_scene(&self, scene: ToolScene, hidden: &HashSet<String>, recalled: Option<&HashSet<String>>, lang: &str) -> String {
         let lang_norm = crate::pipeline::prompt_modules::normalize_lang(lang);
@@ -1020,6 +1028,9 @@ impl ToolListTool {
         // 召回模式下 Lazy 档降级为仅名称：完整 schema 只留给保底集 ∪ 常驻集 ∪ 召回集，
         // 所以名称+描述的「精简工具」块不再渲染（工具名仍会出现在末尾索引里）。
         let compact_visible = recalled.is_none();
+        let access = super::executor::current_runtime_config().access_level;
+        let needs_review = |tool: &dyn Tool| tool.is_destructive()
+            || companion_policy(tool, access) == super::types::PermissionBehavior::Ask;
 
         let (perm_mark_str, perm_notice, total_label, full_label, compact_label, deferred_label,
              compact_count_label, deferred_count_label, extra_label, schema_hint) = match lang_norm {
@@ -1055,7 +1066,7 @@ impl ToolListTool {
             deferred_label, deferred.len()
         ));
         // 场景软提示（不屏蔽工具，仅引导 LLM）
-        let hint = scene.soft_hint();
+        let hint = scene.soft_hint_in(lang_norm);
         if !hint.is_empty() {
             lines.push(format!(
                 "[Scene: {}] {}\n",
@@ -1098,7 +1109,7 @@ impl ToolListTool {
             let name = tool.name();
             let desc = tool.description_in(lang_norm);
             // 权限标注：destructive 工具或在确认列表中的工具标记
-            let perm_mark = if tool.is_destructive() || is_confirmation_required_tool(name) {
+            let perm_mark = if needs_review(tool.as_ref()) {
                 perm_mark_str
             } else {
                 ""
@@ -1194,7 +1205,7 @@ impl ToolListTool {
             for tool in &lazy {
                 let name = tool.name();
                 let desc = tool.description_in(lang_norm);
-                let perm_mark = if tool.is_destructive() || is_confirmation_required_tool(name) {
+                let perm_mark = if needs_review(tool.as_ref()) {
                     perm_mark_str
                 } else {
                     ""
@@ -1259,6 +1270,11 @@ impl ToolListTool {
             deferred.retain(|t| t.name() != "share_link");
         }
         apply_schema_budget(scene, recalled, &mut always, &mut lazy);
+        // Without discovery, names alone cannot be turned into callable schemas.
+        if self.tool_system.is_tool_disabled("tool_search", crate::tools::registry::AgentSide::Companion) {
+            lazy.clear();
+            deferred.clear();
+        }
         reorder_for_cache_stability(&mut always, scene, recalled);
         tracing::debug!(
             scene = ?scene,
@@ -1311,6 +1327,8 @@ impl ToolListTool {
             .copied()
             .filter(|(name, _)| seen.insert(*name))
             .collect();
+        let groups = super::surface::compact_groups(unique.iter().map(|(name,_)| *name));
+        unique.retain(|(name,_)| !groups.iter().any(|(_,members)| members.contains(name)));
         let total = unique.len();
         unique.truncate(MAX_DEFERRED_NAMES);
         let lang = crate::pipeline::prompt_modules::normalize_lang(lang);
@@ -1329,6 +1347,9 @@ impl ToolListTool {
         };
         let mut lines = Vec::with_capacity(unique.len() + 12);
         lines.push("<available-deferred-tools>".to_string());
+        if !groups.is_empty() {
+            lines.push(groups.iter().map(|(group,_)| format!("group:{group}")).collect::<Vec<_>>().join(", "));
+        }
         for facet in [crate::tools::types::ToolFacet::Brain, crate::tools::types::ToolFacet::Limb] {
             let mut grouped: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
             for (name, entry_facet) in &unique {
@@ -1461,11 +1482,9 @@ const CHAT_DEFAULT_TOOLS: &[&str] = &[
 /// 闲聊/后台压得最紧，任务场景给足，避免执行途中被迫先去 discovery。
 fn always_schema_cap(scene: ToolScene) -> usize {
     match scene {
-        ToolScene::Chat | ToolScene::Idle => 28,
-        ToolScene::LowTrust => 16,
-        ToolScene::Focus => 30,
-        ToolScene::Default => 38,
-        ToolScene::Task => 44,
+        ToolScene::Chat | ToolScene::Idle => 5,
+        ToolScene::LowTrust => 8,
+        _ => 10,
     }
 }
 
@@ -1477,12 +1496,16 @@ fn always_schema_cap(scene: ToolScene) -> usize {
 /// 超预算时先降级它们。任务场景不受这条影响（要执行时手脚优先，由 always_load 与召回决定）。
 fn schema_priority(tool: &Arc<dyn Tool>, recalled: Option<&HashSet<String>>, scene: ToolScene) -> u8 {
     let name = tool.name();
-    if crate::tools::registry::is_schema_floor_tool(name) {
+    if name == "tool_search" || (name == "use_skill" && !matches!(scene, ToolScene::Chat | ToolScene::Idle)) {
         0
     } else if recalled.is_some_and(|hits| hits.contains(name)) {
         1
-    } else if CHAT_MEMORY_TOOLS.contains(&name) {
+    } else if matches!(scene, ToolScene::Chat | ToolScene::Idle) && crate::tools::registry::is_schema_floor_tool(name) {
         2
+    } else if !matches!(scene, ToolScene::Chat | ToolScene::Idle) && super::surface::TASK.contains(&name) {
+        2
+    } else if CHAT_MEMORY_TOOLS.contains(&name) {
+        3
     } else if matches!(scene, ToolScene::Chat | ToolScene::Idle)
         && tool.facet() == crate::tools::types::ToolFacet::Brain
     {
@@ -1526,7 +1549,7 @@ fn apply_schema_budget(
 /// 插件工具以「注册即初始化」为门：插件未安装 / 被禁用时 `unregister_tool_if_owner`
 /// 已把工具从注册表移除，它们根本不会进入工具面，这里无需再判定。
 /// 角色相关的可用性（日记前置条件）在 PromptBuildingStep 的 `hidden` 里按 char_id 判定。
-fn tool_available_now(name: &str) -> bool {
+pub(crate) fn tool_available_now(name: &str) -> bool {
     if name.starts_with("mcp__browser__") {
         return crate::browser_bridge::tools::global_bridge()
             .is_some_and(|bridge| bridge.is_connected());
@@ -1569,7 +1592,6 @@ pub(crate) fn is_core_tool(name: &str) -> bool {
 /// 推断工具的有效可见性层级
 ///
 /// 优先级：
-/// 1. `wallpaper_*` 前缀 → Always（强制始终可见，不受 should_defer 影响）
 /// 2. `should_defer()=true` → Deferred（显式标记为延迟加载，跨场景不变）
 /// 3. `always_load()=true` → Always（显式标记为必须加载，如 tool_search 自身）
 /// 4. 场景矩阵：
@@ -1582,10 +1604,6 @@ pub(super) fn resolve_visibility(
     scene: ToolScene,
 ) -> crate::tools::types::ToolVisibility {
     use crate::tools::types::{ToolCategory, ToolVisibility};
-    // wallpaper 工具强制 Always，优先于 should_defer 判定
-    if tool.name().starts_with("wallpaper_") {
-        return ToolVisibility::Always;
-    }
     // share_link 是网络检索专用工具：
     // - Chat/Idle 闲聊/后台场景：完全隐藏（不注入）
     // - 其他场景（Default/LowTrust/Focus/Task，可能涉及 web_search）：完整注入
@@ -1674,7 +1692,7 @@ fn resolve_visibility_with_recall(
             // 触发逻辑）仍然按「它一定在」写，形成静默失效。
             let chat_memory = matches!(scene, ToolScene::Chat | ToolScene::Idle)
                 && CHAT_MEMORY_TOOLS.contains(&tool.name());
-            if is_floor_tool(tool) || crate::tools::registry::SCHEMA_FLOOR_TOOLS.contains(&tool.name()) || chat_memory || tool.always_load() || hits.contains(tool.name()) {
+            if is_core_tool(tool.name()) || is_floor_tool(tool) || crate::tools::registry::SCHEMA_FLOOR_TOOLS.contains(&tool.name()) || chat_memory || tool.always_load() || hits.contains(tool.name()) {
                 ToolVisibility::Always
             } else if tool.should_defer() {
                 ToolVisibility::Deferred
@@ -1811,6 +1829,18 @@ mod tests {
 
     fn probe_call(id: &str, name: &str, args: Value) -> crate::providers::base::StructuredToolCall {
         crate::providers::base::StructuredToolCall {id:id.into(),name:name.into(),arguments:args}
+    }
+
+    #[tokio::test]
+    async fn mixed_plan_batches_never_start_other_tools() {
+        let (manager, _, _) = probe_manager();
+        let calls = [probe_call("read","receipt_read",json!({})), probe_call("plan","plan_task",json!({}))];
+        let native = manager.execute_structured_calls(&calls).await;
+        let text = manager.execute_multi_step(r#"{"tool_calls":[{"tool":"plan_task","arguments":{}},{"tool":"receipt_read","arguments":{}}]}"#).await;
+        for results in [native, text.results] {
+            assert_eq!(results.len(), 2);
+            assert!(results.iter().all(|r| !r.success && r.error.as_deref() == Some("PlanMustRunAlone")));
+        }
     }
 
     #[tokio::test]

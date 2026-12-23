@@ -1,16 +1,15 @@
 // @test-environment live-desktop
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright-core';
-import {characterAssetPath} from './helpers/character-assets.mjs';
 
 const built=await build({stdin:{contents:`import React,{useState} from 'react';import{createRoot}from'react-dom/client';
  import {registerCharacters} from './src/characters';
  registerCharacters([{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'},{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
  const Input=(await import('./src/components/InputDialog')).default;
  function App(){const[id,setId]=useState('deepseek'),[show,setShow]=useState(true),[broadcast,setBroadcast]=useState(false);window.chooseCompanion=setId;window.showInput=setShow;window.publicSpeech=()=>{setBroadcast(true);setShow(true)};
- return <>{show&&<Input characterId={id} broadcast={broadcast} />}</>}
+ const [request,setRequest]=useState(null);window.reopenInput=()=>setRequest({});
+ return <>{show&&<Input characterId={id} broadcast={broadcast} standalone={broadcast} focusRequest={request} />}</>}
  createRoot(document.getElementById('root')).render(<App/>);`,resolveDir:process.cwd(),loader:'tsx'},
  bundle:true,write:false,outfile:'tmp/new-character-ui.js',format:'esm',jsx:'automatic',
  plugins:[{name:'native-fixture',setup(b){
@@ -33,7 +32,6 @@ try{
  await page.route('http://companions-ui.test/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/')return route.fulfill({contentType:'text/html',body:`<style>body{margin:0;background:#faf8f5}${css}</style><div id="root"></div><script>window.nativeCalls=[];window.nativeListeners={};</script><script type="module">${js}</script>`});
-  if(path.startsWith('/chibi/'))return route.fulfill({contentType:'image/webp',body:await readFile(characterAssetPath('public'+path))});
   return route.fulfill({body:''});
  });
  await page.goto('http://companions-ui.test/');
@@ -41,12 +39,17 @@ try{
   await page.evaluate(id=>window.chooseCompanion(id),id);
   await page.locator('.quick-compose--'+id).waitFor();
   assert.equal(await page.locator('.quick-compose-name').textContent(),name);
-  assert.equal(await page.locator('.quick-compose input').getAttribute('placeholder'),'input_dialog.placeholder_'+id);
+  assert.equal(await page.locator('.quick-compose input').getAttribute('placeholder'),'input_dialog.placeholder_character');
  }
  await page.evaluate(()=>window.publicSpeech());
  await page.locator('.quick-compose--broadcast').waitFor();
  assert.equal(await page.locator('.quick-compose-whisper').count(),0);
- await page.locator('.quick-compose input').fill('hello everyone');
+ await page.waitForSelector('.quick-compose input:focus');
+ await page.keyboard.type('hello ');
+ await page.locator('.quick-compose-voice').focus();
+ await page.evaluate(()=>window.reopenInput());
+ await page.waitForSelector('.quick-compose input:focus');
+ await page.keyboard.type('everyone');
  await page.locator('.quick-compose input').press('Enter');
  await page.waitForFunction(()=>window.nativeCalls.some(c=>c.command==='send_spoken_message'));
  assert.deepEqual(await page.evaluate(()=>window.nativeCalls.filter(c=>c.command==='send_spoken_message').map(c=>c.args)),[{message:'hello everyone'}]);

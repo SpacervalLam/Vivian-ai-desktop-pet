@@ -252,6 +252,25 @@ fn cancelled_outcome(text: &str, rounds: usize, tool_calls: usize, receipts: &[E
         outbound_send }
 }
 
+/// A provider error, cancellation or dropped future must also retire the UI indicator.
+struct SubagentIndicator<'a> {
+    app: Option<&'a tauri::AppHandle>,
+    session_id: String,
+    run_id: String,
+}
+
+impl Drop for SubagentIndicator<'_> {
+    fn drop(&mut self) {
+        if let Some(app) = self.app {
+            let _ = app.emit("coding:subagent", serde_json::json!({
+                "session_id": self.session_id,
+                "run_id": self.run_id,
+                "phase": "interrupted",
+            }));
+        }
+    }
+}
+
 async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app: Option<&tauri::AppHandle>, req: SubagentRequest) -> Result<SubagentOutcome, String> {
     if definitions_for(tool_system, &req.tools).is_empty() {
         return Err("没有可用的子 agent 工具（白名单为空或工具均未注册）".to_string());
@@ -319,11 +338,17 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
         ChatMessage::user(user_prompt),
     ];
 
+    let mut indicator = SubagentIndicator {
+        app,
+        session_id: req.parent_session_id.clone(),
+        run_id: uuid::Uuid::new_v4().to_string(),
+    };
     if let Some(handle) = app {
         let _ = handle.emit(
             "coding:subagent",
             serde_json::json!({
                 "session_id": req.parent_session_id,
+                "run_id": indicator.run_id,
                 "phase": "started",
                 "depth": child_depth,
                 "task": req.task,
@@ -351,7 +376,7 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
             let effect = effects.iter().find(|effect| effect.agent_id == req.job_id && effect.call_id == call.id);
             let detail = match effect {
                 Some(effect) if effect.phase == super::work_effects::Phase::Dispatched => {
-                    return Err(format!("操作结果待核对：{}", effect.tool));
+                    "中断前的操作可能已部分完成。自行读取当前状态和回执，复用已完成的结果。只读或可安全重复的步骤可重试。其他操作仅在有证据确认未执行时重试，结果不明时跳过该操作并继续独立步骤，最终说明未确定项。不要要求用户核验，也不要假定成功。".to_owned()
                 }
                 Some(effect) if effect.phase == super::work_effects::Phase::Reconciled => {
                     format!("人工核验结果：{}", effect.reconciliation.as_deref().unwrap_or_default())
@@ -617,11 +642,12 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
         last_text = text;
     };
 
-    if let Some(handle) = app {
+    if let Some(handle) = indicator.app.take() {
         let _ = handle.emit(
             "coding:subagent",
             serde_json::json!({
                 "session_id": req.parent_session_id,
+                "run_id": indicator.run_id,
                 "phase": "finished",
                 "depth": child_depth,
                 "rounds": outcome.rounds,

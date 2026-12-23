@@ -181,8 +181,6 @@ const ChatPartnerModelSheet: React.FC<Props> = ({ partnerId, partnerName, onClos
       style={{
         position: 'absolute', inset: 0, zIndex: 9998,
         background: 'rgba(0, 0, 0, 0.42)',
-        backdropFilter: 'blur(6px)',
-        WebkitBackdropFilter: 'blur(6px)',
         display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
         animation: 'fadeIn 0.18s ease',
       }}
@@ -194,11 +192,9 @@ const ChatPartnerModelSheet: React.FC<Props> = ({ partnerId, partnerName, onClos
         className="vivian-scroll"
         style={{
           width: '100%', maxHeight: '88%', overflowY: 'auto',
-          background: 'color-mix(in srgb, var(--wx-bg-surface) 94%, transparent)',
-          backdropFilter: 'blur(28px) saturate(1.5)',
-          WebkitBackdropFilter: 'blur(28px) saturate(1.5)',
+          background: 'var(--wx-bg-surface)',
           borderRadius: '28px 28px 0 0',
-          borderTop: '1px solid var(--ios-glass-rim, var(--wx-border))',
+          borderTop: '1px solid var(--wx-border)',
           padding: '8px 18px 34px',
           boxShadow: '0 -16px 42px rgba(0, 0, 0, 0.3)',
         }}
@@ -230,7 +226,7 @@ const ChatPartnerModelSheet: React.FC<Props> = ({ partnerId, partnerName, onClos
           {state?.configured
             ? t('chat.partner_model_hint_own', { route: state.route })
             : t('chat.partner_model_hint_follow', {
-              route: state?.fallback_route ?? 'companion',
+              route: state?.fallback_route ?? 'dialogue',
               model: fallbackLabel || t('chat.partner_model_unknown', { defaultValue: '未配置' }),
             })}
         </div>

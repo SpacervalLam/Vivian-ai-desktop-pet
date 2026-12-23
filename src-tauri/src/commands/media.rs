@@ -19,6 +19,12 @@ pub fn companion_now_playing(state: State<'_, Arc<AppState>>) -> Value {
     json!({ "music": music })
 }
 
+/// 当前媒体语义判别结果（音乐/视频/语音/直播/游戏/未知），供桌宠律动门控读取。
+#[tauri::command]
+pub fn companion_media_semantics(state: State<'_, Arc<AppState>>) -> Value {
+    serde_json::to_value(state.world_provider.media_verdict()).unwrap_or(Value::Null)
+}
+
 /// 灵动岛媒体播控（播放/暂停、上一首、下一首）。
 #[tauri::command]
 pub async fn companion_media_control(

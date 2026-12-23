@@ -40,6 +40,7 @@
     "restart_prompt",
     "reminders",
     "screen_selection",
+    "desktop_guide_*",
     "screen_watch",
     "screen_freeze_*",
     "room"

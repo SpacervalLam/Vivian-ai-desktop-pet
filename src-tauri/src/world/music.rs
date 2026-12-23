@@ -62,6 +62,7 @@ pub enum PlaybackAction {
     Play,
     /// 暂停
     Pause,
+    Stop,
     /// 在播放/暂停之间切换（先读当前状态再决定）
     PlayPause,
     /// 下一首
@@ -74,7 +75,8 @@ impl PlaybackAction {
     /// 从模型传入的字符串解析（与 `media_control` 的 action 命名对齐）
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "play" => Some(Self::Play),
+            "play" | "resume" => Some(Self::Play),
+            "stop" => Some(Self::Stop),
             "pause" => Some(Self::Pause),
             "play_pause" => Some(Self::PlayPause),
             "next_track" | "next" => Some(Self::Next),
@@ -85,6 +87,9 @@ impl PlaybackAction {
 }
 
 impl MusicSource {
+    #[cfg(not(windows))]
+    pub async fn fetch_target(&self, _: Option<String>) -> VivianResult<Option<MusicSnapshot>> { Ok(None) }
+
     pub fn new() -> Self {
         Self
     }
@@ -94,9 +99,14 @@ impl MusicSource {
     /// 无播放会话或任何错误均返回 `Ok(None)`。加 3 秒超时防止 SMTC 阻塞。
     #[cfg(windows)]
     pub async fn fetch(&self) -> VivianResult<Option<MusicSnapshot>> {
+        self.fetch_target(None).await
+    }
+
+    #[cfg(windows)]
+    pub async fn fetch_target(&self, target: Option<String>) -> VivianResult<Option<MusicSnapshot>> {
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            tokio::task::spawn_blocking(fetch_music_blocking),
+            tokio::task::spawn_blocking(move || fetch_music_blocking(target.as_deref())),
         )
         .await;
 
@@ -261,9 +271,12 @@ fn find_session(
 /// spawn_blocking 线程无 COM 初始化，需手动调用 CoInitializeEx。
 /// windows 0.58 的 IAsyncOperation 未实现 Future，用阻塞 `.get()` 等待完成。
 #[cfg(windows)]
-fn fetch_music_blocking() -> Option<MusicSnapshot> {
+fn fetch_music_blocking(target: Option<&str>) -> Option<MusicSnapshot> {
     let manager = open_manager()?;
-    let session = manager.GetCurrentSession().ok()?;
+    let session = match target {
+        Some(app) => find_session(&manager, app)?,
+        None => manager.GetCurrentSession().ok()?,
+    };
     snapshot_of(&session)
 }
 
@@ -304,6 +317,7 @@ fn control_blocking(
     let op = match action {
         PlaybackAction::Play => session.TryPlayAsync(),
         PlaybackAction::Pause => session.TryPauseAsync(),
+        PlaybackAction::Stop => session.TryStopAsync(),
         PlaybackAction::Next => session.TrySkipNextAsync(),
         PlaybackAction::Previous => session.TrySkipPreviousAsync(),
         PlaybackAction::PlayPause => {

@@ -6,7 +6,7 @@ const previousDocument = globalThis.document;
 const previousWindow = globalThis.window;
 globalThis.document = { documentElement: { dataset: {} } };
 const built = await build({
-  stdin: { contents: "export { default as Window } from './src/components/QuickInputWindow.tsx';", resolveDir: process.cwd(), loader: 'tsx' },
+  stdin: { contents: "export { default as Window } from './src/components/QuickInputWindow.tsx'; export { focusQuickInput } from './src/components/quickInputFocus.ts';", resolveDir: process.cwd(), loader: 'tsx' },
   bundle: true, write: false, format: 'esm', jsx: 'automatic',
   plugins: [{ name: 'window-fixture', setup(builder) {
     builder.onResolve({ filter: /^(react|react\/jsx-runtime|@tauri-apps\/api\/.*)$|\.\/InputDialog$/ }, args => ({ path: args.path, namespace: 'fixture' }));
@@ -14,14 +14,15 @@ const built = await build({
       path === 'react' ? 'export const useState=()=>[globalThis.__quickInput.state,value=>globalThis.__quickInput.state=value],useCallback=callback=>callback,useEffect=callback=>globalThis.__quickInput.effects.push(callback);' :
       path === 'react/jsx-runtime' ? 'export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;' :
       path === './InputDialog' ? 'export default function InputDialog(){}' :
+      path.endsWith('/webview') ? 'export const getCurrentWebview=()=>({setFocus:async()=>{globalThis.__quickInput.webFocused=true}});' :
       path.endsWith('/core') ? 'export const invoke=async name=>{globalThis.__quickInput.calls.push(name); if (name === "is_quick_input_foreground") return globalThis.__quickInput.foreground;};' :
       path.endsWith('/event') ? 'export const emit=async(name,payload)=>globalThis.__quickInput.calls.push({name,payload}),listen=async(name,callback)=>{globalThis.__quickInput.callbacks[name]=callback;return()=>globalThis.__quickInput.cleanups++};' :
-      'export const getCurrentWindow=()=>({hide:async()=>globalThis.__quickInput.calls.push("hide"),onFocusChanged:async callback=>{globalThis.__quickInput.callbacks.focus=callback;return()=>globalThis.__quickInput.cleanups++}});'
+      'export const getCurrentWindow=()=>({destroy:async()=>globalThis.__quickInput.calls.push("destroy"),onFocusChanged:async callback=>{globalThis.__quickInput.callbacks.focus=callback;return()=>globalThis.__quickInput.cleanups++}});'
     }));
   } }],
 });
 try {
-  const { Window } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
+  const { Window, focusQuickInput } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
   const fixture = globalThis.__quickInput;
   assert.equal(Window(), null);
   const cleanup = fixture.effects[0]();
@@ -55,6 +56,32 @@ try {
     await new Promise(resolve => setImmediate(resolve));
   };
 
+  globalThis.document.hasFocus = () => fixture.webFocused;
+  const events = new EventTarget();
+  window.addEventListener = events.addEventListener.bind(events);
+  window.removeEventListener = events.removeEventListener.bind(events);
+  globalThis.requestAnimationFrame = window.setTimeout;
+  globalThis.cancelAnimationFrame = window.clearTimeout;
+  for (const [initial, foreground, cancel, expected] of [
+    [true, true, false, true],
+    [false, true, false, true],
+    [false, false, false, false],
+    [false, true, true, false],
+  ]) {
+    fixture.webFocused = initial;
+    fixture.foreground = foreground;
+    let caret = false;
+    const dispose = focusQuickInput({ isConnected: true, focus() { caret = fixture.webFocused; } });
+    const pending = flushTimers();
+    if (cancel) dispose();
+    await pending;
+    assert.equal(caret, expected);
+    dispose();
+  }
+  delete globalThis.requestAnimationFrame;
+  delete globalThis.cancelAnimationFrame;
+  fixture.foreground = false;
+  configure({ character_id: 'vivian', broadcast: true, auto_voice: false });
   fixture.callbacks.focus({ payload: true });
   fixture.callbacks.focus({ payload: false });
   await flushTimers();
@@ -79,12 +106,12 @@ try {
   await flushTimers();
   assert.notEqual(fixture.state, null, 'blur ignored when input window is still OS foreground');
 
-  // 3) Genuine blur (no longer OS foreground) closes and hides the window.
+  // 3) Genuine blur destroys the WebView so every reopen follows cold startup.
   fixture.foreground = false;
   fixture.callbacks.focus({ payload: false });
   await flushTimers();
   assert.equal(fixture.state, null);
-  assert.equal(fixture.calls.at(-1), 'hide');
+  assert.equal(fixture.calls.at(-1), 'destroy');
 
   cleanup();
   assert.equal(fixture.cleanups, 3);

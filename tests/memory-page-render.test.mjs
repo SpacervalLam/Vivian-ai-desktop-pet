@@ -17,8 +17,8 @@ await build({
   stdin: { contents: `import React from 'react-original'; import {renderToStaticMarkup} from 'react-dom/server';
     import Page from './src/components/mind-inspector/pages/MemoryPage';
     import {registerCharacters} from './src/characters';
-    registerCharacters([{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'}]);
-    export function render(states,props={}) {globalThis.__memoryStates=[...states]; return renderToStaticMarkup(React.createElement(Page,props));}`,
+    registerCharacters([{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'},{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'}]);
+    export function render(states,props={}) {globalThis.__memoryStates=[states[0],states[1],states[1],100,...states.slice(2)]; return renderToStaticMarkup(React.createElement(Page,props));}`,
     resolveDir: root, loader: 'tsx' },
   outfile: path.join(out, 'page.mjs'), bundle: true, platform: 'node', format: 'esm',
   external: ['react-original', 'react-dom/server', 'react/jsx-runtime'], loader: { '.css': 'empty' },
@@ -47,7 +47,7 @@ const records = [{ id: 'conversation-one', title: '与你的对话', started_at:
   ] }];
 const base = { importance: .7, created_at: 1000, tags: [] };
 const items = [
-  { ...base, id: 'fact', memory_type: 'long_term', content: '约定明天见（下午）', metadata: { record_kind: 'fact', source_quote: '明天见', conversation_id: 'conversation-one' } },
+  { ...base, id: 'fact', memory_type: 'long_term', content: '用户曾计划于2024-12-31下午见面', metadata: { record_kind: 'fact', event_state: 'planned', event_date: '2024-12-31', source_timestamp: new Date(2024, 11, 30, 10).getTime() / 1000, source_quote: '明天见', conversation_id: 'conversation-one' } },
   { ...base, id: 'summary', memory_type: 'session_summary', content: '约好明天再见（时间待定）', metadata: { record_kind: 'session_summary', conversation_id: 'conversation-one', title: '下次见面', summary_status: 'complete' } },
   { ...base, id: 'legacy', memory_type: 'casual_conversation', tags: ['cross_character', 'dialogue', 'topic_summary'], content: 'Vivian 和我聊天：她说：你好；我回复她：你好', metadata: { record_kind: 'internal' } },
   { ...base, id: 'empty-checkpoint', memory_type: 'session_summary', content: '', metadata: { record_kind: 'session_summary', summary_status: 'no_content' } },
@@ -62,6 +62,10 @@ for (const layer of ['facts']) {
   assert.equal(html.includes('memory-action-text'), false);
   assert.equal(html.includes('Vivian 和我聊天'), false);
   assert.match(html, /查看原始会话/);
+  assert.match(html, /原计划日期已过，结果未确认/);
+  assert.match(html, /<time>2024\/12\/30/);
+  assert.match(html, /用户曾计划于2024-12-31下午见面/);
+  assert.match(html, /明天见/);
   assert.equal((html.match(/class="memory-entry memory-entry-/g) ?? []).length, 1);
 }
 assert.equal(page('episodes').includes('约好明天再见（时间待定）'), false);
@@ -165,3 +169,10 @@ const companionHtml=render(['facts','',companionFacts,[],[],new Set(),'','','',f
 assert.match(companionHtml,/DeepSeek/);assert.match(companionHtml,/Claude/);
 assert.match(companionHtml,/deepseek preference/);assert.match(companionHtml,/claude preference/);
 console.log('New companion facts: original content and correct role attribution render together.');
+
+const topic = { id: 'interview', subject: '面试进展', owner: 'vivian', turns: 3, updated: 1000, muted: true, status: 'closed' };
+const topicPage = render(['topics', '', [], [], [], new Set(), '', '', '', false, '', new Set(), null,
+  [topic], { interview: [{ id: 'm1', content: '通过第一轮面试' }] }]);
+assert.match(topicPage, /面试进展/);
+assert.match(topicPage, /不主动提及/);
+assert.match(topicPage, /通过第一轮面试/);

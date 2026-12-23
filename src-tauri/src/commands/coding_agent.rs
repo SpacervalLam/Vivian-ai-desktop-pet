@@ -24,6 +24,8 @@ pub struct CodingFileNode {
     pub children: Vec<CodingFileNode>,
 }
 
+const TREE_EXCLUSIONS: &[&str] = &[".git", "node_modules", "target", "dist", ".venv", "__pycache__", ".next"];
+
 /// 遍历目录构建文件树（与 list_dir 工具同规则：目录优先、跳过依赖目录）。
 fn build_file_tree(dir: &std::path::Path, depth: usize) -> Vec<CodingFileNode> {
     if depth == 0 {
@@ -34,12 +36,11 @@ fn build_file_tree(dir: &std::path::Path, depth: usize) -> Vec<CodingFileNode> {
     };
     let mut items: Vec<_> = entries.flatten().collect();
     items.sort_by_key(|e| (e.path().is_file(), e.file_name()));
-    let skip: &[&str] = &[".git", "node_modules", "target", "dist", ".venv", "__pycache__", ".next"];
     let mut nodes = Vec::new();
     for entry in items {
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = entry.path().is_dir();
-        if is_dir && skip.contains(&name.as_str()) {
+        if is_dir && TREE_EXCLUSIONS.contains(&name.as_str()) {
             continue;
         }
         nodes.push(CodingFileNode {
@@ -66,9 +67,52 @@ pub fn coding_list_dir_tree(
     Ok(build_file_tree(dir, depth))
 }
 
+/// Flat paths for both the file picker and @. Git applies project ignore rules;
+/// plain folders use the tree's exclusions without the display depth limit.
+#[tauri::command]
+pub async fn coding_workspace_files(directory: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = std::path::Path::new(&directory);
+        if !root.is_dir() { return Err(format!("目录不存在: {directory}")); }
+        let mut files = Vec::new();
+        if let Ok(list) = super::git::run_git(&directory, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."]) {
+            files.extend(list.split_terminator('\0').filter(|path| {
+                !path.is_empty() && !path.ends_with('/') && !path.starts_with("../")
+            }).map(str::to_owned));
+        } else {
+            let mut folders = vec![root.to_path_buf()];
+            while let Some(dir) = folders.pop() {
+                let entries = match std::fs::read_dir(&dir) {
+                    Ok(entries) => entries,
+                    Err(error) if dir == root => return Err(error.to_string()),
+                    Err(_) => continue,
+                };
+                for entry in entries.flatten() {
+                    let Ok(kind) = entry.file_type() else { continue };
+                    if kind.is_dir() {
+                        if !TREE_EXCLUSIONS.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                            folders.push(entry.path());
+                        }
+                    } else if kind.is_file() {
+                        if let Ok(relative) = entry.path().strip_prefix(root) {
+                            files.push(relative.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+        }
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
+    }).await.map_err(|e| e.to_string())?
+}
+
+mod preview_file;
+
 /// 文件预览读取结果。
 #[derive(Debug, Clone, Serialize)]
 pub struct CodingFileRead {
+    pub revision: Option<String>,
     pub path: String,
     pub name: String,
     /// text / image / pdf / office / binary
@@ -92,7 +136,12 @@ const FILE_PREVIEW_MAX_LINES: usize = 3000;
 /// - 图片 / PDF：只返回路径与类型，前端用 `convertFileSrc` / 内嵌方式渲染
 /// - 其它二进制：仅返回类型与大小
 #[tauri::command]
-pub fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
+pub async fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
+    tokio::task::spawn_blocking(move || read_preview(path))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn read_preview(path: String) -> Result<CodingFileRead, String> {
     let p = std::path::Path::new(&path);
     if !p.is_file() {
         return Err(format!("文件不存在: {path}"));
@@ -113,11 +162,11 @@ pub fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
     // 图片：直接给路径（前端 convertFileSrc 渲染）
     const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"];
     if IMAGE_EXTS.contains(&ext.as_str()) {
-        return Ok(CodingFileRead { path, name, kind: "image".into(), content: None, size, total_lines: None, truncated: false });
+        return Ok(CodingFileRead { revision: None, path, name, kind: "image".into(), content: None, size, total_lines: None, truncated: false });
     }
     // PDF：内嵌 iframe 渲染
     if ext == "pdf" {
-        return Ok(CodingFileRead { path, name, kind: "pdf".into(), content: None, size, total_lines: None, truncated: false });
+        return Ok(CodingFileRead { revision: None, path, name, kind: "pdf".into(), content: None, size, total_lines: None, truncated: false });
     }
 
     // Office 文档：**不能**落进下面的文本读取分支。
@@ -132,7 +181,7 @@ pub fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
         "odt", "ods", "odp", "odg", "wps", "wpt", "et", "ett", "dps", "dpt",
     ];
     if OFFICE_EXTS.contains(&ext.as_str()) {
-        return Ok(CodingFileRead { path, name, kind: "office".into(), content: None, size, total_lines: None, truncated: false });
+        return Ok(CodingFileRead { revision: None, path, name, kind: "office".into(), content: None, size, total_lines: None, truncated: false });
     }
 
     // 其余一律尝试按文本读取（编码检测兜底）；纯二进制（如 exe/dll/zip）会读到乱码，
@@ -143,13 +192,10 @@ pub fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
         "mov", "avi", "mkv", "mp3", "wav", "flac", "woff", "woff2", "ttf", "otf", "wasm",
     ];
     if BINARY_EXTS.contains(&ext.as_str()) {
-        return Ok(CodingFileRead { path, name, kind: "binary".into(), content: None, size, total_lines: None, truncated: false });
+        return Ok(CodingFileRead { revision: None, path, name, kind: "binary".into(), content: None, size, total_lines: None, truncated: false });
     }
 
-    // 文本读取（复用 chat 侧的编码检测），统一换行符后按行截断
-    let text = crate::commands::chat::read_text_with_encoding_detection(p)
-        .map_err(|e| format!("读取文件失败: {e}"))?;
-    let text = text.replace("\r\n", "\n");
+    let (text, revision) = preview_file::read(p)?;
     let total_lines = text.split('\n').count();
     let truncated = total_lines > FILE_PREVIEW_MAX_LINES;
     let content = if truncated {
@@ -161,6 +207,7 @@ pub fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
         text
     };
     Ok(CodingFileRead {
+        revision: Some(revision),
         path,
         name,
         kind: "text".into(),
@@ -175,34 +222,19 @@ pub fn coding_read_file(path: String) -> Result<CodingFileRead, String> {
 ///
 /// 供预览页对超长文件「加载更多」续读；只传输请求的行，不整文件搬运。
 #[tauri::command]
-pub fn coding_read_file_lines(path: String, start: usize, count: usize) -> Result<Vec<String>, String> {
-    let p = std::path::Path::new(&path);
-    if !p.is_file() {
-        return Err(format!("文件不存在: {path}"));
-    }
-    let count = count.clamp(1, 10_000);
-    let text = crate::commands::chat::read_text_with_encoding_detection(p)
-        .map_err(|e| format!("读取文件失败: {e}"))?
-        .replace("\r\n", "\n");
-    let lines: Vec<&str> = text.split('\n').collect();
-    Ok(lines
-        .into_iter()
-        .skip(start)
-        .take(count)
-        .map(|s| s.to_string())
-        .collect())
+pub async fn coding_read_file_lines(
+    path: String, start: usize, count: usize, expected_revision: String,
+) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        preview_file::page(std::path::Path::new(&path), start, count, &expected_revision)
+    }).await.map_err(|e| e.to_string())?
 }
 
-/// 覆写一个文本文件（预览页编辑保存）。父目录不存在时自动创建。
+/// 保存已读取的预览版本。版本不匹配时保留磁盘内容，交给前端比较。
 #[tauri::command]
-pub fn coding_write_file(path: String, content: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if let Some(parent) = p.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败: {e}"))?;
-        }
-    }
-    std::fs::write(p, content.as_bytes()).map_err(|e| format!("写入文件失败: {e}"))
+pub async fn coding_write_file(path: String, content: String, expected_revision: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || preview_file::save(std::path::Path::new(&path), &content, &expected_revision))
+        .await.map_err(|e| e.to_string())?
 }
 
 /// 文件在系统文件管理器中定位选中，项目目录则直接打开。
@@ -385,8 +417,11 @@ pub async fn coding_new_session(
     state: State<'_, Arc<AppState>>,
     char_id: String,
     working_directory: String,
+    expected_workspace: Option<String>,
     mode: Option<String>,
     isolated: Option<bool>,
+    start_branch: Option<String>,
+    permission: Option<String>,
     reasoning_level: Option<String>,
 ) -> Result<CodingSession, String> {
     tracing::info!(
@@ -394,20 +429,38 @@ pub async fn coding_new_session(
         mode.as_deref().unwrap_or("standard")
     );
     let cfg = state.config.read().get_all();
+    // Resolve the configured folder once. A settings change during composition must
+    // not redirect a first message or create a worktree in an unseen directory.
+    if working_directory.trim().is_empty() {
+        if let Some(expected) = expected_workspace.as_deref() {
+            let current = crate::utils::workspace::default_workspace(cfg.default_workspace.as_deref())?;
+            if current != std::path::Path::new(expected) {
+                return Err("默认工作区已更改，请重新确认目录后发送".into());
+            }
+        }
+    }
     let working_directory = crate::utils::workspace::resolve_workspace(
         &working_directory, cfg.default_workspace.as_deref())?;
+    if let Some(value) = permission.as_deref() {
+        if !crate::brain::coding_agent::CODING_PERMISSIONS.contains(&value) {
+            return Err(format!("未知权限: {value}"));
+        }
+    }
+    if start_branch.is_some() && !isolated.unwrap_or(false) {
+        return Err("仅隔离工作树可指定起始分支".into());
+    }
     let isolation = if isolated.unwrap_or(false) {
         let source = working_directory.clone();
-        Some(tokio::task::spawn_blocking(move || crate::brain::work_workspace::Isolation::create(&source))
+        Some(tokio::task::spawn_blocking(move || crate::brain::work_workspace::Isolation::create_from(&source, start_branch.as_deref()))
             .await.map_err(|error| error.to_string())??)
     } else { None };
     Ok(create_work_session(&char_id, &working_directory, mode.as_deref().unwrap_or("standard"),
-        isolation, &cfg, reasoning_level.as_deref()))
+        isolation, &cfg, reasoning_level.as_deref(), permission.as_deref()))
 }
 
 pub(crate) fn create_work_session(char_id: &str, working_directory: &str, mode: &str,
     isolation: Option<crate::brain::work_workspace::Isolation>, cfg: &crate::config::manager::AppConfig,
-    reasoning_level: Option<&str>) -> CodingSession {
+    reasoning_level: Option<&str>, permission: Option<&str>) -> CodingSession {
     let directory = isolation.as_ref().map(|item| item.directory.clone());
     let profile = cfg.work_models.iter().find(|entry| Some(&entry.id) == cfg.active_work_model.as_ref());
     let model = crate::brain::coding_agent::SessionModel {
@@ -416,7 +469,7 @@ pub(crate) fn create_work_session(char_id: &str, working_directory: &str, mode: 
             .keep_or_default(reasoning_level.unwrap_or("auto"))).unwrap_or("auto"),
         context_window: resolve_context_window(cfg, cfg.active_work_model.as_deref()),
     };
-    CODING_AGENT.create_session_in_workspace(char_id, directory.as_deref().unwrap_or(working_directory), mode, isolation, model)
+    CODING_AGENT.create_session_in_workspace(char_id, directory.as_deref().unwrap_or(working_directory), mode, isolation, model, permission)
 }
 
 #[tauri::command]
@@ -563,12 +616,6 @@ pub(crate) async fn coding_session_update(state: State<'_, Arc<AppState>>, sessi
 }
 
 #[tauri::command]
-pub fn coding_reconcile_effect(session_id: String, effect_id: String, note: String) -> Result<(), String> {
-    if !CODING_AGENT.has_session(&session_id) { return Err("会话不存在".into()); }
-    crate::brain::work_effects::reconcile(&session_id, &effect_id, &note)
-}
-
-#[tauri::command]
 pub fn coding_artifact_share_code(session_id: String) -> Result<String, String> {
     if !CODING_AGENT.has_session(&session_id) { return Err("会话不存在".into()); }
     Ok(crate::brain::work_artifacts::share_code(&session_id))
@@ -675,7 +722,7 @@ pub async fn coding_input_queue(
     id: Option<String>, message: Option<String>, images: Option<Vec<crate::brain::coding_agent::CodingImage>>,
     file_refs: Option<Vec<crate::brain::coding_agent::CodingFileRef>>,
 ) -> Result<crate::brain::coding_input_queue::InputQueue<crate::brain::coding_agent::PendingInput>, String> {
-    let routing = if matches!(action.as_str(), "add" | "resume" | "steer") {
+    let routing = if matches!(action.as_str(), "add" | "add_steering" | "resume" | "steer") {
         Some((state.model_router.read().clone().ok_or("模型路由未初始化（请先配置模型）")?,
             state.tool_system.clone(), state.config.read().get_all().tools.max_coding_rounds as usize))
     } else { None };

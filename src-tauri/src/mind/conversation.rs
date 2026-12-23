@@ -37,6 +37,8 @@ pub struct ThoughtSynthesisOutput {
     #[serde(default)] pub conversation_event_id: String,
     #[serde(default, deserialize_with = "parse_thread_updates")]
     pub thread_updates: Vec<super::thought_threads::ThreadUpdate>,
+    #[serde(default, deserialize_with = "super::scratchpad::parse_updates")]
+    pub scratchpad_updates: Vec<super::scratchpad::ScratchUpdate>,
     #[serde(default, deserialize_with = "super::peer_learning::parse_updates")]
     pub learning_updates: Vec<super::peer_learning::LearningUpdate>,
     #[serde(default, deserialize_with = "super::continuation::parse_request")]
@@ -159,6 +161,11 @@ impl ConversationOpportunities {
     }
     pub fn replace(&mut self, proposal: Option<ConversationOpportunity>) { self.pending = proposal; }
     /// Polling an unchanged scene does nothing. Edges request thought synthesis once.
+    pub(crate) fn needs_immediate_review(&self, scene: &ConversationScene) -> bool {
+        self.scene.as_ref().is_none_or(|prev| prev.user_present != scene.user_present
+            || prev.festival != scene.festival || prev.music != scene.music)
+    }
+
     pub fn observe_scene(&mut self, scene: ConversationScene, now: f64) -> bool {
         if !now.is_finite() { return false; }
         let previous = self.scene.replace(scene.clone());
@@ -248,6 +255,10 @@ impl ConversationOpportunities {
         self.prepared.retain(|(_, content)| content != text);
         self.prepared.push((proposal,text.to_owned()));
         if self.prepared.len() > 16 { self.prepared.remove(0); }
+    }
+    pub fn prepared_topic_event(&self, text: &str) -> Option<String> {
+        self.prepared.iter().find(|(proposal, content)| content == text && proposal.event_id.starts_with("topic:"))
+            .map(|(proposal, _)| proposal.event_id.clone())
     }
     pub fn prepared_personal_event(&self, text: &str) -> Option<String> {
         self.prepared.iter().find(|(proposal, content)| content == text && proposal.source == ConversationSource::ThoughtThread)

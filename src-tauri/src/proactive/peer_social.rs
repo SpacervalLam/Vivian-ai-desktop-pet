@@ -349,7 +349,7 @@ impl PeerSocialOrchestrator {
                     try_candidate(
                         PeerTriggerKind::DiscoveryShare,
                         disc.title.clone(),
-                        format!("{}：{}", disc.title, disc.takeaway),
+                        format!("你刚自己留意到的一点：{}", disc.takeaway),
                         aff,
                         Some(disc.id.clone()),
                     );

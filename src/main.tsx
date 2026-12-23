@@ -10,6 +10,7 @@ import { initializeOptionalResources } from './utils/optionalResources';
 
 const WINDOW_COMPONENTS = new Map<string, () => Promise<{ default: ComponentType }>>([
   ['screen_watch', () => import('./components/ScreenWatchWindow')],
+  ['desktop_guide', () => import('./components/DesktopGuideWindow')],
   ['screen_freeze', () => import('./components/ScreenFreezeWindow')],
   ['screen_selection', () => import('./components/ScreenSelectionWindow')],
   ['edge_menu', () => import('./components/EdgeMenuWindow')],
@@ -33,6 +34,7 @@ const LITE_I18N_VIEWS = new Set([
   'screen_selection',
   'screen_freeze',
   'screen_watch',
+  'desktop_guide',
   'reminders',
   'message_banner',
 ]);

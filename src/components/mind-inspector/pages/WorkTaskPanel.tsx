@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -56,49 +56,61 @@ const DOCK_ROWS = 5;
 const MANUAL_SELECTION_HOLD_MS = 8_000;
 const FOLLOW_PRIORITY = ['in_progress', 'needs_review', 'needs_input', 'done'];
 
-function useWorkTasks(sessionId: string | null) {
-  const [items, setItems] = useState<WorkTaskView[]>([]);
+/** One subscription and one snapshot for the dock, inline cards and details. */
+export function useWorkTasks(sessionId: string | null) {
+  const owner = useMemo(() => ({ sessionId, revision: 0, closed: false }), [sessionId]);
+  const [snapshot, setSnapshot] = useState<{ owner: typeof owner; items: WorkTaskView[] }>();
   const reload = useCallback(async () => {
-    if (!sessionId) {
-      setItems([]);
-      return;
-    }
+    if (!sessionId || owner.closed) return;
+    const revision = ++owner.revision;
     try {
-      setItems(await invoke<WorkTaskView[]>('work_task_list', { sessionId }));
-    } catch {
-      // 命令不可用时保持上一份投影，不放假数据充数。
-    }
-  }, [sessionId]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+      const incoming = await invoke<WorkTaskView[]>('work_task_list', { sessionId });
+      if (owner.closed || revision !== owner.revision) return;
+      setSnapshot(previous => {
+        // A change can arrive while the initial list request is in flight.
+        const items = new Map(incoming.filter(t => !t.session_id || t.session_id === sessionId).map(t => [t.job_id, t]));
+        if (previous?.owner === owner) for (const task of previous.items) {
+          const listed = items.get(task.job_id);
+          if (!listed || task.updated_at > listed.updated_at) items.set(task.job_id, task);
+        }
+        return { owner, items: [...items.values()] };
+      });
+    } catch { /* A failed refresh keeps only this session's previous projection. */ }
+  }, [sessionId, owner]);
 
   useEffect(() => {
     if (!sessionId) return;
+    owner.closed = false;
     let unlisten: UnlistenFn | undefined;
     let cancelled = false;
-    void listen<ChangedEvent>('work_task:changed', (event) => {
-      if (event.payload.session_id !== sessionId) return;
+    void listen<ChangedEvent>('work_task:changed', event => {
+      if (cancelled || event.payload.session_id !== sessionId) return;
       const job = event.payload.job;
-      setItems((prev) => {
-        const index = prev.findIndex((item) => item.job_id === job.job_id);
-        if (index < 0) return [...prev, job];
-        const next = prev.slice();
+      setSnapshot(previous => {
+        const items = previous?.owner === owner ? previous.items : [];
+        const index = items.findIndex(item => item.job_id === job.job_id);
+        if (index < 0) return { owner, items: [...items, job] };
+        if (items[index].updated_at > job.updated_at) return previous;
+        const next = items.slice();
         next[index] = job;
-        return next;
+        return { owner, items: next };
       });
-    }).then((fn) => {
+    }).then(fn => {
       if (cancelled) fn();
       else unlisten = fn;
-    });
+    }).catch(() => {}).finally(() => { if (!cancelled) void reload(); });
     return () => {
       cancelled = true;
+      owner.closed = true;
+      owner.revision++;
       unlisten?.();
     };
-  }, [sessionId]);
+  }, [sessionId, owner, reload]);
 
-  return { items, reload };
+  return useMemo(() => {
+    const items = snapshot?.owner === owner ? snapshot.items : [];
+    return { items, reload, sessionId, byId: new Map(items.map(item => [item.job_id, item])) };
+  }, [snapshot, owner, sessionId, reload]);
 }
 
 /**
@@ -259,8 +271,8 @@ export function WorkAttentionBar({
 /** composer 上方：本会话创建的任务，按创建顺序；折叠状态跨会话保留。 */
 const DISMISSED_KEY = 'vivian.workTaskDock.dismissed';
 
-export function WorkTaskDock({ sessionId }: { sessionId: string | null }) {
-  const { items, reload } = useWorkTasks(sessionId);
+export function WorkTaskDock({ tasks, onUnavailable }: { tasks: ReturnType<typeof useWorkTasks>; onUnavailable: () => void }) {
+  const { items, reload, sessionId } = tasks;
   const pick = useLabels();
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem('vivian.workTaskDock.collapsed') === '1',
@@ -283,9 +295,10 @@ export function WorkTaskDock({ sessionId }: { sessionId: string | null }) {
 
   const reveal = (jobId: string) => {
     // 消息内任务卡与任务坞读同一份投影，按 job_id 直接定位，不另建一套索引。
-    document
-      .querySelector(`[data-task-id="${jobId}"]`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const target = document.querySelector<HTMLElement>(`.codex-chat [data-task-id="${CSS.escape(jobId)}"]`);
+    if (!target) { onUnavailable(); return; }
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
   };
   const dismiss = (jobId: string) => {
     const next = [...dismissed, jobId].slice(-200);
@@ -359,40 +372,8 @@ export function WorkTaskDock({ sessionId }: { sessionId: string | null }) {
  * 不缓存结果正文。任务号由宿主生成的 `job_<n>` 文本里取出——工具结果是宿主
  * 写的，不依赖模型自述。
  */
-export function WorkTaskInlineCard({
-  sessionId,
-  jobId,
-}: {
-  sessionId: string | null;
-  jobId: string;
-}) {
+export function WorkTaskInlineCard({ task }: { task?: WorkTaskView }) {
   const pick = useLabels();
-  const [task, setTask] = useState<WorkTaskView | null>(null);
-
-  useEffect(() => {
-    if (!sessionId) return;
-    let alive = true;
-    void invoke<WorkTaskView[]>('work_task_list', { sessionId })
-      .then((items) => {
-        if (alive) setTask(items.find((item) => item.job_id === jobId) ?? null);
-      })
-      .catch(() => {
-        // 命令不可用时保持空白，不放占位假数据。
-      });
-    let unlisten: UnlistenFn | undefined;
-    void listen<ChangedEvent>('work_task:changed', (event) => {
-      if (event.payload.session_id !== sessionId || event.payload.job.job_id !== jobId) return;
-      setTask(event.payload.job);
-    }).then((fn) => {
-      if (alive) unlisten = fn;
-      else fn();
-    });
-    return () => {
-      alive = false;
-      unlisten?.();
-    };
-  }, [sessionId, jobId]);
-
   if (!task) return null;
   const waiting = task.bucket === 'needs_review' && task.accepted_revision !== task.result_revision;
   return (
@@ -400,6 +381,7 @@ export function WorkTaskInlineCard({
       className="work-task-inline"
       data-bucket={task.bucket}
       data-task-id={task.job_id}
+      tabIndex={-1}
       title={task.review_reason || task.deliverable || task.task}
     >
       <span className={`work-task-dot ${statusDot(task.bucket)}`} />
@@ -412,8 +394,8 @@ export function WorkTaskInlineCard({
 }
 
 /** 右栏常驻：四态分组、自动跟随、精确版本验收与打回。 */
-export function WorkTaskRail({ sessionId }: { sessionId: string | null }) {
-  const { items, reload } = useWorkTasks(sessionId);
+export function WorkTaskRail({ tasks }: { tasks: ReturnType<typeof useWorkTasks> }) {
+  const { items, reload, sessionId } = tasks;
   const pick = useLabels();
   const [bucket, setBucket] = useState('in_progress');
   const [openId, setOpenId] = useState<string | null>(null);

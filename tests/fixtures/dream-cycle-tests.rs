@@ -84,7 +84,7 @@ async fn dream_precedes_diary_and_one_date_is_idempotent() {
     assert_eq!(*work.log.lock(), ["dream:2026-10-26", "diary:2026-10-26"]);
     cycle.run(date(), "tool", &work).await.unwrap();
     assert_eq!(work.log.lock().len(), 2);
-    assert!(cycle.pending_date(i64::MAX).unwrap().is_none());
+    assert!(cycle.pending_dates(i64::MAX).unwrap().first().copied().is_none());
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
         0,
@@ -135,7 +135,7 @@ async fn saved_diary_recovers_a_crash_before_checkpoint_cleanup() {
     assert!(cycle.run(date(), "manual", &work).await.is_err());
     cycle.run(date(), "auto", &work).await.unwrap();
     assert_eq!(work.log.lock().len(), 2);
-    assert!(cycle.pending_date(i64::MAX).unwrap().is_none());
+    assert!(cycle.pending_dates(i64::MAX).unwrap().first().copied().is_none());
 }
 
 #[tokio::test]
@@ -195,7 +195,7 @@ async fn a_dream_timeout_retains_progress_and_releases_the_gate() {
     let error = cycle.run(date(), "manual", &work).await.unwrap_err();
     assert!(error.to_string().contains("超时"));
     assert!(work.saved.lock().is_none());
-    assert!(cycle.pending_date(i64::MAX).unwrap().is_some());
+    assert!(cycle.pending_dates(i64::MAX).unwrap().first().copied().is_some());
     work.block.store(false, Ordering::Relaxed);
     cycle.run(date(), "manual", &work).await.unwrap();
 }
@@ -225,11 +225,11 @@ async fn pending_cycles_resume_their_original_date_after_midnight() {
         .run(date().succ_opt().unwrap(), "manual", &work)
         .await
         .is_err());
-    assert_eq!(cycle.pending_date(i64::MAX).unwrap(), Some(date()));
+    assert_eq!(cycle.pending_dates(i64::MAX).unwrap().first().copied(), Some(date()));
     work.fail_diary.store(false, Ordering::Relaxed);
     let entry = cycle.run(date(), "manual", &work).await.unwrap();
     assert_eq!(entry.date, date().to_string());
-    assert_eq!(cycle.pending_date(i64::MAX).unwrap(), date().succ_opt());
+    assert_eq!(cycle.pending_dates(i64::MAX).unwrap().first().copied(), date().succ_opt());
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn requesting_catch_up_only_creates_a_candidate_without_writing_a_diary() {
     cycle.request(date()).unwrap();
     cycle.request(date()).unwrap();
     assert_eq!(
-        cycle.pending_date(chrono::Utc::now().timestamp()).unwrap(),
+        cycle.pending_dates(chrono::Utc::now().timestamp()).unwrap().first().copied(),
         Some(date())
     );
     let checkpoint: serde_json::Value = serde_json::from_str(
@@ -256,7 +256,7 @@ fn corrupt_old_progress_does_not_starve_a_healthy_newer_request() {
     let cycle = DiaryCycle::new(dir.path().into());
     std::fs::write(dir.path().join(format!("{}.json", date())), "bad json").unwrap();
     cycle.request(date().succ_opt().unwrap()).unwrap();
-    assert_eq!(cycle.pending_date(i64::MAX).unwrap(), date().succ_opt());
+    assert_eq!(cycle.pending_dates(i64::MAX).unwrap().first().copied(), date().succ_opt());
 }
 
 fn gate_fixture(material: usize) -> (tempfile::TempDir, crate::brain::Brain) {

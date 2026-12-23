@@ -145,7 +145,8 @@ where
                 return Ok(value);
             }
             Err(error) => {
-                if attempt == 2 || classify_error(&error) == ErrorCategory::Permanent {
+                if attempt == 2 || super::compatibility::probing()
+                    || classify_error(&error) == ErrorCategory::Permanent {
                     guard.failure(&error);
                     return Err(error);
                 }
@@ -291,7 +292,7 @@ pub fn may_failover(error: &VivianError) -> bool {
         return false;
     }
     // A new route shares the same work-step deadline and attempt limit.
-    !caller_error(error)
+    (!caller_error(error) || super::compatibility::can_failover(error))
         && !super::base::ProviderCallOptions::current()
             .request_budget
             .is_some_and(|budget| budget.exhausted())

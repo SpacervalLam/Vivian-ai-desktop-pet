@@ -51,6 +51,7 @@ mod continuity_tests;
 pub mod goal;
 pub mod mind;
 pub mod reasoning_trace;
+pub mod scratchpad;
 pub mod temporal_context;
 pub mod thought_synthesis;
 pub mod thought_threads;

@@ -28,7 +28,8 @@ const server = createServer(async (request, response) => {
     const messages = !cursor ? [{ role: 'assistant', content: '文件已交付。', timestamp: createdAt + 10 }]
       : followup && cursor === '1.first' ? [{ role: 'notice', content: '收到新的状态更新。', timestamp: createdAt + 20 }] : [];
     return json({ ...session, messages, reset: !cursor, cursor: followup ? '2.second' : '1.first', artifacts: files,
-      work_todos: [], pending_approvals: approvalPending ? [{ request_id: 31, tool: 'write_file' }] : [], pending_effects: [],
+      work_todos: [], pending_approvals: approvalPending ? [{ request_id: 31, tool: 'write_file' }] : [],
+      resume_available: true, pending_effects: [{ active: false, tool: 'run_command', call_id: 'legacy' }],
       deliveries: [{ id: 'delivery-version-2', artifact_ids: ['latest'], result: { summary: '报告第二版', remaining_work: [],
         verification: [{ tool: 'run_command', tool_call_id: 'verified-check-2' }] } }],
       jobs: reviewPending ? [{ job_id: 'job_1', task: '整理报告', label: '待验收', bucket: 'needs_review', needs_you: true, result_revision: 2 }] : [],
@@ -83,6 +84,8 @@ try {
   const code = page.getByLabel('本会话下载码');
   const latest = page.getByRole('button', { name: '下载 报告.txt', exact: true });
   await expect(page.locator('#workTranscript')).toHaveText(/文件已交付/);
+  await expect(page.locator('#workMeta [data-mobile-action="resume-work"]')).toBeVisible();
+  await expect(page.locator('#workAttention')).toBeHidden();
   await expect(page.getByText('历史版本（1）')).toBeVisible();
   await expect(auth).toBeHidden();
   await latest.click();
@@ -130,6 +133,34 @@ try {
   await page.getByRole('button', { name: '打回修改' }).click();
   await expect(page.locator('#workAttention')).toBeHidden();
   assert.deepEqual(reviewed, [{ action: 'revise', note: '核对第二节的数字', revision: 2 }]);
+  await page.evaluate(() => window.showConfirmModal({
+    request_id: 99, tool: 'plan_task', reason: '复核交付', arguments: {
+      steps: [{ description: '核对第二节', tool_hint: 'read_file' }, { description: '整理结论' }],
+    },
+  }));
+  await expect(page.locator('#confirmArguments')).toBeVisible();
+  await expect(page.locator('#confirmArguments')).toHaveText(/1. 核对第二节 · read_file\s+2. 整理结论/);
+  await expect(page.locator('#confirmAlways')).toBeHidden();
+  await expect(page.locator('#confirmModal .actions button:visible')).toHaveCount(2);
+  await page.evaluate(() => window.showConfirmModal({
+    request_id: 100, tool: 'computer_action', arguments: { action: 'scroll' }, allow_always_scope: 'session',
+  }));
+  await expect(page.locator('#confirmAlways')).toBeVisible();
+  await expect(page.locator('#confirmAlways')).toHaveText('本会话允许此窗口滚动');
+  for (const scope of ['task', 'once']) {
+    await page.evaluate(scope => window.showConfirmModal({
+      request_id: 102, tool: 'computer_action', arguments: { action: 'click' }, allow_always_scope: scope,
+    }), scope);
+    if (scope === 'task') {
+      await expect(page.locator('#confirmAlways')).toHaveText('本任务允许此窗口常规点击和输入');
+    } else {
+      await expect(page.locator('#confirmAlways')).toBeHidden();
+    }
+  }
+  await page.evaluate(() => window.showConfirmModal({
+    request_id: 101, tool: 'take_screenshot', arguments: { save: true }, allow_always_scope: 'session',
+  }));
+  await expect(page.locator('#confirmAlways')).toHaveText('本会话允许');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   console.log('Mobile work UI: versions, periodic updates, download codes and scoped approval passed.');
 } finally {

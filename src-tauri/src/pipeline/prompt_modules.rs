@@ -48,6 +48,7 @@ pub fn tone_rule(lang: &str, base: &str) -> &'static str {
             "companion_post_history" => include_str!("../../prompts/framework/companion_post_history.en.md"),
             "companion_agreements" => include_str!("../../prompts/framework/companion_agreements.en.md"),
             "search_triggers" => include_str!("../../prompts/framework/search_triggers.en.md"),
+            "schedule_guess" => include_str!("../../prompts/framework/schedule_guess.en.md"),
             "conversation_focus" => include_str!("../../prompts/framework/conversation_focus.en.md"),
             "first_contact" => include_str!("../../prompts/framework/first_contact.en.md"),
             "proactive_companionship" => include_str!("../../prompts/framework/proactive_companionship.en.md"),
@@ -65,6 +66,7 @@ pub fn tone_rule(lang: &str, base: &str) -> &'static str {
             "companion_post_history" => include_str!("../../prompts/framework/companion_post_history.ja.md"),
             "companion_agreements" => include_str!("../../prompts/framework/companion_agreements.ja.md"),
             "search_triggers" => include_str!("../../prompts/framework/search_triggers.ja.md"),
+            "schedule_guess" => include_str!("../../prompts/framework/schedule_guess.ja.md"),
             "conversation_focus" => include_str!("../../prompts/framework/conversation_focus.ja.md"),
             "first_contact" => include_str!("../../prompts/framework/first_contact.ja.md"),
             "proactive_companionship" => include_str!("../../prompts/framework/proactive_companionship.ja.md"),
@@ -82,6 +84,7 @@ pub fn tone_rule(lang: &str, base: &str) -> &'static str {
             "companion_post_history" => include_str!("../../prompts/framework/companion_post_history.zh.md"),
             "companion_agreements" => include_str!("../../prompts/framework/companion_agreements.zh.md"),
             "search_triggers" => include_str!("../../prompts/framework/search_triggers.zh.md"),
+            "schedule_guess" => include_str!("../../prompts/framework/schedule_guess.zh.md"),
             "conversation_focus" => include_str!("../../prompts/framework/conversation_focus.zh.md"),
             "first_contact" => include_str!("../../prompts/framework/first_contact.zh.md"),
             "proactive_companionship" => include_str!("../../prompts/framework/proactive_companionship.zh.md"),
@@ -820,7 +823,7 @@ pub fn build_notebook_persona_brief_all(lang: &str) -> String {
 ///
 /// 顶部注入 PERSONA_LOAD 硬约束标志，让精简路径同样遵守角色的服务话术红线；
 /// 语言标志与语言指令按界面语言（lang）动态生成，不固定为中文。
-fn character_voice_guide(char_id: &str, section: &str, lang: &str) -> Option<String> {
+pub(super) fn character_voice_guide(char_id: &str, section: &str, lang: &str) -> Option<String> {
     let lang_norm = normalize_lang(lang);
     serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "voice_guides.json"))
         .ok()
@@ -997,8 +1000,6 @@ pub struct PromptParts {
     pub shared_world_section: Option<String>,
     /// 社交状态段落（可选，由 SocialStateEngine 提供，三方关系数值快照）
     pub social_state_section: Option<String>,
-    /// Worldbook 背景知识段落（按用户输入关键词触发，无命中时为 None）
-    pub worldbook_block: Option<String>,
     /// 工具描述文本（None 时使用默认工具列表）
     pub tools: Option<String>,
     /// 延迟工具索引（`<available-deferred-tools>`，仅名称）。
@@ -1144,6 +1145,8 @@ pub struct PromptParts {
     /// 模型会照着一段用不上的说明组织回答，或凭空声称自己做过。
     /// 空集表示「本轮没有任何工具」，不是「未知」。
     pub available_tool_names: Vec<String>,
+    /// Discovery may remain available when network access is disabled.
+    pub can_discover_web_search: bool,
     /// 本轮是否与持续约定 / 待办维护相关。
     ///
     /// 由 `agreement_context_relevant` 判定（记忆里带约定记录、或本轮话在
@@ -1594,7 +1597,7 @@ mod tests {
         let baseline = PromptParts {
             model_context_window: Some(131_072),
             user_level: 2,
-            task_type: crate::providers::base::TASK_COMPANION.to_string(),
+            task_type: crate::providers::base::TASK_DIALOGUE.to_string(),
             ..Default::default()
         };
         // window/2 × level2(100%) × chat(100%) = 65_536。

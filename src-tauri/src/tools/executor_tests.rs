@@ -632,3 +632,51 @@ async fn external_file_reads_can_be_confirmed_without_granting_external_writes()
     }
     assert_eq!(std::fs::read_to_string(external.join("outside.md")).unwrap(), "external marker");
 }
+
+#[tokio::test]
+async fn work_agent_read_file_allows_larger_page_than_companion_without_truncating() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.txt");
+    let body = "A".repeat(5_000);
+    std::fs::write(&file, &body).unwrap();
+    let system = ToolSystem::new();
+    system.register_tool(Arc::new(crate::tools::builtin::file_tools::ReadFileTool::new()));
+
+    let work_ctx = ToolUseContext::default()
+        .with_working_directory(dir.path().to_string_lossy())
+        .with_agent_kind("work");
+    let work_res = execute_tool_use("read_file", json!({"path": "report.txt", "max_chars": 6000}), &system, &work_ctx, None).await;
+    assert!(work_res.success, "{work_res:?}");
+    let work_page = &work_res.data.as_ref().unwrap()["data"];
+    assert_eq!(work_page["returned_chars"], 5_000);
+    assert_eq!(work_page["truncated"], false);
+    assert_eq!(work_page["content"].as_str().unwrap().len(), 5_000);
+
+    let companion_ctx = ToolUseContext::default()
+        .with_working_directory(dir.path().to_string_lossy());
+    let companion_res = execute_tool_use("read_file", json!({"path": "report.txt", "max_chars": 6000}), &system, &companion_ctx, None).await;
+    assert!(companion_res.success, "{companion_res:?}");
+    let companion_page = &companion_res.data.as_ref().unwrap()["data"];
+    assert_eq!(companion_page["returned_chars"], 1_800);
+    assert_eq!(companion_page["truncated"], true);
+}
+
+#[tokio::test]
+async fn legacy_aliases_apply_the_intended_action_before_caching_and_execution() {
+    let system = ToolSystem::new();
+    let mut probe = Probe::new();
+    probe.name = "team";
+    let count = probe.calls.clone();
+    system.register_tool(Arc::new(probe));
+    assert!(system.register_alias("interrupt_agent", "team"));
+    assert!(system.register_alias("wait_agent", "team"));
+    let ctx = ToolUseContext::default();
+    for (name, action) in [("interrupt_agent", "interrupt"), ("wait_agent", "wait")] {
+        let result = execute_tool_use(name, json!({"job_id":"job"}), &system, &ctx, None).await;
+        assert!(result.success, "{result:?}");
+        assert_eq!(result.data.unwrap()["args"]["action"], action);
+    }
+    let conflict = execute_tool_use("interrupt_agent", json!({"job_id":"job","action":"wait"}), &system, &ctx, None).await;
+    assert_eq!(conflict.error.as_deref(), Some("InvalidAction"));
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+}

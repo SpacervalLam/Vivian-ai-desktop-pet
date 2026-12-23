@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use tauri::State;
 
 use crate::state::AppState;
-use crate::tools::registry::{is_tool_locked, tool_scope, AgentSide};
+use crate::tools::registry::{is_tool_locked, registered_scope, AgentSide};
 
 /// List all registered tools
 ///
@@ -28,6 +28,10 @@ pub fn list_tools(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
         .iter()
         .map(|t| {
             let name = t.name();
+            use crate::tools::types::AgentAccessLevel as Level;
+            let policy = [Level::ReadOnly, Level::FsRead, Level::FsWrite, Level::FullControl]
+                .map(|level| (level.as_str(), crate::tools::permission::companion_policy(t.as_ref(), level)))
+                .into_iter().collect::<std::collections::BTreeMap<_, _>>();
             json!({
                 "name": name,
                 "description": t.description_in(normalized),
@@ -35,9 +39,14 @@ pub fn list_tools(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
                 "is_read_only": t.is_read_only(),
                 "is_cacheable": t.is_cacheable(),
                 "risk": t.risk().as_str(),
+                "companion_policy": policy,
                 "category": t.category(),
                 "is_custom": t.is_custom(),
-                "scope": tool_scope(name).as_str(),
+                "scope": registered_scope(t.as_ref()).as_str(),
+                "disabled_keys": {
+                    "companion": tool_system.disabled_keys(name, AgentSide::Companion),
+                    "work": tool_system.disabled_keys(name, AgentSide::Work),
+                },
                 "companion_enabled": !tool_system.is_tool_disabled(name, AgentSide::Companion),
                 "work_enabled": !tool_system.is_tool_disabled(name, AgentSide::Work),
                 "companion_locked": is_tool_locked(name, AgentSide::Companion),
@@ -132,24 +141,19 @@ pub fn respond_question(question_id: u64, answer: String) -> Result<bool, String
     Ok(resolved)
 }
 
-/// 用户对 `plan_task` 计划的批准/否决决定。
-///
-/// 后端 emit `plan:created` 事件后，前端弹确认框；用户选择后调用本命令，
-/// 携带 plan_id 与 decision（approve / reject），计划状态据此迁移。
+/// Compatibility entry point for clients deciding by plan ID.
 #[tauri::command]
-pub fn plan_decision(plan_id: String, decision: String) -> Result<bool, String> {
-    use crate::brain::plan_mode::PlanService;
-    use once_cell::sync::Lazy;
-    static SVC: Lazy<PlanService> = Lazy::new(|| (*PlanService::new()).clone());
-    let ok = match decision.as_str() {
-        "approve" => SVC.approve(&plan_id),
-        "reject" => SVC.reject(&plan_id),
+pub fn plan_decision(state: State<'_, Arc<AppState>>, plan_id: String, decision: String) -> Result<bool, String> {
+    use crate::tools::confirmation::ConfirmationResponse;
+    let response = match decision.as_str() {
+        "approve" => ConfirmationResponse::AllowOnce,
+        "reject" => ConfirmationResponse::Deny,
         other => return Err(format!("无效的决策: {}", other)),
     };
-    if !ok {
-        tracing::warn!("[Command] 计划 {} 决策失败（可能已决定或不存在）", plan_id);
-    }
-    Ok(ok)
+    let registry = &state.tool_system.confirmation;
+    let request = registry.list_pending().into_iter().find(|request|
+        request.tool == "plan_task" && request.arguments["plan_id"].as_str() == Some(plan_id.as_str()));
+    Ok(request.is_some_and(|request| registry.resolve_request(request.request_id, response)))
 }
 
 // ===== MCP server 管理 =====

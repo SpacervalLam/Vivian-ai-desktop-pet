@@ -574,6 +574,10 @@ impl BaseProvider for OpenAiResponsesProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "openai_responses"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

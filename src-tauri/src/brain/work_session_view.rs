@@ -71,10 +71,6 @@ impl<M> Update<M> {
     ) -> Result<(), String> {
         let approvals: Vec<_> = confirmations.list_for_session(Some(session)).into_iter()
             .map(|item| json!({"request_id":item.request_id,"tool":item.tool,"risk_level":item.risk_level})).collect();
-        let pending_effects: Vec<_> = super::work_effects::pending(session)?.into_iter()
-            .filter(|receipt| receipt.phase == super::work_effects::Phase::Dispatched)
-            .map(|receipt| json!({"active":super::work_effects::is_active(session,&receipt.id),
-                "id":receipt.id,"call_id":receipt.call_id,"tool":receipt.tool,"target":receipt.target})).collect();
         let task = super::work_jobs::global_work_job_registry().foreground(session);
         self.state["artifacts"] = json!(super::work_artifacts::list(session)?);
         self.state["deliveries"] = json!(super::work_artifacts::list_deliveries(session)?);
@@ -82,7 +78,6 @@ impl<M> Update<M> {
             .iter().map(|job| job.summary()).collect::<Vec<_>>());
         self.state["pending_approvals"] = json!(approvals);
         self.state["interrupted_approvals"] = json!(super::work_effects::interrupted_approvals(Some(session))?);
-        self.state["pending_effects"] = json!(pending_effects);
         self.state["pending_question"] =
             json!(super::work_question::global_work_question_registry().pending_for(session));
         self.state["task_result"] = json!(task.and_then(|task| task.result).map(|result|

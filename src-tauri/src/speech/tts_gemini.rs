@@ -254,10 +254,18 @@ impl TtsBackend for GeminiTtsBackend {
         let raw_text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             let preview: String = raw_text.chars().take(300).collect();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &url,
+                "gemini-tts",
+                "tts",
+                status.as_u16(),
+                &raw_text,
+            );
             return Err(VivianError::Speech(format!(
                 "Gemini TTS HTTP {status}: {preview}"
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&url, "gemini-tts");
 
         let value: Value = serde_json::from_str(&raw_text)
             .map_err(|e| VivianError::Speech(format!("Gemini TTS JSON 解析失败: {e}")))?;

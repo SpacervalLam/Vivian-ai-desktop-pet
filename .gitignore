@@ -39,6 +39,9 @@ src-tauri/assets_enc/
 src-tauri/asset_key.bin
 src-tauri/vivian.bundle.enc
 src-tauri/vivian.bundle.index.json
+src-tauri/msix/.dev-cert/
+*.pfx
+*.p12
 
 # 临时文件与缓存
 tmp/
@@ -79,6 +82,8 @@ __pycache__/
 !/scripts/audit-rust-size.mjs
 !/scripts/audit-chibi-palette.mjs
 !/scripts/package-small.mjs
+!/scripts/package-compatibility.mjs
+!/scripts/package-msix.ps1
 !/scripts/package-apartment.mjs
 !/scripts/run-tests.mjs
 !/scripts/run-rust-tests.mjs
@@ -91,6 +96,7 @@ __pycache__/
 !/scripts/prompt-reply-evaluation.mjs
 !/scripts/prompt-eval-support.mjs
 !/scripts/production-prompt-requests.mjs
+!/scripts/compare-companion-context.mjs
 !/scripts/audit-companion-dialogue.mjs
 !/scripts/*.test.mjs
 !/scripts/*.test.ts

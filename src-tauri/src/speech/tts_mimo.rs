@@ -138,9 +138,11 @@ impl TtsBackend for MimoBackend {
             },
         });
 
+        let endpoint = Self::endpoint(config);
+        let model = Self::model(config);
         let client = crate::network::http_client::get_global_client();
         let response = client
-            .post(Self::endpoint(config))
+            .post(&endpoint)
             .header("Content-Type", "application/json")
             .header("api-key", api_key)
             .json(&body)
@@ -150,17 +152,20 @@ impl TtsBackend for MimoBackend {
 
         let status = response.status();
         if !status.is_success() {
-            let preview: String = response
-                .text()
-                .await
-                .unwrap_or_default()
-                .chars()
-                .take(200)
-                .collect();
+            let raw_body = response.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &endpoint,
+                &model,
+                "tts",
+                status.as_u16(),
+                &raw_body,
+            );
+            let preview: String = raw_body.chars().take(200).collect();
             return Err(VivianError::Speech(format!(
                 "MiMo TTS 合成失败 ({status}): {preview}"
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&endpoint, &model);
 
         let data: serde_json::Value = response
             .json()

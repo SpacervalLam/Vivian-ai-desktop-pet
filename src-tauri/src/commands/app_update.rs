@@ -73,13 +73,13 @@ pub enum ManualUpdateReason {
     MissingUpdatePackage,
 }
 
-fn require_settings(window: &WebviewWindow) -> Result<(), String> {
+pub(super) fn require_settings(window: &WebviewWindow) -> Result<(), String> {
     (window.label() == "config")
         .then_some(())
         .ok_or_else(|| "App updates are available in Settings".to_owned())
 }
 
-fn configured_key() -> Option<&'static str> {
+pub(super) fn configured_key() -> Option<&'static str> {
     UPDATE_PUBLIC_KEY
         .map(str::trim)
         .filter(|key| !key.is_empty())
@@ -136,14 +136,18 @@ pub(super) fn github_client() -> Result<Client> {
         .build()?)
 }
 
-fn verified_release(bytes: &[u8], key: &str) -> Result<Release> {
+pub(super) fn verified_manifest(bytes: &[u8], key: &str) -> Result<String> {
     let envelope: SignedManifest =
         serde_json::from_slice(bytes).context("Invalid update manifest")?;
     let key = PublicKey::decode(&String::from_utf8(STANDARD.decode(key)?)?)?;
     let signature = Signature::decode(&String::from_utf8(STANDARD.decode(envelope.signature)?)?)?;
     key.verify(envelope.manifest.as_bytes(), &signature, false)
         .context("Update manifest signature verification failed")?;
-    let release: Release = serde_json::from_str(&envelope.manifest)?;
+    Ok(envelope.manifest)
+}
+
+fn verified_release(bytes: &[u8], key: &str) -> Result<Release> {
+    let release: Release = serde_json::from_str(&verified_manifest(bytes, key)?)?;
     ensure!(
         release.version.pre.is_empty() && release.version.build.is_empty(),
         "Invalid stable update version"

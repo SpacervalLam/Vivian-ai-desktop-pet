@@ -20,7 +20,7 @@ export default function useWorkInputQueue(sessionId: string | null) {
   const [state, setState] = useState<{ sessionId: string | null; queue: InputQueue; error: string }>({ sessionId: null, queue: empty, error: '' });
   const [, setPendingRevision] = useState(0);
   const pending = useRef(new Set<string>());
-  const retry = useRef<{ sessionId: string; serialized: string; id: string } | null>(null);
+  const retries = useRef(new Map<string, { serialized: string; id: string }>());
   const accept = useCallback((id: string, queue: InputQueue) => {
     if (active.current !== id) return;
     setState(previous => previous.sessionId === id && previous.queue.revision > queue.revision ? previous : { sessionId: id, queue, error: '' });
@@ -62,15 +62,16 @@ export default function useWorkInputQueue(sessionId: string | null) {
     finally { pending.current.delete(sessionId); setPendingRevision(value => value + 1); }
   }, [sessionId, accept, fail, t]);
 
-  const enqueue = useCallback(async (payload: InputPayload) => {
+  const enqueue = useCallback(async (payload: InputPayload, steer = false) => {
     if (!sessionId) throw new Error(t('workInput.noSession'));
-    const serialized = JSON.stringify(payload);
-    if (retry.current?.sessionId !== sessionId || retry.current.serialized !== serialized) {
-      retry.current = { sessionId, serialized, id: crypto.randomUUID() };
-    }
-    const attempt = retry.current;
-    await action('add', attempt.id, payload);
-    if (retry.current === attempt) retry.current = null;
+    if (pending.current.has(sessionId)) throw new Error(t('workInput.busy'));
+    const operation = steer ? 'add_steering' : 'add';
+    const serialized = JSON.stringify([operation, payload]);
+    const retry = retries.current.get(sessionId);
+    const attempt = retry?.serialized === serialized ? retry : { serialized, id: crypto.randomUUID() };
+    retries.current.set(sessionId, attempt);
+    await action(operation, attempt.id, payload);
+    if (retries.current.get(sessionId) === attempt) retries.current.delete(sessionId);
   }, [sessionId, action, t]);
 
   return { queue: state.sessionId === sessionId ? state.queue : empty,

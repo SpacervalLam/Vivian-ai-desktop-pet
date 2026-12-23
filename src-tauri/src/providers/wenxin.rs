@@ -378,6 +378,10 @@ impl BaseProvider for WenxinProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "wenxin"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

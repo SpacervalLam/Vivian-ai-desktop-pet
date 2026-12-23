@@ -207,10 +207,20 @@ impl ElevenLabsBackend {
         let status = resp.status();
         if !status.is_success() {
             let preview = error_preview(resp).await;
+            let endpoint = Self::base_url(config);
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &endpoint,
+                voice_id,
+                "tts",
+                status.as_u16(),
+                &preview,
+            );
             return Err(VivianError::Speech(format!(
                 "ElevenLabs 合成失败 ({status}): {preview}"
             )));
         }
+        let endpoint = Self::base_url(config);
+        crate::providers::quota_alerts::clear_service_alert_global(&endpoint, voice_id);
 
         let audio = resp
             .bytes()
@@ -252,10 +262,20 @@ impl ElevenLabsBackend {
         let status = resp.status();
         if !status.is_success() {
             let preview = error_preview(resp).await;
+            let endpoint = Self::base_url(config);
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &endpoint,
+                voice_id,
+                "tts",
+                status.as_u16(),
+                &preview,
+            );
             return Err(VivianError::Speech(format!(
                 "ElevenLabs /with-timestamps 失败 ({status}): {preview}"
             )));
         }
+        let endpoint = Self::base_url(config);
+        crate::providers::quota_alerts::clear_service_alert_global(&endpoint, voice_id);
 
         let data: Value = resp
             .json()

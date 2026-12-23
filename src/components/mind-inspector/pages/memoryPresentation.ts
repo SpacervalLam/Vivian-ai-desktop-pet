@@ -14,6 +14,18 @@ export type MemoryRecord = {
 };
 
 export type Character = CharacterId;
+
+export function factEventLabel(item: MemoryRecord, now = new Date()) {
+  const state = item.metadata?.event_state;
+  if (state === 'completed') return 'records.memoryComplete';
+  if (state === 'cancelled') return 'records.memoryCancel';
+  if (state !== 'planned') return null;
+  const date = item.metadata?.event_date;
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0')].join('-');
+  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today
+    ? 'records.memoryPastPlan' : 'records.memoryPlanned';
+}
 import type { StickerRef } from '../../../types';
 /** 图片消息的展示信息：相对 `<user_data_dir>` 的路径 + 识图结果文本 */
 export type MemoryImage = { path?: string; description?: string };

@@ -20,6 +20,8 @@ await build({
 
       const started = Date.now();
       window.sent = [];
+      const todos = [];
+      window.approvals = [];
       window.calls = [];
       const queue = { revision: 0, paused: false, items: [], recent_ids: [] };
       let session;
@@ -42,6 +44,9 @@ await build({
       mockIPC((command, args) => {
         window.calls.push(command);
         switch (command) {
+          case 'list_todos': return { items: [...todos] };
+          case 'add_todo_item': todos.push({ ...args, completed: false, id: 'todo-1' }); return emit('todo:changed', {});
+          case 'confirm_tool_execution': window.approvals.push(args.action); return true;
           case 'coding_list_sessions': return session ? [session] : [];
           case 'coding_list_available_models': return showModels ? [
             { id: 'mock-model', name: 'Orion', reasoning: { levels: ['off', 'low', 'medium', 'high', 'xhigh'], default_level: 'medium' } },
@@ -106,7 +111,33 @@ await build({
       await i18next.changeLanguage(params.get('language') ?? 'en');
       if (params.has('dark')) document.documentElement.dataset.theme = 'dark';
       const { default: CodeAgentPage } = await import('./${source}/CodeAgentPageNew');
-      createRoot(document.getElementById('app')).render(<div className="mind-inspector-root is-work-page"><CodeAgentPage /></div>);
+      const { NavigationProvider } = await import('./${source}/../NavigationContext');
+      const { WorkDeliveryCard } = await import('./${source}/WorkDeliveryCard');
+      const { default: PlannerPage } = await import('./${source}/PlannerPage');
+      const { default: ConfirmToast } = await import('./src/components/ConfirmToast');
+      function Handoff() {
+        const [route, navigate] = React.useState({ activePage: 'delivery', pageParams: {} });
+        const value = React.useMemo(() => ({ ...route,
+          navigateTo: (activePage, pageParams) => navigate({activePage, pageParams}),
+          clearPageParams: () => navigate({ ...route, pageParams: {} }),
+          setHeaderExtra: () => {},
+        }), [route]);
+        return <NavigationProvider value={value}>
+          {route.activePage === 'code' ? <CodeAgentPage /> : route.activePage === 'planner' ? <PlannerPage /> :
+            <WorkDeliveryCard artifacts={[]} deliveries={[{ id: 'result', artifact_ids: [], result: {
+              summary: 'Test', artifacts: [], evidence: [], verification: [], remaining_work: ['Review changes'],
+            }}]} />}
+        </NavigationProvider>;
+      }
+      createRoot(document.getElementById('app')).render(<div className="mind-inspector-root is-work-page">
+        {params.has('scroll') ?
+          <ConfirmToast inline requestId={2} tool="computer_action" reason="Scroll" riskLevel="high"
+            allowAlwaysScope={params.get('scope') ?? 'session'} args={{action:params.has('scope')?'click':'scroll'}} onDone={() => {}} />
+          : params.has('handoff') ? <Handoff /> : params.has('review') ?
+          <ConfirmToast inline requestId={1} tool="plan_task" reason="Review" riskLevel="low"
+            args={{steps:[{description:'Inspect',tool_hint:'read_file'},{description:'Check'}]}} onDone={() => {}} />
+          : <CodeAgentPage />}
+      </div>);
     `,
     resolveDir: process.cwd(), loader: 'tsx',
   },
@@ -133,6 +164,50 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  await page.goto(origin + '?review');
+  const approve = page.getByRole('button', { name: /Approve plan/ });
+  await approve.focus();
+  assert.deepEqual((await page.locator('ol li').allTextContents()).map(text => text.trim()), ['Inspect read_file', 'Check']);
+  assert.equal(await page.getByRole('button').count(), 2);
+  await approve.press('Alt+a');
+  assert.deepEqual(await page.evaluate(() => window.approvals), []);
+  await approve.click();
+  await page.waitForFunction(() => window.approvals[0] === 'allow_once');
+
+  await page.goto(origin + '?scroll');
+  await page.getByText(/Allow scrolling in this window/).waitFor();
+  await page.getByRole('button', { name: /Allow for This Session/ }).click();
+  await page.waitForFunction(() => window.approvals[0] === 'allow_always');
+
+  await page.goto(origin + '?scroll&scope=task');
+  await page.getByRole('button', { name: /Allow for task/ }).click();
+  await page.waitForFunction(() => window.approvals[0] === 'allow_always');
+
+  await page.goto(origin + '?scroll&scope=once');
+  const singleInput = page.getByRole('button', { name: /Allow Once/i });
+  await singleInput.focus();
+  assert.equal(await page.getByRole('button').count(), 2);
+  await singleInput.press('Alt+a');
+  assert.deepEqual(await page.evaluate(() => window.approvals), []);
+  await singleInput.click();
+  await page.waitForFunction(() => window.approvals[0] === 'allow_once');
+
+  await page.goto(origin + '?handoff');
+  await page.locator('summary').first().click();
+  await page.getByRole('button', { name: 'Add to to-dos' }).click();
+  assert.equal(await page.locator('[role=dialog] input').first().inputValue(), 'Review changes');
+  assert.equal(await page.evaluate(() => window.calls.includes('add_todo_item')), false);
+  await page.locator('.rec-dialog-foot .is-primary').click();
+  await page.getByRole('button', { name: 'Plan in workbench' }).click();
+  const insert = page.getByRole('button', { name: 'Insert plan draft' });
+  const draft = page.locator('.codex-composer-editor');
+  await draft.fill('Keep this draft');
+  assert.equal(await insert.isDisabled(), true);
+  await draft.fill('');
+  await insert.click();
+  await page.waitForFunction(() => document.querySelector('.codex-composer-editor').textContent.includes('/plan “Review changes”'));
+  assert.deepEqual(await page.evaluate(() => window.sent), []);
+  await draft.fill('');
   await page.goto(origin);
   const editor = page.locator('.codex-composer-editor');
   const menu = page.locator('.codex-slash-panel');

@@ -14,6 +14,7 @@ name="vivian-task-continuity-tests"
 version="0.1.0"
 edition="2021"
 [dependencies]
+parking_lot="0.12"
 serde={version="1",features=["derive"]}
 serde_json="1"
 `);

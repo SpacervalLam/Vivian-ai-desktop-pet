@@ -14,6 +14,18 @@ export interface CharacterBubbleTheme {
   shadow: string;
   crossBorderColor: string;
 }
+/** 角色包可选的行为导演覆盖项；缺省时沿用内置角色节奏。 */
+export interface CharacterCompanionProfile {
+  peekDelayMs?: number;
+  peekMs?: number;
+  forgiveDelayMs?: number;
+  glowDelayMs?: number;
+  patience?: number;
+  warmthHalfLifeMs?: number;
+  peekMotion?: string;
+  calmMotion?: string;
+  glowMotion?: string;
+}
 interface CharacterVisuals {
   accent?: string;
   bubbleTheme?: CharacterBubbleTheme;
@@ -32,6 +44,7 @@ interface CharacterVisuals {
   idleRoutine?: 'sleep' | 'tend';
   thinkingLoopStart?: number;
   walkCycleTravelPx?: Partial<Record<'left' | 'right', number>>;
+  companion?: CharacterCompanionProfile;
 }
 export interface CharacterPackageManifest {
   pending_update?: boolean;

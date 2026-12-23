@@ -13,8 +13,9 @@
  * —— 那条路在嵌套列表缩进、转义字符、行尾空格换行上都是有损的。
  */
 
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
 import { Loader2, Pencil, Save, X, Eye, Code2 } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { useTranslation } from 'react-i18next';
@@ -98,8 +99,14 @@ function highlightHtml(code: string, lang: string): string {
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class'] });
 }
 
+export interface PreviewDraft {
+  text: string;
+  revision: string;
+}
+
 export interface SourceFileData {
   path: string;
+  revision?: string | null;
   content?: string | null;
   total_lines?: number | null;
   truncated?: boolean;
@@ -115,22 +122,40 @@ export const SourceFileView: React.FC<{
   /** markdown 预览页默认展示渲染态；源码预览仍默认展示源码态。 */
   initialMode?: 'source' | 'rendered';
   /** 宿主同步缓存，避免切换页签后重新挂载丢失刚刚手动保存的内容。 */
-  onContentSaved?: (content: string) => void;
-}> = ({ data, targetLine, navigationRevision, initialMode = 'source', onContentSaved }) => {
+  onContentSaved: (content: string, revision: string) => void;
+  readOnlySource?: boolean;
+  pendingDraft?: PreviewDraft;
+  onDraft: (draft: PreviewDraft | null, expected?: PreviewDraft) => void;
+  onReload: () => void;
+}> = ({ data, targetLine, navigationRevision, initialMode = 'source', onContentSaved, readOnlySource, pendingDraft, onDraft, onReload }) => {
   const { t } = useTranslation();
   const [lines, setLines] = useState<string[]>(() => (data.content ?? '').split('\n'));
   const [totalLines, setTotalLines] = useState<number>(data.total_lines ?? (data.content ?? '').split('\n').length);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
 
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [editing, setEditing] = useState(!!pendingDraft);
+  const [draft, setDraft] = useState(pendingDraft?.text ?? '');
+  const revision = useRef(pendingDraft?.revision ?? data.revision ?? '');
+  const latest = useRef<PreviewDraft | null>(pendingDraft ?? null);
+  const mounted = useRef(false);
+  const flashTimer = useRef<number>();
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; window.clearTimeout(flashTimer.current); };
+  }, []);
+  const [conflict, setConflict] = useState<SourceFileData | null>(() =>
+    pendingDraft && pendingDraft.revision !== data.revision ? data : null);
+  const remember = useCallback((text: string) => {
+    latest.current = { text, revision: revision.current };
+    onDraft(latest.current);
+  }, [onDraft]);
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
   // markdown 的两种模式：源码（语法高亮）与渲染（所见即所得就地编辑）
-  const [mode, setMode] = useState<'source' | 'rendered'>(initialMode);
+  const [mode, setMode] = useState<'source' | 'rendered'>(pendingDraft ? 'source' : initialMode);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
@@ -167,50 +192,93 @@ export const SourceFileView: React.FC<{
     setEditing(true);
   }, [lines]);
 
-  const cancelEdit = useCallback(() => {
+  const cancelEdit = async () => {
+    if (saving) return;
+    const original = latest.current;
+    if (original && !await confirmDialog(t('workbench.discardEdits'), { kind: 'warning' }).catch(() => false)) return;
+    if (!mounted.current || latest.current !== original) return;
+    latest.current = null;
+    if (original) onDraft(null, original);
+    if (conflict || editError) onReload();
     setEditing(false);
     setDraft('');
+    setConflict(null);
     setEditError(null);
-  }, []);
+  };
 
-  const save = useCallback(async () => {
-    if (saving) return;
+  const persist = useCallback(async (next: string, expected = revision.current) => {
+    if (!expected) throw new Error(t('workbench.missingVersion'));
+    const submitted = latest.current;
+    const saved = await invoke<string>('coding_write_file', { path: data.path, content: next, expectedRevision: expected });
+    onContentSaved(next, saved);
+    // The same file may have been reopened and edited while IPC was in flight.
+    // Only the exact buffer that produced this write can be retired.
+    if (!mounted.current) {
+      if (submitted?.text === next) onDraft(null, submitted);
+      return;
+    }
+    revision.current = saved;
+    const nextLines = next.split('\n');
+    setLines(nextLines);
+    setTotalLines(nextLines.length);
+    if (latest.current === submitted) {
+      latest.current = null;
+      if (submitted) onDraft(null, submitted);
+      setSavedFlash(true);
+      window.clearTimeout(flashTimer.current);
+      flashTimer.current = window.setTimeout(() => setSavedFlash(false), 1800);
+    } else if (latest.current) {
+      const previous = latest.current;
+      latest.current = { ...previous, revision: saved };
+      onDraft(latest.current, previous);
+    }
+  }, [data.path, onDraft, onContentSaved, t]);
+
+  const showFailure = useCallback(async (error: unknown) => {
+    if (String(error) !== 'PREVIEW_CONFLICT') { setEditError(String(error)); return; }
+    setEditError(t('workbench.externalEdit'));
+    try {
+      setConflict(await invoke<SourceFileData>('coding_read_file', { path: data.path }));
+    } catch {
+      setEditError(t('workbench.externalMissing'));
+    }
+  }, [data.path, t]);
+
+  const save = async () => {
+    if (saving || readOnlySource || invalidConflict) return;
+    const original = latest.current;
+    if (conflict && !await confirmDialog(t('workbench.confirmMerge'), { kind: 'warning' }).catch(() => false)) return;
+    if (!mounted.current || latest.current !== original) return;
     setSaving(true);
     setEditError(null);
     try {
-      await invoke('coding_write_file', { path: data.path, content: draft });
-      const next = draft.split('\n');
-      setLines(next);
-      setTotalLines(next.length);
+      await persist(draft, conflict?.revision ?? revision.current);
+      if (!mounted.current || latest.current) return;
+      setConflict(null);
       setEditing(false);
       setDraft('');
-       setSavedFlash(true);
-       onContentSaved?.(draft);
-       window.setTimeout(() => setSavedFlash(false), 1800);
-    } catch (e) {
-      setEditError(String(e));
-    } finally {
-      setSaving(false);
+    } catch (error) {
+      if (!mounted.current) return;
+      if (!latest.current) remember(draft);
+      await showFailure(error);
+    } finally { setSaving(false); }
+  };
+
+  const saveRenderedContent = useCallback(async (next: string) => {
+    if (!mounted.current || readOnlySource || latest.current?.text !== next) return;
+    try {
+      await persist(next);
+    } catch (error) {
+      if (!mounted.current) return;
+      const text = latest.current?.text ?? next;
+      if (!latest.current) remember(text);
+      setDraft(text);
+      setMode('source');
+      setEditing(true);
+      await showFailure(error);
+      throw error;
     }
-  }, [draft, data.path, saving, onContentSaved]);
-
-  // ---- 渲染态：所见即所得编辑 ----
-  //
-  // 编辑与光标全部交给 `MarkdownLiveEditor`（DOM 里存的是 markdown 原文），
-  // 这里只负责落盘与把新内容同步回本地 state / 宿主缓存。
-
-  const saveRenderedContent = useCallback(
-    async (next: string) => {
-      await invoke('coding_write_file', { path: data.path, content: next });
-      const nextLines = next.split('\n');
-      setLines(nextLines);
-      setTotalLines(nextLines.length);
-      setSavedFlash(true);
-      onContentSaved?.(next);
-      window.setTimeout(() => setSavedFlash(false), 1800);
-    },
-    [data.path, onContentSaved],
-  );
+  }, [persist, remember, showFailure, readOnlySource]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore) return;
@@ -218,15 +286,15 @@ export const SourceFileView: React.FC<{
     setMoreError(null);
     try {
       const chunk = await invoke<string[]>('coding_read_file_lines', {
-        path: data.path, start: lines.length, count: CHUNK_LINES,
+        path: data.path, start: lines.length, count: CHUNK_LINES, expectedRevision: data.revision,
       });
       setLines((prev) => [...prev, ...chunk]);
     } catch (e) {
-      setMoreError(String(e));
+      setMoreError(String(e) === 'PREVIEW_CONFLICT' ? t('workbench.reloadChanged') : String(e));
     } finally {
       setLoadingMore(false);
     }
-  }, [loadingMore, lines.length, data.path]);
+  }, [loadingMore, lines.length, data.path, data.revision, t]);
 
   const syncGutter = useCallback(() => {
     const textarea = textareaRef.current;
@@ -239,6 +307,7 @@ export const SourceFileView: React.FC<{
   }, []);
 
   const hasMore = lines.length < totalLines;
+  const invalidConflict = !!conflict && (conflict.truncated || !conflict.revision || typeof conflict.content !== 'string');
 
   useEffect(() => {
     if (!targetLine || targetLine < 1 || editing) return;
@@ -266,7 +335,13 @@ export const SourceFileView: React.FC<{
           <button
             type="button"
             className="codex-src-btn"
-            onClick={() => setMode((m) => (m === 'rendered' ? 'source' : 'rendered'))}
+            onClick={() => {
+              if (mode === 'rendered' && latest.current) {
+                setDraft(latest.current.text);
+                setEditing(true);
+              }
+              setMode(m => m === 'rendered' ? 'source' : 'rendered');
+            }}
             title={mode === 'rendered' ? t('mind_inspector.code_src_view_source') : t('mind_inspector.code_src_view_rendered')}
           >
             {mode === 'rendered' ? <Code2 size={13} /> : <Eye size={13} />}
@@ -274,10 +349,10 @@ export const SourceFileView: React.FC<{
         )}
         {editing ? (
           <>
-            <button type="button" className="codex-src-btn" onClick={cancelEdit} title={t('common.cancel')}>
+            <button type="button" className="codex-src-btn" onClick={() => void cancelEdit()} disabled={saving} title={t('common.cancel')}>
               <X size={13} />
             </button>
-            <button type="button" className="codex-src-btn codex-src-btn-primary" onClick={save} disabled={saving} title={t('common.save')}>
+            <button type="button" className="codex-src-btn codex-src-btn-primary" onClick={() => void save()} disabled={saving || readOnlySource || invalidConflict} title={conflict ? t('workbench.saveMerged') : t('common.save')}>
               {saving ? <Loader2 size={13} className="codex-spin" /> : <Save size={13} />}
             </button>
           </>
@@ -286,15 +361,20 @@ export const SourceFileView: React.FC<{
             type="button"
             className="codex-src-btn"
             onClick={startEdit}
-            disabled={hasMore}
-            title={hasMore ? t('mind_inspector.code_src_edit_blocked') : t('common.edit')}
+            disabled={hasMore || readOnlySource}
+            title={readOnlySource ? t('workbench.previewOnly') : hasMore ? t('mind_inspector.code_src_edit_blocked') : t('common.edit')}
           >
             <Pencil size={13} />
           </button>
         ) : null}
       </div>
 
-      {editError && <div className="codex-src-error">{editError}</div>}
+      {readOnlySource && <div className="codex-src-more">{t('workbench.previewOnly')}</div>}
+      {editError && <div role="alert" className="codex-src-error">{editError}</div>}
+      {conflict && <details open className="codex-src-conflict">
+        <summary>{t('workbench.diskUpdated')} · {invalidConflict ? t('workbench.copyThenReload') : t('workbench.checkMerge')}</summary>
+        <pre>{conflict.content}</pre>
+      </details>}
 
       {editing ? (
         <div className="codex-src-scroll codex-src-editor">
@@ -314,7 +394,14 @@ export const SourceFileView: React.FC<{
               ref={textareaRef}
               className="codex-src-textarea"
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              readOnly={saving || readOnlySource}
+              onChange={(e) => { setDraft(e.target.value); remember(e.target.value); setSavedFlash(false); }}
+              onKeyDown={event => {
+                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                  event.preventDefault();
+                  if (!event.repeat && !event.nativeEvent.isComposing) void save();
+                }
+              }}
               onScroll={syncGutter}
               spellCheck={false}
               autoCapitalize="off"
@@ -326,10 +413,10 @@ export const SourceFileView: React.FC<{
           </div>
         </div>
       ) : mode === 'rendered' ? (
-        hasMore ? (
+        hasMore || readOnlySource ? (
           /* 分页未完：不给编辑，写盘会把还没加载的部分截断。退化成只读块视图。 */
           <div className="codex-src-scroll">
-            <div className="codex-src-more">超大文件需先加载全部才能编辑</div>
+            {hasMore && <div className="codex-src-more">{t('workbench.loadForEdit')}</div>}
             <div className="codex-md codex-src-md">
               {mdBlocks.map((b, i) => <div key={b.key} className="codex-src-mdblock" data-md-block={i}>{b.node}</div>)}
             </div>
@@ -337,7 +424,7 @@ export const SourceFileView: React.FC<{
         ) : (
           /* 渲染态直接就是编辑区：没有铅笔按钮，点进去就能打字 */
           <MarkdownFileContext.Provider value={mdCtx}>
-            <MarkdownLiveEditor content={content} onSave={saveRenderedContent} />
+            <MarkdownLiveEditor content={content} onSave={saveRenderedContent} onDraft={remember} />
           </MarkdownFileContext.Provider>
         )
       ) : (
@@ -360,7 +447,7 @@ export const SourceFileView: React.FC<{
       {!editing && hasMore && (
         <div className="codex-src-more">
           {moreError ? (
-            <span className="codex-src-more-error">{moreError}</span>
+            <button type="button" className="codex-src-more-error" onClick={onReload}>{moreError} · {t('workbench.reloadFile')}</button>
           ) : (
             <button type="button" className="codex-src-more-btn" onClick={loadMore} disabled={loadingMore}>
               {loadingMore ? <Loader2 size={13} className="codex-spin" /> : null}

@@ -33,6 +33,7 @@
 
 use crate::brain::json_parser::JsonParser;
 use crate::pipeline::doom_loop::{DoomLoopTracker, LoopStatus};
+use crate::pipeline::search_budget::SearchBudget;
 use crate::pipeline::steps::generation::{
     push_stream_chunk, AIResponseGenerationRunnable, SharedStreamEmitter,
 };
@@ -219,6 +220,14 @@ fn round_limit_prompt(channel: &str) -> String {
     }
 }
 
+/// 检索预算用尽后的收尾提示（三语言 + 渠道感知，与轮次上限提示同形）。
+fn search_budget_exhausted_prompt(budget: &SearchBudget, channel: &str) -> String {
+    budget.exhausted_notice(
+        &crate::i18n::get_language(),
+        matches!(channel, "direct" | "proactive"),
+    )
+}
+
 // ============================================================================
 // 工具结果回填与延迟加载
 // ============================================================================
@@ -260,13 +269,14 @@ pub(super) fn prepare_content_reader(
     if ready { load_tool_definition(crate::tools::content_visibility::READER, manager, tools); }
 }
 
-fn load_tool_definition(name: &str, manager: &ToolCallManager, tools: &mut Vec<ToolDefinition>) {
+pub(crate) fn load_tool_definition(name: &str, manager: &ToolCallManager, tools: &mut Vec<ToolDefinition>) {
     let system = manager.tool_system();
     let context = manager.context_snapshot();
     let side = crate::tools::registry::AgentSide::from_agent_kind(&context.agent_kind);
     let Some(tool) = system.find_tool(name) else { return; };
     if tool.name() == crate::tools::content_visibility::READER && !context.content_reader_ready { return; }
-    if !system.list_tools_for_side(side).iter().any(|t| t.name() == tool.name()) { return; }
+    if !crate::tools::tool_call_manager::tool_available_now(tool.name()) || (crate::desktop_guide::guided_turn() && tool.name() != "computer_state") { return; }
+    if !system.visible_on_side(tool.as_ref(), side) { return; }
     if context.allowed_tools.as_ref().is_some_and(|names| !names.iter().any(|n| n == tool.name())) { return; }
     if !tools.iter().any(|t| t.name == tool.name()) {
         let language = crate::i18n::get_language();
@@ -277,7 +287,7 @@ fn load_tool_definition(name: &str, manager: &ToolCallManager, tools: &mut Vec<T
 }
 
 /// Search receipts reveal the reader; tool_search receipts load other deferred schemas.
-/// Exact selections also support aliases and results truncated by the output budget.
+/// Only load canonical names confirmed by the catalog receipt.
 pub(super) fn inject_deferred_tools_from_results(
     calls: &[StructuredToolCall],
     results: &[ToolCallResult],
@@ -300,7 +310,7 @@ pub(super) fn inject_deferred_tools_from_results(
             continue;
         }
 
-        let tool_names: Vec<String> = extract_tool_search_matches(tc, r);
+        let tool_names: Vec<String> = extract_tool_search_matches(r);
 
         for name in tool_names {
             if name == crate::tools::content_visibility::READER
@@ -310,27 +320,7 @@ pub(super) fn inject_deferred_tools_from_results(
     }
 }
 
-/// 从 `tool_search` 的调用参数和结果中提取匹配的工具名。
-///
-/// 优先解析 `select:` 查询参数（不受结果截断影响），
-/// 关键词查询则从结果 JSON 的 `matches` 字段提取（兼容 `standard_success` 的 `data` 包装）。
-fn extract_tool_search_matches(
-    tc: &StructuredToolCall,
-    r: &ToolCallResult,
-) -> Vec<String> {
-    if let Some(query) = tc.arguments.get("query").and_then(|v| v.as_str()) {
-        if let Some(rest) = query
-            .strip_prefix("select:")
-            .or_else(|| query.strip_prefix("SELECT:"))
-        {
-            return rest
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-    }
-
+fn extract_tool_search_matches(r: &ToolCallResult) -> Vec<String> {
     let data = match &r.result {
         Some(d) => d,
         None => return Vec::new(),
@@ -428,6 +418,8 @@ struct ReactLoop {
     final_content: String,
     first_tool_executed_at: Option<f64>,
     doom_tracker: DoomLoopTracker,
+    /// 只读检索预算（跨轮累计；超限的检索调用不执行，用已有证据收尾）
+    search_budget: SearchBudget,
 }
 
 impl ReactLoop {
@@ -445,6 +437,7 @@ impl ReactLoop {
             final_content: String::new(),
             first_tool_executed_at: None,
             doom_tracker: DoomLoopTracker::default(),
+            search_budget: SearchBudget::default(),
         }
     }
 
@@ -677,6 +670,34 @@ impl ReactLoop {
             return RoundOutcome::Done;
         }
 
+        // ── 检索预算准入：只约束只读检索调用；超限条目跳过不执行，放行部分照常回填 ──
+        let admission = self
+            .search_budget
+            .admit(calls.iter().map(|call| (call.name.as_str(), &call.arguments)));
+        let admitted_calls: Vec<StructuredToolCall>;
+        let calls: &[StructuredToolCall] = if admission.exceeded {
+            admitted_calls = calls
+                .iter()
+                .zip(&admission.allowed)
+                .filter(|(_, allowed)| **allowed)
+                .map(|(call, _)| call.clone())
+                .collect();
+            tracing::warn!(
+                "[react] 检索预算用尽（已用 {} 次检索 / {} 条查询），跳过 {} 个检索调用",
+                self.search_budget.used().0,
+                self.search_budget.used().1,
+                calls.len() - admitted_calls.len()
+            );
+            &admitted_calls
+        } else {
+            calls
+        };
+        if calls.is_empty() {
+            let notice = search_budget_exhausted_prompt(&self.search_budget, ctx.channel);
+            self.wrap_up(ctx, Some(notice)).await;
+            return RoundOutcome::Terminated;
+        }
+
         // ── 工具执行与回填 ──
         let results = self.execute_and_append(ctx, content, calls).await;
 
@@ -692,14 +713,12 @@ impl ReactLoop {
                 "[react] 陪伴侧内部推演达到 {} 轮上限，强制收尾",
                 MAX_COMPANION_DELIBERATION_ROUNDS
             );
-            self.wrap_up(
-                ctx,
-                Some(
-                    "[系统提示] 内部推演预算已用完。请停止继续思考或调用工具，基于现有信息直接给出当前最佳答案；如确实缺少只有用户知道的信息，简短说明并提出一个必要问题。"
-                        .to_string(),
-                ),
-            )
-            .await;
+            let notice = match crate::pipeline::prompt_modules::normalize_lang(&crate::i18n::get_language()) {
+                "en" => "[System] Internal scratchpad budget is exhausted. Stop deliberating or calling tools and give your best answer from what you have; if only the user knows a missing detail, state it briefly and ask one necessary question.",
+                "ja" => "[システム] 内部の下書き検討予算を使い切りました。追加の思考やツール呼び出しを止め、今の情報から最善の答えを返してください。ユーザーしか知らない必須情報があれば短く伝えて1つだけ質問してください。",
+                _ => "[系统提示] 内部推演预算已用完。请停止继续思考或调用工具，基于现有信息直接给出当前最佳答案；如确实缺少只有用户知道的信息，简短说明并提出一个必要问题。",
+            };
+            self.wrap_up(ctx, Some(notice.to_string())).await;
             return RoundOutcome::Terminated;
         }
 
@@ -712,6 +731,13 @@ impl ReactLoop {
             );
             self.wrap_up(ctx, Some(goal_completed_prompt(ctx.channel)))
                 .await;
+            return RoundOutcome::Terminated;
+        }
+
+        // 检索预算用尽：本轮放行的调用已回填，不再开新检索，恢复人设后基于已有证据收尾。
+        if admission.exceeded {
+            let notice = search_budget_exhausted_prompt(&self.search_budget, ctx.channel);
+            self.wrap_up(ctx, Some(notice)).await;
             return RoundOutcome::Terminated;
         }
 

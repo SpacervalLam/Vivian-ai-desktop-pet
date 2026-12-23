@@ -10,7 +10,7 @@ export interface SidebarSession {
 export interface SessionGroup { id: string; name: string }
 export interface SessionGroupState { groups: SessionGroup[]; membership: Record<string, string> }
 export const SESSION_GROUP_KEY = 'vivian.workbench.session-groups.v1';
-export const SPECIAL_GROUPS = ['projects', 'recent'] as const;
+export const SPECIAL_GROUPS = ['projects', 'recent', 'pinned'] as const;
 /** Keep loaded history, but never revive a locally deleted row from an older snapshot. */
 export function mergeSidebarSessions<T extends SidebarSession & { history_loaded?: boolean; extra_workspaces?: unknown }>(previous: T[], list: T[], activeId: string | null, deleted: ReadonlySet<string>): T[] {
   const loaded = new Map(previous.filter(session => session.history_loaded !== false).map(session => [session.session_id, session]));

@@ -515,7 +515,7 @@ pub struct PersonaConfig {
     #[serde(default = "default_style_preset")]
     pub style_preset: String,
 
-    /// 输出语言（zh / en / ja 等），用于选择 framework/worldbook 的多语言版本。
+    /// 输出语言（zh / en / ja 等），用于选择 framework 的多语言版本。
     ///
     /// - "zh": 中文（默认）
     /// - "en": English

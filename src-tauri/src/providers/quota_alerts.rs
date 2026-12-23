@@ -59,12 +59,74 @@ struct QuotaAlertsFile {
     alerts: Vec<ApiQuotaAlert>,
 }
 
-/// 仅额度与余额耗尽类错误进入持久提醒。
+/// 持久提醒涵盖的外部服务错误类型：余额/额度耗尽、密钥失效、权限被拒、模型不存在与地区受限。
 pub fn is_quota_error(kind: &LlmErrorKind) -> bool {
     matches!(
         kind,
-        LlmErrorKind::InsufficientBalance | LlmErrorKind::QuotaExceeded
+        LlmErrorKind::InsufficientBalance
+            | LlmErrorKind::QuotaExceeded
+            | LlmErrorKind::InvalidApiKey
+            | LlmErrorKind::PermissionDenied
+            | LlmErrorKind::ModelNotFound
+            | LlmErrorKind::RegionNotSupported
     )
+}
+
+/// 仅对远端外部服务上报持久告警，忽略 localhost / 回环地址上的自建服务。
+pub fn is_local_endpoint(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Ok(url) = reqwest::Url::parse(trimmed) {
+        if let Some(host) = url.host_str() {
+            let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+            return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0";
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("[::1]")
+}
+
+/// 识别 HTTP 状态码与响应体中的可持久提醒错误（额度/余额/401/403/404/地区限制）。
+pub fn classify_service_http_error(route: &str, status: u16, body: &str) -> Option<LlmErrorKind> {
+    let classified = crate::resilience::classify_llm_error_from_str(&format!(
+        "{route} 请求失败 ({status}): {body}"
+    ));
+    // A generic 403 must not mask a more specific provider response below.
+    if is_quota_error(&classified) && !(status == 403 && matches!(classified, LlmErrorKind::PermissionDenied)) {
+        return Some(classified);
+    }
+    let value = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    let error = value.get("error").unwrap_or(&value);
+    let code = error.get("code").map(|v| v.to_string()).unwrap_or_default();
+    let kind = error.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+    let lower = body.to_ascii_lowercase();
+    if code.trim_matches('"') == "1113"
+        || body.contains("余额不足")
+        || body.contains("账户已欠费")
+        || lower.contains("insufficient balance")
+        || lower.contains("insufficient_balance")
+    {
+        return Some(LlmErrorKind::InsufficientBalance);
+    }
+    if code.contains("insufficient_quota")
+        || kind == "insufficient_quota"
+        || lower.contains("insufficient_quota")
+        || lower.contains("quota exceeded")
+    {
+        return Some(LlmErrorKind::QuotaExceeded);
+    }
+    match status {
+        401 => Some(LlmErrorKind::InvalidApiKey),
+        402 => Some(LlmErrorKind::InsufficientBalance),
+        403 if lower.contains("country") || lower.contains("region") || lower.contains("territory") => {
+            Some(LlmErrorKind::RegionNotSupported)
+        }
+        403 => Some(LlmErrorKind::PermissionDenied),
+        404 => Some(LlmErrorKind::ModelNotFound),
+        _ => None,
+    }
 }
 
 /// 规范化并脱敏 endpoint，用作稳定键和持久化展示 URL。
@@ -214,6 +276,38 @@ impl QuotaAlertStore {
         Some(self.snapshot())
     }
 
+    /// 请求成功时自动清除对应告警；若当前告警是模型级的 `ModelNotFound`
+    /// 且共享同一 endpoint 的不同模型成功，则保留该模型的告警避免误清。
+    pub fn clear_endpoint_for_model(
+        &mut self,
+        endpoint: &str,
+        model: &str,
+    ) -> Option<Vec<ApiQuotaAlert>> {
+        let id = normalize_endpoint(endpoint);
+        if id.is_empty() {
+            return None;
+        }
+        let model_clean = model.trim();
+        let should_remove = match self.alerts.get(&id) {
+            Some(existing)
+                if existing.error_kind == LlmErrorKind::ModelNotFound
+                    && !model_clean.is_empty()
+                    && !existing.model.is_empty()
+                    && existing.model != model_clean =>
+            {
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if !should_remove {
+            return None;
+        }
+        self.alerts.remove(&id)?;
+        self.persist();
+        Some(self.snapshot())
+    }
+
     pub fn dismiss(&mut self, id: &str) -> Option<Vec<ApiQuotaAlert>> {
         let key = id.trim();
         if key.is_empty() {
@@ -253,7 +347,11 @@ impl QuotaAlertStore {
             return None;
         }
         let before = self.alerts.len();
-        self.alerts.retain(|id, _| normalized.contains(id));
+        // TTS 配置按角色独立存放，不在 AppConfig 中；LLM 热重载时保留含 tts 路由的告警，
+        // 避免误删尚未恢复的语音服务提醒（恢复或用户忽略时仍会正常清除）。
+        self.alerts.retain(|id, alert| {
+            normalized.contains(id) || alert.routes.iter().any(|r| r == "tts")
+        });
         if self.alerts.len() == before {
             return None;
         }
@@ -272,6 +370,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
 }
 
 static STORE: Lazy<Mutex<Option<QuotaAlertStore>>> = Lazy::new(|| Mutex::new(None));
+static GLOBAL_APP_HANDLE: Lazy<Mutex<Option<AppHandle>>> = Lazy::new(|| Mutex::new(None));
+
+/// 注册全局 AppHandle，供没有直接持有 handle 的后台服务（如嵌入服务）推送告警事件。
+pub fn set_app_handle(handle: AppHandle) {
+    *GLOBAL_APP_HANDLE.lock() = Some(handle);
+}
+
+fn global_app_handle() -> Option<AppHandle> {
+    GLOBAL_APP_HANDLE.lock().clone()
+}
 
 fn with_store<R>(f: impl FnOnce(&mut QuotaAlertStore) -> R) -> R {
     let mut guard = STORE.lock();
@@ -316,6 +424,76 @@ pub fn clear_quota_alert_for_endpoint(app: Option<&AppHandle>, endpoint: &str) {
     if let Some(snapshot) = with_store(|store| store.clear_endpoint(endpoint)) {
         emit_changed(app, &snapshot);
     }
+}
+
+/// 当某个 endpoint + model 调用或连通测试成功时，自动清除对应告警（保留同域名下其它模型的 `ModelNotFound`）。
+pub fn clear_quota_alert_for_endpoint_model(
+    app: Option<&AppHandle>,
+    endpoint: &str,
+    model: &str,
+) {
+    if let Some(snapshot) = with_store(|store| store.clear_endpoint_for_model(endpoint, model)) {
+        emit_changed(app, &snapshot);
+    }
+}
+
+/// 供后台服务（如嵌入服务）记录额度/余额告警并经全局 AppHandle 推送变更。
+pub fn record_quota_failure_global(
+    endpoint: &str,
+    model: &str,
+    route: &str,
+    error_kind: &LlmErrorKind,
+) {
+    let handle = global_app_handle();
+    record_quota_failure(handle.as_ref(), endpoint, model, route, error_kind);
+}
+
+/// 供后台服务（如嵌入服务）在请求恢复成功后自动清除对应 endpoint 告警。
+pub fn clear_quota_alert_for_endpoint_global(endpoint: &str) {
+    let handle = global_app_handle();
+    clear_quota_alert_for_endpoint(handle.as_ref(), endpoint);
+}
+
+/// 供外部服务（图片生成 / 搜索 / TTS / ASR / 实时语音 / 向量服务等）在 HTTP 失败时统一分类并上报持久告警。
+pub fn record_service_http_error_global(
+    endpoint: &str,
+    model: &str,
+    route: &str,
+    status: u16,
+    body: &str,
+) -> Option<LlmErrorKind> {
+    if is_local_endpoint(endpoint) {
+        return None;
+    }
+    let kind = classify_service_http_error(route, status, body)?;
+    record_quota_failure_global(endpoint, model, route, &kind);
+    Some(kind)
+}
+
+/// 供外部服务在请求成功时清除对应 endpoint/model 的持久告警（避免同域名下其它模型误清 `ModelNotFound`）。
+pub fn clear_service_alert_global(endpoint: &str, model: &str) {
+    if is_local_endpoint(endpoint) {
+        return;
+    }
+    if let Some(snapshot) = with_store(|store| store.clear_endpoint_for_model(endpoint, model)) {
+        let handle = global_app_handle();
+        emit_changed(handle.as_ref(), &snapshot);
+    }
+}
+
+/// 供 WebSocket 或非 HTTP 外部服务（如 MiniMax TTS、实时语音）按错误文本上报持久告警。
+pub fn record_service_error_text_global(
+    endpoint: &str,
+    model: &str,
+    route: &str,
+    error_text: &str,
+) -> Option<LlmErrorKind> {
+    if is_local_endpoint(endpoint) {
+        return None;
+    }
+    let kind = classify_service_http_error(route, 0, error_text)?;
+    record_quota_failure_global(endpoint, model, route, &kind);
+    Some(kind)
 }
 
 /// 热重载配置后，清理不再被任何路由引用的过期 endpoint 告警。
@@ -459,5 +637,120 @@ mod tests {
         let after = store.prune_unconfigured(&configured).unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, "https://api.deepseek.com/v1");
+    }
+
+    #[test]
+    fn supports_auth_permission_model_region_and_preserves_other_model_not_found() {
+        let dir = TempDir::new().unwrap();
+        let mut store = QuotaAlertStore::load_from(dir.path().join("alerts.json"));
+        let now = Utc::now().timestamp();
+
+        assert!(is_quota_error(&LlmErrorKind::InvalidApiKey));
+        assert!(is_quota_error(&LlmErrorKind::PermissionDenied));
+        assert!(is_quota_error(&LlmErrorKind::ModelNotFound));
+        assert!(is_quota_error(&LlmErrorKind::RegionNotSupported));
+
+        store
+            .record_failure(
+                "https://api.openai.com/v1",
+                "missing-model",
+                "image_gen",
+                &LlmErrorKind::ModelNotFound,
+                now,
+            )
+            .unwrap();
+        // A different model succeeding on the same endpoint must NOT wipe missing-model's alert.
+        assert!(store
+            .clear_endpoint_for_model("https://api.openai.com/v1", "gpt-5")
+            .is_none());
+        assert_eq!(store.snapshot().len(), 1);
+
+        // The same model succeeding clears the alert.
+        let cleared = store
+            .clear_endpoint_for_model("https://api.openai.com/v1", "missing-model")
+            .unwrap();
+        assert!(cleared.is_empty());
+
+        // Non-ModelNotFound endpoint errors (e.g. 401) clear when any model succeeds on that endpoint.
+        store
+            .record_failure(
+                "https://api.openai.com/v1",
+                "gpt-5",
+                "main",
+                &LlmErrorKind::InvalidApiKey,
+                now + 10,
+            )
+            .unwrap();
+        assert!(store
+            .clear_endpoint_for_model("https://api.openai.com/v1", "other-model")
+            .is_some());
+    }
+
+    #[test]
+    fn classifies_service_http_errors_and_local_endpoints() {
+        assert_eq!(
+            classify_service_http_error("image_gen", 401, "invalid api key"),
+            Some(LlmErrorKind::InvalidApiKey)
+        );
+        assert_eq!(
+            classify_service_http_error("web_search", 402, "payment required"),
+            Some(LlmErrorKind::InsufficientBalance)
+        );
+        assert_eq!(
+            classify_service_http_error("tts", 403, "forbidden"),
+            Some(LlmErrorKind::PermissionDenied)
+        );
+        assert_eq!(
+            classify_service_http_error("asr", 403, "country or region not supported"),
+            Some(LlmErrorKind::RegionNotSupported)
+        );
+        assert_eq!(
+            classify_service_http_error("tts", 404, "model not found"),
+            Some(LlmErrorKind::ModelNotFound)
+        );
+        assert_eq!(
+            classify_service_http_error("embedding", 429, r#"{"error":{"code":"1113","message":"余额不足"}}"#),
+            Some(LlmErrorKind::InsufficientBalance)
+        );
+        assert_eq!(
+            classify_service_http_error("embedding", 429, r#"{"error":{"type":"insufficient_quota"}}"#),
+            Some(LlmErrorKind::QuotaExceeded)
+        );
+        assert_eq!(
+            classify_service_http_error("web_search", 429, "rate limit exceeded, retry later"),
+            None
+        );
+
+        assert!(is_local_endpoint("http://localhost:6333"));
+        assert!(is_local_endpoint("http://127.0.0.1:9880"));
+        assert!(is_local_endpoint("http://[::1]:8080"));
+        assert!(is_local_endpoint(""));
+        assert!(!is_local_endpoint("https://api.tavily.com/search"));
+    }
+
+    #[test]
+    fn prune_preserves_tts_alerts_outside_app_config() {
+        let dir = TempDir::new().unwrap();
+        let mut store = QuotaAlertStore::load_from(dir.path().join("alerts.json"));
+        let now = Utc::now().timestamp();
+        store.record_failure(
+            "https://api.minimaxi.com/ws/v1/t2a_v2",
+            "speech-02-hd",
+            "tts",
+            &LlmErrorKind::InvalidApiKey,
+            now,
+        );
+        store.record_failure(
+            "https://stale.example.com/v1",
+            "gpt-old",
+            "main",
+            &LlmErrorKind::QuotaExceeded,
+            now + 5,
+        );
+
+        let configured = HashSet::from(["https://api.deepseek.com/v1".to_string()]);
+        let after = store.prune_unconfigured(&configured).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, "https://api.minimaxi.com/ws/v1/t2a_v2");
     }
 }

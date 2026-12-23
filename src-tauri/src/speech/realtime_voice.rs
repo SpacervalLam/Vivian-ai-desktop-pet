@@ -30,7 +30,8 @@ use crate::config::manager::RealtimeVoiceConfig;
 use crate::error::{VivianError, VivianResult};
 use crate::network::proxy::ProxyConfig;
 
-const DOUBAO_ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/realtime/dialogue";
+pub use gemini_live::ENDPOINT as GEMINI_LIVE_ENDPOINT;
+pub const DOUBAO_ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/realtime/dialogue";
 const RESOURCE_ID: &str = "volc.speech.dialog";
 const APP_KEY: &str = "PlgvMymc7f3tQnJ6";
 
@@ -365,25 +366,31 @@ impl RealtimeVoiceManager {
         if config.provider == "gemini_live" {
             *self.dialog_id_path.lock() = None;
             self.dialog_id.write().clear();
+            let gemini_model = gemini_live::normalized_model(&config.gemini_model);
             let mut socket = tokio::time::timeout(
                 timeout,
-                gemini_live::connect(config.gemini_api_key.trim(), proxy),
+                gemini_live::connect(config.gemini_api_key.trim(), &gemini_model, proxy),
             )
             .await
             .map_err(|_| VivianError::Network("连接 Gemini Live 超时".into()))??;
             let payload = gemini_live::setup_payload(
-                &config.gemini_model, &config.gemini_voice, &persona.system_role, &persona.speaking_style,
+                &gemini_model, &config.gemini_voice, &persona.system_role, &persona.speaking_style,
             );
-            gemini_live::setup(&mut socket, payload).await?;
+            gemini_live::setup(&mut socket, &gemini_model, payload).await?;
             return Ok(split_socket(socket));
         }
 
         *self.dialog_id_path.lock() = app.path().app_data_dir().ok()
             .map(|dir| dir.join(persona.storage_filename()));
+        let doubao_model = if config.model.trim().is_empty() {
+            "doubao-realtime"
+        } else {
+            config.model.trim()
+        };
         let headers = doubao_headers(&config.app_id, &config.access_key)?;
         let socket = tokio::time::timeout(
             timeout,
-            realtime_socket::connect(DOUBAO_ENDPOINT, proxy, "豆包实时语音", headers, &[]),
+            realtime_socket::connect(DOUBAO_ENDPOINT, doubao_model, proxy, "豆包实时语音", headers, &[]),
         )
         .await
         .map_err(|_| VivianError::Network("连接豆包实时语音超时".into()))??;
@@ -430,6 +437,17 @@ impl RealtimeVoiceManager {
                                     ServerEvent::ConnectionFailed => {
                                         self.set_state(app, CallState::Error);
                                         let err = payload.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                                        let doubao_model = if config.model.trim().is_empty() {
+                                            "doubao-realtime"
+                                        } else {
+                                            config.model.trim()
+                                        };
+                                        crate::providers::quota_alerts::record_service_error_text_global(
+                                            DOUBAO_ENDPOINT,
+                                            doubao_model,
+                                            "realtime_voice",
+                                            err,
+                                        );
                                         let _ = app.emit("realtime:event", RealtimeEvent::Error {
                                             message: format!("连接失败: {err}"),
                                         });
@@ -484,6 +502,15 @@ impl RealtimeVoiceManager {
                         if let Some(ServerFrame::Text { event, payload, .. }) = parse_server_frame(&data) {
                             match event {
                                 ServerEvent::SessionStarted => {
+                                    let doubao_model = if config.model.trim().is_empty() {
+                                        "doubao-realtime"
+                                    } else {
+                                        config.model.trim()
+                                    };
+                                    crate::providers::quota_alerts::clear_service_alert_global(
+                                        DOUBAO_ENDPOINT,
+                                        doubao_model,
+                                    );
                                     if let Some(did) = payload.get("dialog_id").and_then(|v| v.as_str()) {
                                         *self.dialog_id.write() = did.to_string();
                                         let _ = app.emit("realtime:event", RealtimeEvent::SessionStarted {
@@ -496,6 +523,17 @@ impl RealtimeVoiceManager {
                                 ServerEvent::SessionFailed => {
                                     self.set_state(app, CallState::Error);
                                     let err = payload.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                                    let doubao_model = if config.model.trim().is_empty() {
+                                        "doubao-realtime"
+                                    } else {
+                                        config.model.trim()
+                                    };
+                                    crate::providers::quota_alerts::record_service_error_text_global(
+                                        DOUBAO_ENDPOINT,
+                                        doubao_model,
+                                        "realtime_voice",
+                                        err,
+                                    );
                                     let _ = app.emit("realtime:event", RealtimeEvent::Error {
                                         message: format!("会话启动失败: {err}"),
                                     });
@@ -636,6 +674,7 @@ impl RealtimeVoiceManager {
         let read_lifecycle = self.lifecycle.clone();
         let read_generation = self.call_generation.clone();
         let generation = read_generation.load(Ordering::SeqCst);
+        let gemini_model_read = gemini_live::normalized_model(&config.gemini_model);
         let read_task = tokio::spawn(async move {
             let mut ai_text_buffer = String::new();
             let mut ai_audio_active = false;
@@ -657,7 +696,13 @@ impl RealtimeVoiceManager {
                 if gemini {
                     match message {
                         Some(Ok(Message::Close(frame))) => {
-                            let error = gemini_live::closed(frame.as_ref().map(|frame| frame.code.into()));
+                            let code = frame.as_ref().map(|frame| frame.code.into());
+                            let reason = frame
+                                .as_ref()
+                                .map(|frame| frame.reason.to_string())
+                                .unwrap_or_default();
+                            gemini_live::record_close_alert(&gemini_model_read, code, &reason, false);
+                            let error = gemini_live::closed(code);
                             let _ = app_read.emit("realtime:event", RealtimeEvent::Error { message: error.to_string() });
                             break;
                         }
@@ -1556,7 +1601,7 @@ mod voice_persona_tests {
         let connect = async {
             let headers = doubao_headers("app", "test-key").unwrap();
             assert!(headers["x-api-access-key"].is_sensitive());
-            assert!(realtime_socket::connect(DOUBAO_ENDPOINT, &proxy, "豆包实时语音", headers, &[]).await.is_err());
+            assert!(realtime_socket::connect(DOUBAO_ENDPOINT, "doubao-realtime", &proxy, "豆包实时语音", headers, &[]).await.is_err());
         };
         tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, connect); })
             .await

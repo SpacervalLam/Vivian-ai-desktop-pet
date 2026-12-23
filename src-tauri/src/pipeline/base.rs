@@ -42,7 +42,7 @@ impl RunnableConfig {
         self.metadata
             .get("task_type")
             .and_then(|v| v.as_str())
-            .unwrap_or(crate::providers::base::TASK_COMPANION)
+            .unwrap_or(crate::providers::base::TASK_DIALOGUE)
             .to_string()
     }
 }

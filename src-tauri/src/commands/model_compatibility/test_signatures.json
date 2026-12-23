@@ -1,0 +1,15 @@
+{
+  "key": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMyMDY1NTdDNzhBNDJFQkIKUldTN0xxUjRmRlVHTWtlREUwMmhzNXh0clRpMXNMOElLaDQyWCsyN2prTkpsQzg5TFFoMkVXeXgK",
+  "first": {
+    "manifest": "{\"format\":\"vivian.model-compatibility.v1\",\"version\":1,\"rules\":[{\"id\":\"legacy\",\"protocol\":\"gemini\",\"features\":{\"temperature\":\"unsupported\"}},{\"id\":\"retained\",\"protocol\":\"gemini\",\"model\":\"example\",\"features\":{\"tools\":\"supported\"}}]}",
+    "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTN0xxUjRmRlVHTWpDT1A3cUNlTE5QdnJjUTNtWDhVQnlFU1RweVZMYVZqL0kveDVnMGZGdVI5cm1JSXU4aGlTSVlvRW02eG05L2JPb3Blem14KzlOYWRWYXVMWHB2T3d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Nzg1NzQzCWZpbGU6bWFuaWZlc3QuanNvbgpLY2U3L01adFVxTjE1NjdlcXYvYTM0V2JVMWtJVjJlOXA2emNNN1VQS2xnNjkxVzdtcm9OejJsM0Z5SkxVa0ZYMnB2WVhobTF5TXptZDY2cjZoODVEdz09Cg=="
+  },
+  "delta": {
+    "manifest": "{\"format\":\"vivian.model-compatibility.v1\",\"version\":2,\"baseVersion\":1,\"remove\":[\"legacy\"],\"rules\":[{\"id\":\"new\",\"protocol\":\"gemini\",\"features\":{\"schemaTitle\":\"unsupported\"}}]}",
+    "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTN0xxUjRmRlVHTXNlb2Y1RVF1dzR2L1NHZTAwSnhrVHROQk1CVVRuQW5Ib2RtQkxTdG9LUytMcHRqaVRzM1dsaXROaSs0MFZHZzZ0Yyt2VUU4K2FvdysrdC9GN3hmeFFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Nzg1NzQ0CWZpbGU6bWFuaWZlc3QuanNvbgprNTNkNW1FMzYyWHhPamNrTXlKQjdkcGZ3Rkx0MHdOcEpUZ0RhN1lIUWRsV2c4ZDQwRVh5cGhtb2YyMFQrR3pOOFc2bkMwbmczVytHTXNBRURwOC9DQT09Cg=="
+  },
+  "full": {
+    "manifest": "{\"format\":\"vivian.model-compatibility.v1\",\"version\":2,\"rules\":[{\"id\":\"retained\",\"protocol\":\"gemini\",\"model\":\"example\",\"features\":{\"tools\":\"supported\"}},{\"id\":\"new\",\"protocol\":\"gemini\",\"features\":{\"schemaTitle\":\"unsupported\"}}]}",
+    "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTN0xxUjRmRlVHTW92MzRtcVBlVUZyRFhxbXRFSElMQ3RxVUtwbU5QdHhEVTNXMXVDRFg1NEtFY1A1c0Z4dWErYXZtVDdSc3VSTkdjUjJQMGw0cGJxTDE3N0RHbTJyM2djPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Nzg1NzQ0CWZpbGU6bWFuaWZlc3QuanNvbgpqeXFvWDZ6MndKcUN6QVB6eEFsaDdpRi9xL211V2JFdGFESHdsVDFKQnVsOFQ3RGRjYThCaXFkVnZZS3hiY2Rid1V0ZHBwQjh1SWhLeEVTSlJSNjhCQT09Cg=="
+  }
+}

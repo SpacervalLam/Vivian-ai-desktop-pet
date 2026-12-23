@@ -3,7 +3,22 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { findProviderPresetByEndpoint } from '../components/settings/providerPresets';
 
-export type ApiQuotaErrorKind = 'insufficient_balance' | 'quota_exceeded';
+export type ApiQuotaErrorKind =
+  | 'insufficient_balance'
+  | 'quota_exceeded'
+  | 'invalid_api_key'
+  | 'permission_denied'
+  | 'model_not_found'
+  | 'region_not_supported';
+
+const ALERT_ERROR_KINDS = new Set<string>([
+  'insufficient_balance',
+  'quota_exceeded',
+  'invalid_api_key',
+  'permission_denied',
+  'model_not_found',
+  'region_not_supported',
+]);
 
 export interface ApiQuotaAlert {
   id: string;
@@ -28,7 +43,7 @@ export interface ApiQuotaAlertPresentation {
 
 const ROUTE_LABELS: Record<string, { zh: string; ja: string; en: string }> = {
   main: { zh: '主模型', ja: 'メイン', en: 'Main' },
-  companion: { zh: '陪伴对话', ja: '会話', en: 'Chat' },
+  dialogue: { zh: '陪伴对话', ja: '会話', en: 'Chat' },
   reasoning: { zh: '推理', ja: '推論', en: 'Reasoning' },
   work: { zh: '工作', ja: '仕事', en: 'Work' },
   execution: { zh: '执行', ja: '実行', en: 'Execution' },
@@ -41,6 +56,13 @@ const ROUTE_LABELS: Record<string, { zh: string; ja: string; en: string }> = {
   persona_evolution: { zh: '人格演化', ja: '人格', en: 'Persona' },
   simple_judge: { zh: '快速判断', ja: '簡易判定', en: 'Quick Judge' },
   vision: { zh: '视觉', ja: '視覚', en: 'Vision' },
+  image_gen: { zh: '图片生成', ja: '画像生成', en: 'Image Gen' },
+  web_search: { zh: '联网搜索', ja: 'ウェブ検索', en: 'Web Search' },
+  tts: { zh: '语音合成', ja: '音声合成', en: 'TTS' },
+  asr: { zh: '语音识别', ja: '音声認識', en: 'ASR' },
+  realtime_voice: { zh: '实时语音', ja: 'リアルタイム音声', en: 'Realtime Voice' },
+  embedding: { zh: '向量嵌入', ja: '埋め込み', en: 'Embedding' },
+  qdrant: { zh: '向量库', ja: 'ベクトルDB', en: 'Qdrant' },
   chat_partner: { zh: '聊天好友', ja: 'チャット相手', en: 'Chat Partner' },
   test: { zh: '连接测试', ja: '接続テスト', en: 'Test' },
 };
@@ -88,13 +110,34 @@ export function presentApiQuotaAlert(
     presetName && presetName !== preset?.labelKey
       ? presetName
       : extractEndpointHost(alert.endpoint);
-  const isBalance = alert.error_kind === 'insufficient_balance';
-  const badge = isBalance
-    ? langPick(language, '余额不足', '残高不足', 'Low Balance')
-    : langPick(language, '额度已用尽', 'クォータ超過', 'Quota Exhausted');
-  const summary = isBalance
-    ? langPick(language, '账户余额不足，请充值后重试', '残高が不足しています。チャージしてください', 'Account balance insufficient')
-    : langPick(language, 'API 配额已用尽，请检查账户额度', 'API クォータを使い果たしました', 'API quota exceeded');
+  let badge: string;
+  let summary: string;
+  switch (alert.error_kind) {
+    case 'insufficient_balance':
+      badge = langPick(language, '余额不足', '残高不足', 'Low Balance');
+      summary = langPick(language, '账户余额不足，请充值后重试', '残高が不足しています。チャージしてください', 'Account balance insufficient');
+      break;
+    case 'quota_exceeded':
+      badge = langPick(language, '额度已用尽', 'クォータ超過', 'Quota Exhausted');
+      summary = langPick(language, 'API 配额已用尽，请检查账户额度', 'API クォータを使い果たしました', 'API quota exceeded');
+      break;
+    case 'invalid_api_key':
+      badge = langPick(language, '密钥无效', 'APIキー無効', 'Invalid Key');
+      summary = langPick(language, 'API Key 无效或已失效，请检查配置', 'APIキーが無効です。設定を確認してください', 'API key is invalid or expired');
+      break;
+    case 'permission_denied':
+      badge = langPick(language, '权限被拒', '権限拒否', 'Access Denied');
+      summary = langPick(language, '无权访问该服务或模型，请检查权限', 'このサービスまたはモデルへの権限がありません', 'Permission denied for this service or model');
+      break;
+    case 'model_not_found':
+      badge = langPick(language, '模型不存在', 'モデル未検出', 'Model Missing');
+      summary = langPick(language, '所选模型不存在或已下线，请更换模型', '指定されたモデルが見つかりません', 'Model not found or unavailable');
+      break;
+    case 'region_not_supported':
+      badge = langPick(language, '地区受限', '地域制限', 'Region Blocked');
+      summary = langPick(language, '当前网络地区不支持访问该服务', '現在の地域ではこのサービスを利用できません', 'Service is not supported in your region');
+      break;
+  }
   const routes = alert.routes.map((r) => formatRouteLabel(r, language));
   const routeSummary =
     routes.length <= 2
@@ -118,8 +161,7 @@ export function normalizeAlertList(raw: unknown): ApiQuotaAlert[] {
       && typeof item === 'object'
       && typeof (item as ApiQuotaAlert).id === 'string'
       && typeof (item as ApiQuotaAlert).endpoint === 'string'
-      && ((item as ApiQuotaAlert).error_kind === 'insufficient_balance'
-        || (item as ApiQuotaAlert).error_kind === 'quota_exceeded'),
+      && ALERT_ERROR_KINDS.has((item as ApiQuotaAlert).error_kind),
   );
 }
 

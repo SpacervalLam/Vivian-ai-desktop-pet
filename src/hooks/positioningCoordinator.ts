@@ -23,6 +23,8 @@ export interface PositioningCoordinator {
   roamJump: {
     find: () => { roofId: string; targetX: number } | null;
     request: (roofId: string, canStart: () => boolean) => boolean;
+    findHop?: (direction?: 'left' | 'right', inPlace?: boolean) => { supportId: string; targetX: number; heightRatio: number } | null;
+    requestHop?: (hop: { supportId: string; targetX: number; heightRatio: number }, canStart: () => boolean) => boolean;
   } | null;
   /** 桌宠当前是否处于全屏隐藏状态（已退到角落） */
   fullscreenHidden: boolean;

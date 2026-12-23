@@ -816,6 +816,10 @@
 }
 
 .mind-confirm-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-height: calc(100dvh - 40px);
   width: min(380px, calc(100vw - 32px));
   padding: 20px 22px 18px;
   border-radius: 16px;
@@ -834,6 +838,9 @@
 }
 
 .mind-confirm-message {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0;
   font-size: 13px;
   line-height: 1.6;

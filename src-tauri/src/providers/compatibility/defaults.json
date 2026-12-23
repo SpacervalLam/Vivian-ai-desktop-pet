@@ -1,0 +1,43 @@
+[
+  {
+    "id": "gemini-4-interactions-temperature",
+    "protocol": "gemini_interactions",
+    "modelPrefix": "gemini-4",
+    "features": { "temperature": "unsupported" }
+  },
+  {
+    "id": "gemini-3.5-lite-interactions-temperature",
+    "protocol": "gemini_interactions",
+    "modelPrefix": "gemini-3.5-flash-lite",
+    "features": { "temperature": "unsupported" }
+  },
+  {
+    "id": "gemini-function-parameters",
+    "protocol": "gemini",
+    "features": { "additionalProperties": "unsupported" }
+  },
+  {
+    "id": "gemini-3-penalties",
+    "protocol": "gemini",
+    "modelPrefix": "gemini-3",
+    "features": { "presencePenalty": "unsupported", "frequencyPenalty": "unsupported" }
+  },
+  {
+    "id": "gemini-4-penalties",
+    "protocol": "gemini",
+    "modelPrefix": "gemini-4",
+    "features": { "presencePenalty": "unsupported", "frequencyPenalty": "unsupported" }
+  },
+  {
+    "id": "gemini-helium-penalties",
+    "protocol": "gemini",
+    "model": "gemini-helium",
+    "features": { "presencePenalty": "unsupported", "frequencyPenalty": "unsupported" }
+  },
+  {
+    "id": "gemma-4-penalties",
+    "protocol": "gemini",
+    "modelPrefix": "gemma-4",
+    "features": { "presencePenalty": "unsupported", "frequencyPenalty": "unsupported" }
+  }
+]

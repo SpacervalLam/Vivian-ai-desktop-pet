@@ -188,6 +188,7 @@ impl CycleWork for Brain {
         material.extend(self.mind.thought_threads_snapshot(chrono::Utc::now().timestamp()).into_iter()
             .filter(|thread| thread.created_at < before && thread.updated_at >= after && thread.updated_at < before)
             .map(|thread| json!({"kind":"private_thought_thread","subjective":true,"thread":thread})));
+        material.extend(self.mind.scratchpad_for_dream(after, before, 4));
         Ok(DreamContext { report, material })
     }
     async fn diary(

@@ -16,7 +16,7 @@ globalThis.performance = { now: () => clock };
 globalThis.setTimeout = (fn, ms) => { const id = ++timerId; timers.set(id, { fn, at: clock + ms }); return id; };
 globalThis.clearTimeout = id => timers.delete(id);
 globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) };
-Math.random = () => 0.4;
+Math.random = () => 0.25;
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
 const advance = async target => {
   await flush();
@@ -120,18 +120,20 @@ try {
   assert.doesNotMatch(pose(), /pose-lean/, 'an interior platform endpoint cannot become a wall');
   cleanup();
 
-  // Same component: a newly idle desktop bypasses a long non-gravity startup wait.
+  // Same component: a newly idle desktop caps the long non-gravity startup wait calmly without pacing frantically.
   gravity = false; fixture.idle = 60; coordinator.physicsEnabled = false; coordinator.physicsLane = null;
   fixture.calls.length = 0;
   render(); cleanup = roamEffect()(); await advance(125_400);
   assert.ok(fixture.calls.includes('get_system_input_idle_seconds'), 'the loop reads system-wide input');
-  assert.ok(fixture.calls.includes('set_window_position'), 'an idle desktop walks within seconds in non-gravity mode too');
-  cleanup(); await advance(133_000);
+  assert.ok(!fixture.calls.includes('set_window_position'), 'a brief idle pause must not immediately pace back and forth');
+  await advance(155_000);
+  assert.ok(fixture.calls.includes('set_window_position'), 'an idle desktop still walks calmly after its idle rest');
+  cleanup(); await advance(163_000);
   assert.equal(coordinator.ambientMoveInFlight, false);
 
   fixture.position = { x: 400, y: 200 };
   fixture.afterSlideWrite = () => { coordinator.dragInFlight = true; };
-  render(); cleanup = roamEffect()(); await advance(clock + 6_000);
+  render(); cleanup = roamEffect()(); await advance(clock + 32_000);
   assert.equal(coordinator.dragInFlight, true, 'the press arrives during a roaming move');
   assert.match(pose(), /pose-idle/, 'an unconfirmed drag still releases the interrupted walking pose');
   fixture.afterSlideWrite = undefined;
@@ -170,8 +172,8 @@ try {
   assert.deepEqual(fixture.emitted.at(-1), { name: 'cross:approach-complete', payload: { stream_id: 'round-1', character_id: 'nana' }, position: beside });
   const facingStyle = () => find(render(), 'chibi-pet-sprite').props.style;
   const sideOn = facingStyle();
-  assert.match(sideOn.backgroundImage, /nana-turn-right-sheet/);
-  assert.equal(sideOn.backgroundPosition, '100% 100%', 'arriving from the left holds the last right-turn frame');
+  assert.match(sideOn.backgroundImage, /nana-walk-right-sheet/);
+  assert.equal(sideOn.backgroundPosition, '0% 0%', 'arrival holds the side-facing walk frame without replaying a turn');
   send('cross:start', { stream_id: 'round-1', speaker_id: 'nana', listener_id: 'vivian' });
   await advance(clock + 250);
   assert.match(pose(), /is-peer-speaking/);
@@ -198,7 +200,7 @@ try {
   assert.equal(coordinator.peerConversationInProgress, false);
   await advance(clock + 200);
   assert.match(pose(), /pose-idle/, 'the last exchange turns back to idle');
-  await advance(clock + 14_000);
+  await advance(clock + 35_000);
   assert.ok(fixture.calls.includes('set_window_position'), 'autonomous roaming resumes after the exchange');
   cleanup(); await advance(clock + 900);
 
@@ -244,7 +246,7 @@ try {
   fixture.idle = 0;
   fixture.position = { x: 300, y: 200 };
   fixture.calls.length = 0;
-  Math.random = () => .2;
+  Math.random = () => .6;
   coordinator.physicsEnabled = true;
   coordinator.physicsLane = { minX: 0, maxX: 900 };
   const jumps = [];
@@ -255,6 +257,22 @@ try {
   render(); cleanup = roamEffect()(); await advance(clock + 8_000);
   assert.deepEqual(jumps, ['nearby-ledge'], 'an eligible roaming turn can request a jump');
   assert.ok(!fixture.calls.includes('set_window_position'), 'a jump leaves window positioning to the physics loop');
+  assert.equal(coordinator.ambientMoveInFlight, false);
+  cleanup();
+
+  // Without any roof ledge, a jump intent still requests a same-surface hop instead of walking.
+  fixture.calls.length = 0;
+  const hops = [];
+  coordinator.roamJump = {
+    find: () => null,
+    request: () => false,
+    findHop: (direction, inPlace) => ({ supportId: 'floor', targetX: inPlace ? 300 : direction === 'left' ? 210 : 390, heightRatio: 0.18 }),
+    requestHop: (hop, canStart) => { assert.equal(canStart(), true); hops.push(hop); return true; },
+  };
+  render(); cleanup = roamEffect()(); await advance(clock + 8_000);
+  assert.equal(hops.length, 1, 'a jump turn without a roof falls back to a same-surface hop');
+  assert.equal(hops[0].supportId, 'floor');
+  assert.ok(!fixture.calls.includes('set_window_position'), 'a hop leaves window positioning to the physics loop');
   assert.equal(coordinator.ambientMoveInFlight, false);
   cleanup();
   console.log('Pet roam execution: input sampling, fast idle startup, held final frame, physics freedom, natural exit and cleanup passed');

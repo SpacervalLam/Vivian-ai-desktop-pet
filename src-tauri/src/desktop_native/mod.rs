@@ -17,6 +17,35 @@ pub struct WindowTarget {
     pub pid: u32,
 }
 
+// Scope the input restriction to this response, including parallel tool futures.
+tokio::task_local! { pub(crate) static GUIDE_TURN: (); }
+
+pub fn guide_mode() -> bool {
+    GUIDE_TURN.try_with(|_| ()).is_ok()
+}
+
+fn allow_input() -> Result<(), String> {
+    if guide_mode() {
+        Err("Desktop guide is active. Show a target with computer_state guide and wait for the user.".into())
+    } else {
+        Ok(())
+    }
+}
+
+impl Action {
+    pub fn validate_guide(&self) -> Result<(), String> {
+        if self.action != "guide" || self.window.is_none()
+            || self.screenshot_id.as_deref().is_none_or(str::is_empty)
+            || self.absolute_coordinates
+            || !matches!((self.element_index, self.x, self.y),
+                (Some(_), None, None) | (None, Some(_), Some(_)))
+        {
+            return Err("Guide requires window, screenshot_id and either element_index or window-relative x,y".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Action {
@@ -36,8 +65,23 @@ pub struct Action {
     pub secondary_action: Option<String>,
     #[serde(skip)]
     pub absolute_coordinates: bool,
+    #[serde(skip)]
+    pub check_input_target: bool,
 }
 impl Action {
+    pub(crate) fn routine_input(&self) -> bool {
+        if self.window.is_none() || self.screenshot_id.as_deref().is_none_or(str::is_empty) {
+            return false;
+        }
+        match self.action.as_str() {
+            "click" => self.element_index.is_some() && self.button.as_deref().unwrap_or("left") == "left",
+            "type" | "set_value" => self.text.as_deref().is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_control)),
+            "key" => matches!(self.keys.as_deref().unwrap_or("").to_ascii_lowercase().as_str(),
+                "left" | "right" | "home" | "end" | "shift+left" | "shift+right"),
+            _ => false,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(
             self.action.as_str(),
@@ -177,9 +221,12 @@ pub enum Request {
         include_text: bool,
         include_screenshot: bool,
     },
+    ReviewInput(Action),
     Perform(Action),
+    Guide(Action),
     PerformAndObserve {
         action: Action,
+        verify: Option<Value>,
         observe_after: bool,
         include_text: bool,
         include_screenshot: bool,
@@ -207,10 +254,20 @@ impl Drop for CancelOnDrop {
 
 #[cfg(windows)]
 pub(crate) mod capture;
+mod feedback;
+pub(crate) use feedback::next_step;
 #[cfg(all(windows, test))]
 mod smoke;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod takeover;
+
+pub(crate) const TAKEOVER: &str = "User took control of the desktop. Input stopped; partial effects are possible. Do not retry. Wait for a new user request and observe again.";
+#[cfg(windows)]
+pub(crate) use windows::{guide_visible, send_media_key};
+#[cfg(not(windows))]
+pub(crate) fn send_media_key(_: u8) -> Result<(), String> { Err("Media keys require Windows".into()) }
 #[cfg(windows)]
 mod text_caret;
 #[cfg(windows)]
@@ -253,6 +310,11 @@ pub async fn request(
     request: Request,
     config: DesktopConfig,
 ) -> Result<Reply, String> {
+    match &request {
+        Request::Perform(_) | Request::PerformAndObserve { .. } => allow_input()?,
+        Request::Guide(_) if !guide_mode() => return Err("No active guide turn".into()),
+        _ => {}
+    }
     #[cfg(windows)]
     {
         let timeout = Duration::from_millis(config.bounded().operation_timeout_ms);
@@ -293,6 +355,41 @@ pub async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_is_not_an_input_action_and_requires_one_bound_target() {
+        let point = Action {
+            action: "guide".into(), window: Some(WindowTarget { id: 1, pid: 2 }),
+            screenshot_id: Some("snapshot".into()), x: Some(0), y: Some(1),
+            ..Default::default()
+        };
+        assert!(point.validate_guide().is_ok());
+        assert!(point.validate().is_err());
+        assert!(Action { element_index: Some(2), x: None, y: None, ..point.clone() }.validate_guide().is_ok());
+        for invalid in [
+            Action { window: None, ..point.clone() },
+            Action { screenshot_id: None, ..point.clone() },
+            Action { element_index: Some(1), ..point.clone() },
+            Action { action: "click".into(), ..point.clone() },
+            Action { absolute_coordinates: true, ..point.clone() },
+            Action { x: None, ..point },
+        ] {
+            assert!(invalid.validate_guide().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn guide_refuses_both_input_routes_before_queueing() {
+        let action = Action { action: "focus".into(), window: Some(WindowTarget {id: 0, pid: 0}), ..Default::default() };
+        let requests = [Request::Perform(action.clone()), Request::PerformAndObserve {
+            action, verify: None, observe_after: true, include_screenshot: true, include_text: true,
+        }];
+        let mut errors = vec![];
+        for input in requests {
+            errors.push(GUIDE_TURN.scope((), request("test".into(), input, DesktopConfig::default())).await);
+        }
+        assert!(!guide_mode());
+        assert!(errors.iter().all(|r| r.as_ref().is_err_and(|e| e.contains("Desktop guide"))));
+    }
     #[test]
     fn invalid_input_never_reaches_native_worker() {
         for input in [

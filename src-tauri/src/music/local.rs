@@ -76,34 +76,31 @@ fn player_loop(rx: mpsc::Receiver<Cmd>) {
 
     // 每首曲子新建 Sink：语义明确（旧 Sink 丢弃 = 停止上一首），
     // 不依赖 `Sink::stop()` 之后是否还能复用的实现细节
-    let mut sink: Option<Sink> = None;
+
 
     for cmd in rx {
         match cmd {
             Cmd::Play(path, ack) => {
-                if let Some(old) = sink.take() {
-                    old.stop();
-                }
-
                 let result = (|| -> Result<(), String> {
+                    let new_sink = Sink::try_new(&handle)
+                        .map_err(|e| format!("创建音频输出失败: {e}"))?;
                     let file = std::fs::File::open(&path)
                         .map_err(|e| format!("打开音频文件失败: {e}"))?;
                     let source = Decoder::new(BufReader::new(file))
-                        .map_err(|e| format!("解码失败（格式可能不受支持）: {e}"))?;
-                    let new_sink = Sink::try_new(&handle)
-                        .map_err(|e| format!("创建音频输出失败: {e}"))?;
+                        .map_err(|e| format!("解码失败: {e}"))?;
                     new_sink.append(source);
-                    sink = Some(new_sink);
+                    let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    *ACTIVE.lock() = Some((new_sink, title));
                     Ok(())
                 })();
 
                 if let Err(e) = &result {
-                    tracing::warn!("[Music/Local] 播放失败 {}: {}", path.display(), e);
+                    tracing::warn!("[Music/Local] 播放失败 {:?}: {}", path, e);
                 }
                 let _ = ack.send(result);
             }
             Cmd::Stop => {
-                if let Some(s) = sink.take() {
+                if let Some(s) = ACTIVE.lock().take().map(|(sink, _)| sink) {
                     s.stop();
                 }
             }
@@ -131,6 +128,31 @@ pub fn play_file(path: &Path) -> Result<(), String> {
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|_| "等待播放线程响应超时".to_string())?
 }
+
+static ACTIVE: Mutex<Option<(rodio::Sink, String)>> = Mutex::new(None);
+
+pub fn current(toggle: bool) -> Option<(String, bool)> {
+    control_current(if toggle { "play_pause" } else { "now_playing" })
+}
+
+pub fn control_current(action: &str) -> Option<(String, bool)> {
+    let guard = ACTIVE.lock();
+    let (sink, title) = guard.as_ref()?;
+    if sink.empty() {
+        return None;
+    }
+    match action {
+        "pause" => sink.pause(),
+        "resume" => sink.play(),
+        "stop" => sink.stop(),
+        "play_pause" if sink.is_paused() => sink.play(),
+        "play_pause" => sink.pause(),
+        "now_playing" => {}
+        _ => return None,
+    }
+    Some((title.clone(), action != "stop" && !sink.is_paused()))
+}
+
 
 // ─── 扫描与检索 ─────────────────────────────────────────────────────────────
 
@@ -190,7 +212,13 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<LocalTrack>) {
             return;
         }
         let path = entry.path();
-        if path.is_dir() {
+        // Windows directory enumeration already includes file attributes.
+        // Avoid one metadata syscall per file; preserve linked-directory semantics.
+        let is_dir = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
             scan_dir(&path, depth + 1, out);
         } else if is_audio_file(&path) {
             let stem = path
@@ -343,8 +371,7 @@ pub fn play(candidate: &TrackCandidate) -> Result<PlayOutcome, String> {
 
 /// 直接播放一个路径，跳过检索。
 ///
-/// 供 `music_play` 的 `track_id` 参数使用（值来自文件工具找到的路径，
-/// 或模型自己用文件工具找到的路径）。曲名/艺术家从文件名反推。
+/// 使用调用方明确指定的文件路径，曲名和艺术家从文件名反推。
 pub fn play_path(path: &Path) -> Result<PlayOutcome, String> {
     if !is_audio_file(path) {
         return Err(format!(

@@ -418,7 +418,7 @@ impl Tool for StrReplaceEditorTool {
                     Ok(()) => ToolResult::standard_success(
                         &format!("已创建 {path}（{} 字节）", body.len()),
                         Some(json!({"path": path, "bytes": body.len()})),
-                    ),
+                    ).with_file_edit(&path, None, body),
                     Err(e) => ToolResult::standard_error(&format!("写入失败：{e}"), None, None),
                 }
             }
@@ -466,7 +466,7 @@ impl Tool for StrReplaceEditorTool {
                     Ok(()) => ToolResult::standard_success(
                         &format!("已替换 {path}（{} 处）。改坏了可以 undo。", if replace_all { count } else { 1 }),
                         Some(json!({"path": path, "replacements": if replace_all { count } else { 1 }})),
-                    ),
+                    ).with_file_edit(&path, Some(&original), &updated),
                     Err(e) => ToolResult::standard_error(&format!("写入失败：{e}"), None, None),
                 }
             }
@@ -495,12 +495,12 @@ impl Tool for StrReplaceEditorTool {
                     lines.insert(line + offset, part.to_string());
                 }
                 let updated = lines.join("\n") + "\n";
-                push_undo(&ctx.session_id, &path, original);
+                push_undo(&ctx.session_id, &path, original.clone());
                 match crate::tools::access::write_file(ctx, &path, &updated) {
                     Ok(()) => ToolResult::standard_success(
                         &format!("已在 {path} 第 {line} 行之后插入内容。"),
                         Some(json!({"path": path, "inserted_after": line})),
-                    ),
+                    ).with_file_edit(&path, Some(&original), &updated),
                     Err(e) => ToolResult::standard_error(&format!("写入失败：{e}"), None, None),
                 }
             }
@@ -514,12 +514,21 @@ impl Tool for StrReplaceEditorTool {
                         &format!("{path} 在本会话里没有可撤销的修改。"),
                         Some(json!({"path": path, "reverted": false})),
                     ),
-                    Some(content) => match crate::tools::access::write_file(ctx, &path, &content) {
-                        Ok(()) => ToolResult::standard_success(
-                            &format!("已撤销 {path} 的最近一次修改。"),
-                            Some(json!({"path": path, "reverted": true})),
-                        ),
-                        Err(e) => ToolResult::standard_error(&format!("回写失败：{e}"), None, None),
+                    Some(content) => {
+                        let current = std::fs::read_to_string(&path).ok();
+                        match crate::tools::access::write_file(ctx, &path, &content) {
+                            Ok(()) => {
+                                let result = ToolResult::standard_success(
+                                    &format!("已撤销 {path} 的最近一次修改。"),
+                                    Some(json!({"path": path, "reverted": true})),
+                                );
+                                match current {
+                                    Some(old) => result.with_file_edit(&path, Some(&old), &content),
+                                    None => result,
+                                }
+                            }
+                            Err(e) => ToolResult::standard_error(&format!("回写失败：{e}"), None, None),
+                        }
                     },
                 }
             }

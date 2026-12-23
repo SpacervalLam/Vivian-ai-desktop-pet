@@ -236,19 +236,8 @@ impl GeminiInteractionsProvider {
             body["system_instruction"] = json!(sys);
         }
 
-        let model_lower = model.to_ascii_lowercase();
-        let customization = self.base.request_customization.read();
-        let deprecates_temperature = if customization.protocol_sampling.is_some()
-            || customization.profile.as_ref().is_some_and(|p| p.sampling.is_some()) {
-            customization.sampling().temperature_path.is_none()
-        } else {
-            model_lower.starts_with("gemini-4") || model_lower.starts_with("gemini-3.5-flash-lite")
-        };
-        drop(customization);
-
         let mut gen_cfg = json!({});
-        if !deprecates_temperature
-            && !self.base.should_omit_temperature()
+        if !self.base.should_omit_temperature()
             && self
                 .base
                 .send_temperature
@@ -690,6 +679,10 @@ impl BaseProvider for GeminiInteractionsProvider {
         json_schema: Option<Value>,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
         self.start_stream(messages, Vec::new(), json_schema).await
+    }
+
+    fn compatibility_protocol(&self) -> &str {
+        "gemini_interactions"
     }
 
     fn get_model(&self) -> &str {

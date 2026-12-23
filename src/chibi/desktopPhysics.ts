@@ -31,12 +31,24 @@ interface DesktopJump {
   duration: number;
 }
 
+export interface HopOptions {
+  direction?: 'left' | 'right';
+  inPlace?: boolean;
+  /** Re-validation target in physical body-x coordinates. */
+  targetX?: number;
+  /** Peak arc height as a fraction of windowHeight. */
+  heightRatio?: number;
+  /** Horizontal hop distance as a fraction of windowHeight when planning. */
+  distanceRatio?: number;
+}
+
 type Vector = [number, number];
 export interface PetContactResult {
   position: Vector;
   velocity: Vector;
   impact: number;
   horizontal: boolean;
+  bottomImpact: boolean;
   supportedByPeer: boolean;
   /** 这一帧最大冲量来自哪个同伴窗口（没有接触时缺省）。 */
   peer?: string | null;
@@ -156,6 +168,86 @@ export class DesktopPhysics {
     this.jump = { roofId: plan.roofId, remaining: plan.duration };
   }
 
+  /**
+   * Plan a playful same-surface hop (horizontal arc along the current floor/roof/enclosure,
+   * or an in-place little jump). Returns null when headroom is tight or the path is blocked.
+   */
+  planHop(windowHeight: number, peers: readonly TerrainRect[], options: HopOptions = {}): DesktopJump | null {
+    const floor = this.screenFloor;
+    const supportId = this.support;
+    const lane = this.lane;
+    if (!floor || !supportId || !lane || this.airborne || !this.hasVisibleSupport() ||
+        !Number.isFinite(windowHeight) || windowHeight <= 0) return null;
+    const s = this.scale;
+    const g = GRAVITY * s;
+    const box = this.enclosure ? this.world.windows.find(r => r.landable !== false && r.id === this.enclosure) : undefined;
+    const ceilingY = box
+      ? Math.max(box.y + 4 * s, floor.y + this.windowTopOffset)
+      : floor.y + this.windowTopOffset;
+    const headroom = this.body.y - ceilingY;
+    const ratio = options.heightRatio !== undefined && Number.isFinite(options.heightRatio)
+      ? Math.max(0.10, Math.min(0.28, options.heightRatio))
+      : 0.18;
+    const clearance = Math.min(windowHeight * ratio, headroom - 2 * s);
+    if (clearance < windowHeight * 0.08) return null;
+
+    const launchSpeed = Math.sqrt(2 * g * clearance);
+    const duration = (2 * launchSpeed) / g;
+    const feet = bottom(this.body);
+
+    const findSpan = (gap: number): Span | undefined => {
+      let spans: Span[] = [{ left: lane.minX, right: lane.maxX + this.body.width }];
+      for (const peer of peers) {
+        if (peer.y >= feet || bottom(peer) <= this.body.y - clearance) continue;
+        spans = subtractSpan(spans, peer.x - gap, right(peer) + gap);
+      }
+      return spans.find(span => this.body.x >= span.left - 0.5 && this.body.x + this.body.width <= span.right + 0.5);
+    };
+    const span = findSpan(8 * s) ?? findSpan(0);
+    if (!span) return null;
+    const minX = span.left;
+    const maxX = Math.max(minX, span.right - this.body.width);
+
+    const intercepted = (vx: number) => !this.enclosure && this.world.windows.some(other => {
+      if (other.pet || other.landable === false || other.id === supportId) return false;
+      const height = feet - other.y;
+      if (height <= 2 * s || height > clearance) return false;
+      const descendingAt = (launchSpeed + Math.sqrt(Math.max(0, 2 * g * (clearance - height)))) / g;
+      return !!this.roofLane(other, this.world, this.body.x + vx * descendingAt);
+    });
+
+    const build = (targetX: number): DesktopJump | null => {
+      if (targetX < minX - 0.5 || targetX > maxX + 0.5) return null;
+      const clampedX = Math.max(minX, Math.min(maxX, targetX));
+      const dx = clampedX - this.body.x;
+      const vx = dx / duration;
+      if (Math.abs(dx) > windowHeight * 1.35 || Math.abs(vx) > 650 * s || intercepted(vx)) return null;
+      return { roofId: supportId, targetX: clampedX, vx, vy: -launchSpeed, duration };
+    };
+
+    if (options.targetX !== undefined) {
+      if (!Number.isFinite(options.targetX)) return null;
+      return options.inPlace ? build(this.body.x) : build(options.targetX);
+    }
+    if (options.inPlace) return build(this.body.x);
+
+    const preferred: 'left' | 'right' = options.direction ?? 'right';
+    const order: Array<'left' | 'right'> = preferred === 'left' ? ['left', 'right'] : ['right', 'left'];
+    const minDist = windowHeight * 0.35;
+    const rawDist = options.distanceRatio !== undefined && Number.isFinite(options.distanceRatio)
+      ? windowHeight * Math.max(0.35, Math.min(1.25, options.distanceRatio))
+      : windowHeight * 0.72;
+    for (const dir of order) {
+      const available = dir === 'right' ? maxX - this.body.x : this.body.x - minX;
+      if (available < minDist) continue;
+      const dist = Math.min(rawDist, available);
+      const candidate = build(this.body.x + (dir === 'right' ? dist : -dist));
+      if (candidate) return candidate;
+    }
+    // No horizontal room or path is intercepted by a low window: fall back to an in-place hop.
+    return build(this.body.x);
+  }
+
   get jumping(): boolean { return this.jump !== null; }
 
   updateWorld(world: TerrainWorld, seconds: number): void {
@@ -200,8 +292,8 @@ export class DesktopPhysics {
     if (this.support && !this.hasVisibleSupport()) this.support = null;
   }
 
-  step(seconds: number): { impact: number; ceilingImpact: number; airborne: boolean } {
-    if (!Number.isFinite(seconds) || seconds <= 0) return { impact: 0, ceilingImpact: 0, airborne: this.airborne };
+  step(seconds: number): { impact: number; bottomImpact: number; ceilingImpact: number; airborne: boolean } {
+    if (!Number.isFinite(seconds) || seconds <= 0) return { impact: 0, bottomImpact: 0, ceilingImpact: 0, airborne: this.airborne };
     // Bound integration after sleep or a suspended WebView; no huge catch-up impulse.
     const dt = Math.min(.05, seconds);
     const s = this.scale;
@@ -222,6 +314,7 @@ export class DesktopPhysics {
     this.support = null;
     let impact = 0;
     let ceilingImpact = 0;
+    let bottomImpact = 0;
     const floor = this.screenFloor;
     // Let the transparent margin below the soles extend past the screen edge.
     const floorY = floor ? bottom(floor) : Infinity;
@@ -250,8 +343,17 @@ export class DesktopPhysics {
       }
       if (bottom(this.body) >= bottom(bounds)) {
         this.body.y = bottom(bounds) - this.body.height;
-        this.vy = collide(this.vy, this.wallVelocity.bottom, 1);
-        if (Math.abs(this.vy - this.wallVelocity.bottom) < 100 * s) { this.vy = 0; this.support = box.id; }
+        bottomImpact = Math.max(0, this.vy - this.wallVelocity.bottom);
+        const plannedLanding = this.jump && this.jump.roofId === box.id;
+        if (plannedLanding) {
+          this.vx = 0;
+          this.vy = 0;
+          this.jump = null;
+          this.support = box.id;
+        } else {
+          this.vy = collide(this.vy, this.wallVelocity.bottom, 1);
+          if (Math.abs(this.vy - this.wallVelocity.bottom) < 100 * s) { this.vy = 0; this.support = box.id; }
+        }
       }
     } else {
       if (floor) {
@@ -273,15 +375,17 @@ export class DesktopPhysics {
       const groundY = roof?.y ?? floorY;
       if (bottom(this.body) >= groundY && this.vy >= 0) {
         this.body.y = groundY - this.body.height;
-        const plannedLanding = this.jump && roof?.id === this.jump.roofId;
+        bottomImpact = this.vy;
+        const landingId = roof?.id ?? floor?.id ?? null;
+        const plannedLanding = this.jump && landingId !== null && landingId === this.jump.roofId;
         if (plannedLanding) this.vx = 0;
         else impact = Math.max(impact, this.vy);
         this.jump = null;
         this.vy = !plannedLanding && this.vy > 180 * s ? -this.vy * .3 : 0;
-        if (this.vy === 0) this.support = roof?.id ?? floor?.id ?? null;
+        if (this.vy === 0) this.support = landingId;
       }
     }
-    return { impact, ceilingImpact, airborne: this.airborne };
+    return { impact, bottomImpact, ceilingImpact, airborne: this.airborne };
   }
 
   contactFrame(previous: Vector, seconds: number) {

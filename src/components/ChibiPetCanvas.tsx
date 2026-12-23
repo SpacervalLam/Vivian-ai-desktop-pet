@@ -59,7 +59,7 @@ import { RoamRhythm } from '../chibi/roamRhythm';
 import { runSustainedPose } from '../chibi/sustainedPose';
 import { leanContactX, leanWallPositions, wallLeanOffsets } from '../chibi/wallLean';
 import { ambientLane, type PetRect } from '../chibi/ambientLane';
-import { greetablePeer, peerApproachPosition, touchingPeer, type PeerWorkArea } from '../chibi/peerApproach';
+import { greetablePeer, peerApproachPosition, touchesBottom, touchingPeer, type PeerWorkArea } from '../chibi/peerApproach';
 import { runSlide } from '../chibi/slideTrack';
 import { dockClip, dockEntryPlayback, dockMotion, planScreenDock, type EdgeDockPlan, type DockSide } from '../chibi/edgeDock';
 import { runFlee, FLEE_TAKEOVER_HOLD_MS, type FleeEnv } from '../chibi/fleeTrack';
@@ -71,7 +71,17 @@ import { optionalAssetSource } from '../utils/optionalResources';
 import { FocusExpression } from '../chibi/focusExpression';
 import type { FocusCue } from '../types';
 import { IdleAccentRhythm } from '../chibi/idleAccentRhythm';
+import { PetDirector, planGlance } from '../chibi/petDirector';
+import { MicroLife, lifeSeed, lifeTempo, type LifeSeed } from '../chibi/microLife';
+import { MusicPulse } from '../chibi/musicPulse';
+import { MediaGate, type MediaKind } from '../chibi/mediaGate';
 import './ChibiPetCanvas.css';
+
+interface MediaVerdictPayload {
+  kind: MediaKind;
+  is_music?: boolean;
+  confidence?: number;
+}
 
 /**
  * 「等待回复」姿态的最长保持时间。
@@ -136,17 +146,17 @@ const TEND_OUT_SPEC = animation('tend-out');
 const SLEEP_WAKE_AFTER_MS = 5 * 60_000;
 
 /** 接话走位序列进行中仍可插入的动作：由用户操作或物理状态直接驱动。 */
-const PEER_SEQUENCE_INTERRUPTS = new Set(['drag', 'dizzy', 'thinking', 'sleep', 'wake']);
+const PEER_SEQUENCE_INTERRUPTS = new Set(['drag', 'land', 'dizzy', 'thinking', 'sleep', 'wake']);
 /** 看手机序列进行中仍可插入的动作。 */
-const PHONE_SEQUENCE_INTERRUPTS = new Set(['drag', 'dizzy', 'wake']);
+const PHONE_SEQUENCE_INTERRUPTS = new Set(['drag', 'land', 'dizzy', 'wake']);
 /** 思考姿态只让这些动作立即接管，其余排到思考自然退场后。 */
-const THINKING_INTERRUPTS = new Set(['drag', 'dizzy', 'sleep', 'wake']);
+const THINKING_INTERRUPTS = new Set(['drag', 'land', 'dizzy', 'sleep', 'wake']);
 /** 生闷气的躲避窗口内仍可插入的动作。 */
-const SULK_INTERRUPTS = new Set(['sulk', 'drag', 'dizzy']);
+const SULK_INTERRUPTS = new Set(['sulk', 'drag', 'land', 'dizzy']);
 /** 正在做这些姿态时不再起新的转身序列。 */
-const TURN_BLOCKING_POSES = new Set(['drag', 'dizzy', 'cast']);
+const TURN_BLOCKING_POSES = new Set(['drag', 'land', 'dizzy', 'cast']);
 /** 等待回复期间仍允许的即时反馈姿态。 */
-const REPLY_WAIT_INTERRUPTS = new Set(['drag', 'dizzy']);
+const REPLY_WAIT_INTERRUPTS = new Set(['drag', 'land', 'dizzy']);
 
 /**
  * 判断当前帧序列是否属于看手机动作（掏出手机 / 看手机）。
@@ -183,6 +193,13 @@ const EDGE_MARGIN_PX = 8;
 const IDLE_ACCENT_RETRY_MS = 1_000;
 /** 双击/单击等交互让动作停留的默认时长。 */
 const POSE_HOLD_MS = 900;
+/** 开心余韵期间，鼠标凑近时主动亲近的最小间隔（ms）。 */
+const WARM_GREET_COOLDOWN_MS = 8_000;
+/** 工作台活动的旁观反应间隔（ms）：干活时偶尔抬头看两眼，避免每个事件都抢戏。 */
+const WORK_WATCH_COOLDOWN_MS = 12_000;
+/** 工作台回合完成 / 出错反应的最小间隔（ms）。 */
+const WORK_DONE_COOLDOWN_MS = 15_000;
+const WORK_ERROR_COOLDOWN_MS = 20_000;
 
     /**
      * 单击（摸头）的反应池：`[动作名, 权重]`，空串代表「这一下不播表情」。
@@ -233,10 +250,13 @@ const PREVIEW_FLEE_GEOMETRY: FleeGeometry = {
  *
  * 不播是**主动的**结果而非兜底：这一下只是被戳了，角色该干嘛干嘛去，
  * 所以调用方拿到空串时什么都不做，让待机与自然眨眼照常继续。
+ * `warm` 为真（开心余韵）时更偏向 `happy`，不太会无动于衷。
  */
-function pickTapReaction(characterId: string): string {
-  const pool: Array<readonly [string, number]> = [...TAP_REACTIONS];
-  if (getMotion('tap', characterId)) pool.push(['tap', 5]);
+function pickTapReaction(characterId: string, warm = false): string {
+  const pool: Array<readonly [string, number]> = warm
+    ? [['smug', 4], ['happy', 6], ['think', 2], ['', 1]]
+    : [...TAP_REACTIONS];
+  if (getMotion('tap', characterId)) pool.push(['tap', warm ? 4 : 5]);
   if (getMotion('spin', characterId)) pool.push(['spin', 2]);
   const total = pool.reduce((sum, [, weight]) => sum + weight, 0);
   let roll = Math.random() * total;
@@ -474,6 +494,24 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     const { frames: TURN_IN_FRAMES, durations: TURN_IN_DURATIONS } = quickTurnPlayback(TURN_SPEC.frames);
     const TURN_BACK = reversePlayback(TURN_SPEC);
     const stageRef = useRef<HTMLDivElement | null>(null);
+    const setStageGaze = useCallback((x: number, y: number) => {
+      const stage = stageRef.current;
+      stage?.style?.setProperty('--gaze-x', `${x}px`);
+      stage?.style?.setProperty('--gaze-y', `${y}px`);
+    }, []);
+    const directorRef = useRef<PetDirector | null>(null);
+    if (!directorRef.current) {
+      directorRef.current = new PetDirector(characterId, Date.now(), characterVisuals(characterId).companion);
+    }
+    const lifeSeedRef = useRef<LifeSeed | null>(null);
+    if (!lifeSeedRef.current) lifeSeedRef.current = lifeSeed();
+    const lastWarmGreetAtRef = useRef(0);
+    const lastWorkWatchAtRef = useRef(0);
+    const lastWorkDoneAtRef = useRef(0);
+    const lastWorkErrorAtRef = useRef(0);
+    const lastPcmAtRef = useRef(0);
+    const lastMusicBeatAtRef = useRef(0);
+    const mediaGateRef = useRef<MediaGate | null>(null);
     const leanOffsetRef = useRef<{ token: number; offsets: number[] } | null>(null);
     const [leanHoldToken, setLeanHoldToken] = useState<number | null>(null);
     const blinkRequestRef = useRef<(() => void) | null>(null);
@@ -488,6 +526,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     const [, setCrossVersion] = useState(0);
     const [audioPlaying, setAudioPlaying] = useState(false);
     const [fling, setFling] = useState({ generation: 0, active: false });
+    const wasAirborneRef = useRef(false);
+    const landedInFlightRef = useRef(false);
     const flingActiveRef = useRef(false);
     flingActiveRef.current = fling.active;
     const presenceMode = useAppStore(state => state.presenceState);
@@ -592,6 +632,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     const nextSulkDodgeAtRef = useRef(0);
     const hoverDodgeDirectionRef = useRef<ChibiDirection | null>(null);
     const moodDissatisfied = useAppStore(state => isDissatisfied(state.currentMood));
+    const moodEnergy = useAppStore(state =>
+      typeof state.currentMood?.energy === 'number' ? state.currentMood.energy : null);
     const recentTapTimesRef = useRef<number[]>([]);
     const lastPressDurationRef = useRef<number | undefined>(undefined);
     /** 一趟逃离是否还在跑：期间点击一律不改动作，免得把正在跑的位移打断在半路。 */
@@ -1291,7 +1333,9 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       clearPoseTimer();
       const token = ++sequenceTokenRef.current;
       const spec = animation('float', characterId);
-      const ready = await sheetLoader.load(sheetUrl(spec, characterId, walkDirectionRef.current));
+      const source = nativeMotion(spec, characterId, walkDirectionRef.current)?.path
+        ?? sheetUrl(spec, characterId, walkDirectionRef.current);
+      const ready = await sheetLoader.load(source);
       if (!ready || sequenceTokenRef.current !== token || pressedRef.current) return null;
       walkFrameDelayMsRef.current = null;
       walkTargetFramesRef.current = null;
@@ -1826,12 +1870,22 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       if (!IDLE_ACCENT || previewMode) return undefined;
       const { intervalSecs, probability, durationMs } = IDLE_ACCENT;
       const expression = new FocusExpression(characterId);
+      const offAttention = listen<Pick<AttentionCue, 'posture' | 'meeting'> | null>(
+        'pet:attention', ({ payload }) => expression.observeAttention(payload, performance.now()),
+      ).catch(() => undefined);
       focusExpressionRef.current = expression;
       const off = listen<FocusCue>('pet:focus', ({ payload }) => expression.observe(payload, performance.now()))
         .catch(() => undefined);
       const rhythm = new IdleAccentRhythm(intervalSecs * 1000, performance.now());
+      const microLife = new MicroLife(performance.now());
       let cancelled = false;
       let timer: number | null = null;
+      /** 行为导演有待办拍子时按到点时刻定时，没有时保持原来的 1s 重试节拍。 */
+      const nextDelay = () => {
+        const due = directorRef.current?.nextDueAt();
+        if (due === undefined || due === null) return IDLE_ACCENT_RETRY_MS;
+        return Math.max(80, Math.min(IDLE_ACCENT_RETRY_MS, due - Date.now()));
+      };
       const arm = (delayMs: number) => {
         if (cancelled) return;
         if (timer !== null) window.clearTimeout(timer);
@@ -1844,21 +1898,47 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             && !positioningCoordinator.smartPositioningInFlight && !positioningCoordinator.fleeInFlight
             && !positioningCoordinator.physicsInFlight;
           const now = performance.now();
+          // 音乐停了（超过约 1s 没再收到 PCM）就把律动幅度收回，避免定格在最后一拍。
+          if (lastPcmAtRef.current && now - lastPcmAtRef.current > 900) {
+            lastPcmAtRef.current = 0;
+            mediaGateRef.current?.reset();
+            physicsLayerRef.current?.style?.setProperty('--music-bounce', '0');
+          }
+          // 情绪余韵的小拍子（戳后偷瞄/回正、开心回味）优先于常规待机点缀。
+          const beat = directorRef.current?.next(Date.now(), free) ?? null;
+          if (beat) {
+            applyMotion(beat.motion, beat.durationMs);
+            rhythm.played(now, beat.durationMs);
+            arm(nextDelay());
+            return;
+          }
+          if (free && mouseFollowMode !== 'off') {
+            // 空闲时的视线扫视：精力越足、心情越好，看得越勤；生闷气时收敛一点。
+            const affect = directorRef.current?.bias(Date.now());
+            const energy = useAppStore.getState().currentMood?.energy;
+            const saccade = microLife.next(now, true, {
+              energy: typeof energy === 'number' ? energy / 100 : undefined,
+              warm: affect?.warm,
+              sullen: affect?.sullen,
+            });
+            if (saccade) setStageGaze(saccade.x, saccade.y);
+          }
           const periodic = rhythm.ready(now, free);
           const selected = expression.next(now, free, periodic && Math.random() < probability);
           if (selected) applyMotion(selected, selected === 'lean' ? undefined : durationMs);
           if (periodic || selected) rhythm.played(now, durationMs);
-          arm(IDLE_ACCENT_RETRY_MS);
+          arm(nextDelay());
         }, delayMs);
       };
-      arm(IDLE_ACCENT_RETRY_MS);
+      arm(nextDelay());
       return () => {
         cancelled = true;
         if (timer !== null) window.clearTimeout(timer);
+        void offAttention.then(unlisten => unlisten?.());
         if (focusExpressionRef.current === expression) focusExpressionRef.current = null;
         void off.then(unlisten => unlisten?.());
       };
-    }, [applyMotion, canBlink, characterId, isAtRest, previewMode]);
+    }, [applyMotion, canBlink, characterId, isAtRest, mouseFollowMode, previewMode, setStageGaze]);
 
     useEffect(() => {
       if (previewMode) {
@@ -1866,6 +1946,10 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         return () => cancelAnimationFrame(readyFrame);
       }
       void invoke('start_cursor_tracking', { characterId: getCharacterId() ?? undefined }).catch(() => {});
+      // 若此前开启了音乐律动，启动时确保后端音频捕获也处于开启状态（命令幂等）。
+      void invoke<boolean>('get_music_reactive')
+        .then(enabled => { if (enabled === true) return invoke('set_music_reactive', { enabled: true }); })
+        .catch(() => {});
       const readyFrame = requestAnimationFrame(() => onReadyRef.current?.());
       return () => cancelAnimationFrame(readyFrame);
     }, [previewMode]);
@@ -1950,6 +2034,14 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       });
       const mayShowSpeechFeedback = () => !waitingForReplyRef.current && !pressAliveRef.current &&
         !positioningCoordinator.dragInFlight && speechDisplayMotion(poseNameRef.current, true, false) === 'talk';
+      void add<{ character_id: string }>('drag:land', p => {
+        if (!mine(p.character_id) || pressedRef.current || positioningCoordinator.dragInFlight
+          || poseNameRef.current === 'sleep' || poseNameRef.current === 'land') return;
+        if (getMotion('land', characterId)) {
+          landedInFlightRef.current = wasAirborneRef.current;
+          applyMotion('land');
+        }
+      });
       void add<{ character_id: string; generation: number; active: boolean }>('drag:fling', p => {
         if (!mine(p.character_id) || !Number.isSafeInteger(p.generation) || p.generation <= 0) return;
         setFling(previous => {
@@ -1957,6 +2049,80 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             || (p.generation === previous.generation && !previous.active)) return previous;
           return { generation: p.generation, active: p.active };
         });
+      });
+      const canReactToWork = () => !gameMode && presenceModeRef.current === 'online' && dockOff() && isAtRest()
+        && !pressAliveRef.current && !waitingForReplyRef.current
+        && !positioningCoordinator.dragInFlight && !positioningCoordinator.fullscreenHidden
+        && !positioningCoordinator.fullscreenInFlight && !positioningCoordinator.fleeInFlight
+        && sleepPhaseRef.current === 'idle' && phoneAnimationPhaseRef.current === 'idle';
+      // 工作台在干活时，空闲的桌宠偶尔抬头看两眼；完成/出错各有一次带冷却的反应。
+      void add<{ session_id?: string }>('coding:thinking', p => {
+        if (!p?.session_id) return;
+        const now = Date.now();
+        if (now - lastWorkWatchAtRef.current < WORK_WATCH_COOLDOWN_MS || !canReactToWork()) return;
+        lastWorkWatchAtRef.current = now;
+        applyMotion('think');
+      });
+      void add<{ session_id?: string }>('coding:tool_call', p => {
+        if (!p?.session_id) return;
+        const now = Date.now();
+        if (now - lastWorkWatchAtRef.current < WORK_WATCH_COOLDOWN_MS || !canReactToWork()) return;
+        lastWorkWatchAtRef.current = now;
+        applyMotion('look', 1600);
+      });
+      void add<{ session_id?: string; status?: string }>('coding:turn_done', p => {
+        if (!p?.session_id || (p.status && p.status !== 'idle')) return;
+        const now = Date.now();
+        if (now - lastWorkDoneAtRef.current < WORK_DONE_COOLDOWN_MS || !canReactToWork()) return;
+        lastWorkDoneAtRef.current = now;
+        directorRef.current?.notePraise(now, 0.6);
+        applyMotion('happy', 1100);
+      });
+      void add<{ session_id?: string; kind?: string }>('coding:error', p => {
+        if (!p?.session_id || p.kind === 'canceled') return;
+        const now = Date.now();
+        if (now - lastWorkErrorAtRef.current < WORK_ERROR_COOLDOWN_MS || !canReactToWork()) return;
+        lastWorkErrorAtRef.current = now;
+        applyMotion(getMotion('tired', characterId) ? 'tired' : 'think', 1800);
+      });
+      // 音乐律动：后端开启系统音频捕获后推送 audio:pcm；媒体语义门控先判断当前播放的
+      // 是不是音乐（视频/播客/直播/游戏不跟着摆），确认音乐才给完整律动并允许打拍，
+      // 判不出来时只按音频特征给轻律动（或不动），避免把看剧当听歌。
+      const musicPulse = new MusicPulse();
+      const mediaGate = new MediaGate();
+      mediaGateRef.current = mediaGate;
+      let lastBounce = -1;
+      const setMusicBounce = (value: number) => {
+        const next = Math.round(Math.min(1, Math.max(0, value)) * 100) / 100;
+        if (Math.abs(next - lastBounce) < 0.02) return;
+        lastBounce = next;
+        physicsLayerRef.current?.style?.setProperty('--music-bounce', String(next));
+      };
+      // 启动时查询一次当前媒体判别，后续靠 media:classified 事件更新。
+      void invoke<MediaVerdictPayload>('companion_media_semantics')
+        .then(payload => { if (!cancelled && payload?.kind) mediaGate.setVerdict(payload, performance.now()); })
+        .catch(() => {});
+      void add<MediaVerdictPayload>('media:classified', payload => {
+        if (payload?.kind) mediaGate.setVerdict(payload, performance.now());
+      });
+      void add<number[]>('audio:pcm', samples => {
+        if (presenceModeRef.current !== 'online' || !dockOff() || gameMode
+          || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          mediaGate.reset();
+          setMusicBounce(0);
+          return;
+        }
+        const now = performance.now();
+        const pulse = musicPulse.process(samples, now);
+        lastPcmAtRef.current = now;
+        const gate = mediaGate.process(samples, pulse, now);
+        setMusicBounce(pulse.level * gate.scale);
+        if (gate.allowAction && pulse.beat && pulse.level >= 0.35
+          && now - lastMusicBeatAtRef.current >= 40_000
+          && isAtRest() && !positioningCoordinator.ambientMoveInFlight && !positioningCoordinator.dragInFlight) {
+          lastMusicBeatAtRef.current = now;
+          applyMotion(getMotion('music', characterId) ? 'music' : 'happy', 3200);
+        }
       });
       void add<{ character_id?: string }>('tts:started', (p) => {
         if (mine(p.character_id)) setAudioPlaying(true);
@@ -2131,6 +2297,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         if (!mine(p.character_id) || p.channel === 'wechat') return;
         waiting.finish(p.stream_id ?? '');
         updateWaiting();
+        // 聊完一轮开心的话，余温会停留一阵子并影响接下来的巡游与反应。
+        if (success) directorRef.current?.notePraise(Date.now(), 1);
         if (success && !waiting.thinking && mayShowSpeechFeedback()) applyMotion('happy', 850);
       };
       void add<ReplyEvent>('chat:done', p => finishReply(p, true));
@@ -2169,6 +2337,10 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         void add<CrossPresentationEvent & { conv_state?: string; should_continue?: boolean }>(event, p => {
           const finished = cross.finish(p.stream_id);
           if (finished) refreshCross();
+          // 和室友聊得开心也会留下一点余温（强度不足时不触发回味动作）。
+          if (event === 'cross:done' && p.conv_state !== 'preempted') {
+            directorRef.current?.notePraise(Date.now(), 0.55);
+          }
           if (!p.stream_id) return;
           if (event === 'cross:error' || p.conv_state === 'preempted') {
             removeMeeting(p.stream_id);
@@ -2198,6 +2370,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       return () => {
         cancelled = true;
         unlisteners.forEach((unlisten) => unlisten());
+        if (mediaGateRef.current === mediaGate) mediaGateRef.current = null;
         clearThinkingWatchdog();
         clearCrossWatchdog();
         clearPhoneTimer();
@@ -2231,8 +2404,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         if (rhythm.ready(performance.now())) await walkOnce();
         else arm();
       };
-      const scheduleNext = (retry = false) => {
-        rhythm.schedule(performance.now(), retry);
+      const scheduleNext = (retry = false, moveDurationMs = 0) => {
+        rhythm.schedule(performance.now(), retry, moveDurationMs);
         arm();
       };
       const holdAtEdge = async (holdMs: number, side: ChibiDirection) => {
@@ -2267,6 +2440,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         positioningCoordinator.ambientMoveInFlight = true;
         // 只有「被占用」才值得重试；能走到判断这一步说明是主动决定不走，按静息期处理。
         let retry = false;
+        let moveDurationMs = 0;
         let walkToken: number | undefined;
         try {
           const windowHandle = getCurrentWindow();
@@ -2308,7 +2482,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             margin,
           );
           const jumpControls = desktopPhysicsEnabled ? positioningCoordinator.roamJump : null;
-          if (jumpControls && (lane.maxX - lane.minX < MIN_ROAM_TRAVEL_PX || Math.random() < .32)) {
+          if (jumpControls && lane.maxX - lane.minX < MIN_ROAM_TRAVEL_PX) {
             const jump = jumpControls.find();
             if (jump && jumpControls.request(jump.roofId, () => !cancelled && !pressedRef.current && isAtRest())) {
               if (Math.abs(jump.targetX - position.x) > .5) setWalkDirection(jump.targetX < position.x ? 'left' : 'right');
@@ -2341,10 +2515,12 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             }
             if (cancelled || !isAtRest()) return;
           }
+          // 开心余韵：更愿意待在附近，步子也更轻快。
+          const warm = directorRef.current?.bias(Date.now()).warm === true;
           // 一趟行动的意图由纯函数决定（巡逻 / 靠墙 / 闲逛 / 张望 / 围观兴趣点），这里只负责执行。
           const lean = resolveMotion('lean', characterId);
           const roam = planRoam({
-            x: position.x, ...lane, gravity: desktopPhysicsEnabled, interest,
+            x: position.x, ...lane, gravity: desktopPhysicsEnabled, interest, warm,
             // 站台、任务栏和同伴占位都会限制可走区间，只有显示器边缘可以倚靠。
             walls: {
               left: lean.kind === 'animation' && lane.walls.left && Math.round(lane.minX) === wallPositions.left && leanContactX(lean, characterId, 'left') !== null,
@@ -2360,11 +2536,48 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             return;
           }
 
+          // 重力模式跳跃：优先在有可达窗口顶边时跳上去，同时保留支撑面弧跳和原地小跳。
+          if (roam.intent === 'jump') {
+            if (jumpControls) {
+              const preferRoof = Math.random() < 0.65;
+              const roofJump = preferRoof ? jumpControls.find() : null;
+              if (roofJump && jumpControls.request(roofJump.roofId, () => !cancelled && !pressedRef.current && isAtRest())) {
+                if (Math.abs(roofJump.targetX - position.x) > .5) setWalkDirection(roofJump.targetX < position.x ? 'left' : 'right');
+                return;
+              }
+              const hop = jumpControls.findHop?.(roam.direction, Math.random() < 0.35) ?? null;
+              if (hop && jumpControls.requestHop?.(hop, () => !cancelled && !pressedRef.current && isAtRest())) {
+                if (Math.abs(hop.targetX - position.x) > .5) setWalkDirection(hop.targetX < position.x ? 'left' : 'right');
+                else setWalkDirection(roam.direction);
+                return;
+              }
+              const fallbackRoof = !preferRoof ? jumpControls.find() : null;
+              if (fallbackRoof && jumpControls.request(fallbackRoof.roofId, () => !cancelled && !pressedRef.current && isAtRest())) {
+                if (Math.abs(fallbackRoof.targetX - position.x) > .5) setWalkDirection(fallbackRoof.targetX < position.x ? 'left' : 'right');
+                return;
+              }
+            }
+            if (roam.gesture) applyMotion(roam.gesture.motion, roam.gesture.durationMs);
+            return;
+          }
+
           if (!roam.edge && Math.abs(dx) < WALK_DISTANCE_MIN_PX) return;
 
           // 时长与步数都由距离推（walkPlan）：走多远就花多久，腿摆一格地面挪一格。
-          const plan = planAmbientWalk(dx, undefined, walkCycleTravelPx(characterId, dx > 0 ? 'right' : 'left'), characterId);
+          const plan = planAmbientWalk(dx, warm ? 1.08 : undefined, walkCycleTravelPx(characterId, dx > 0 ? 'right' : 'left'), characterId);
           const nextDirection: ChibiDirection = dx === 0 ? roam.direction : plan.direction;
+
+          // 先看后动：动身前先朝目标方向看一小拍，再转身起步。
+          const glance = planGlance(nextDirection);
+          setStageGaze(glance.x, glance.y);
+          await wait(glance.durationMs);
+          if (cancelled || pressedRef.current || !isAtRest()
+            || positioningCoordinator.dragInFlight || positioningCoordinator.fleeInFlight
+            || crossPresentationRef.current.motion || positioningCoordinator.peerConversationInProgress) {
+            setStageGaze(0, 0);
+            return;
+          }
+          setStageGaze(0, 0);
 
           const turning = playTurn(nextDirection);
           const turnToken = sequenceTokenRef.current;
@@ -2376,6 +2589,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           }
 
           // 走动与窗口滑动并行、共用同一条时长轴（frames × frameDelayMs === durationMs）。
+          const walkStartedAt = performance.now();
           const walk = plan.walking ? beginWalk(nextDirection, plan.frames, plan.frameDelayMs) : null;
           walkToken = walk?.token ?? sequenceTokenRef.current;
           const slid = dx === 0 || await runSlide({
@@ -2392,6 +2606,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
               positioningCoordinator.physicsInFlight ||
               positioningCoordinator.peerConversationInProgress || !!crossPresentationRef.current.motion || sequenceTokenRef.current !== walkToken,
           });
+          if (dx !== 0) moveDurationMs = Math.max(0, performance.now() - walkStartedAt);
           // 手按住时可能只想点击。结束巡游姿态，已接管的表情由 token 保留。
           if (!slid || (walk && !await walk.done)) {
             if (!cancelled) returnToTone(walkToken);
@@ -2402,14 +2617,18 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             return;
           }
           // 走完这一步再确认有没有和谁挤到一起：两边同时在动时路线会失效，
-          // 撞上就得当场有反应（上报相遇 + 晕一下），而不是无声穿过去。
+          // 撞上就上报相遇，并根据接触方向播放落地或晕眩。
           const landed: PetRect = { id: characterId, x: targetX, y: position.y, width: size.width, height: size.height };
           const bumped = touchingPeer(landed, peers, 2 * monitor.scaleFactor);
           if (bumped) {
             void invoke('peer_proximity_event', {
               characterId, peerId: bumped.id, kind: 'bump',
             }).catch(() => {});
-            applyMotion('dizzy', 1400);
+            if (touchesBottom(landed, bumped)) {
+              if (getMotion('land', characterId)) applyMotion('land');
+            } else {
+              applyMotion('dizzy', 1400);
+            }
             await wait(600);
             return;
           }
@@ -2443,7 +2662,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           if (walkToken !== undefined && !cancelled && !positioningCoordinator.dragInFlight) returnToTone(walkToken);
         } finally {
           positioningCoordinator.ambientMoveInFlight = false;
-          scheduleNext(retry);
+          scheduleNext(retry, moveDurationMs);
         }
       };
 
@@ -2455,9 +2674,10 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           sequenceTokenRef.current += 1;
           if (!positioningCoordinator.dragInFlight) returnToTone();
         }
+        setStageGaze(0, 0);
         positioningCoordinator.ambientMoveInFlight = false;
       };
-    }, [ambientMotionEnabled, applyMotion, beginLean, beginWalk, characterId, desktopPhysicsEnabled, isAtRest, playTurn, playTurnBack, previewMode, returnToTone]);
+    }, [ambientMotionEnabled, applyMotion, beginLean, beginWalk, characterId, desktopPhysicsEnabled, isAtRest, playTurn, playTurnBack, previewMode, returnToTone, setStageGaze]);
 
     useEffect(() => () => {
       clearPoseTimer();
@@ -2598,7 +2818,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       }
     }, [previewMode, userTookWindow]);
 
-    const reactToDissatisfaction = useCallback((direction?: ChibiDirection) => {
+    const reactToDissatisfaction = useCallback((direction?: ChibiDirection, onset = false) => {
       const now = Date.now();
       const coordinator = positioningCoordinator;
       if (now < nextSulkDodgeAtRef.current || fleeingRef.current || poseNameRef.current === 'sulk'
@@ -2609,6 +2829,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         || coordinator.peerConversationInProgress || waitingForReplyRef.current
         || sleepPhaseRef.current !== 'idle' || phoneAnimationPhaseRef.current !== 'idle'
         || pressAliveRef.current || speakingRef.current) return;
+      // 真的开始闹别扭时才记入余韵：偷瞄与回正跟着这次反应排期。
+      directorRef.current?.notePoke(now, onset);
       hoverDodgeDirectionRef.current = null;
       nextSulkDodgeAtRef.current = now + SULK_DODGE_COOLDOWN_MS;
       const sulk = resolveMotion('sulk', characterId);
@@ -2640,7 +2862,9 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         pressDurationMs: lastPressDurationRef.current,
       };
       lastPressDurationRef.current = undefined;
-      const { annoyed, onset } = tapLedgerRef.current.note(now);
+      const director = directorRef.current;
+      const tolerance = director?.pokeTolerance(now) ?? 1;
+      const { annoyed, onset } = tapLedgerRef.current.note(now, tolerance);
       const doubleClick = takePendingClick();
 
       // 闪避尚未结束时保留当前动作。
@@ -2651,13 +2875,15 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
 
       // 连戳引发一小段玩闹反应，账本到期后自然恢复。
       if (onset) {
-        reactToDissatisfaction(hoverDodgeDirectionRef.current ?? undefined);
+        reactToDissatisfaction(hoverDodgeDirectionRef.current ?? undefined, true);
         onInteraction?.('rough_click', metrics);
         if (doubleClick) onOpenQuickChat?.();
         return;
       }
 
       if (annoyed) {
+        // 还在气头上又被戳了一下：余韵继续往后推，等手停下才肯偷瞄。
+        director?.notePoke(now, false);
         if (doubleClick) onOpenQuickChat?.();
         return;
       }
@@ -2671,7 +2897,19 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
 
       clickTimerRef.current = setTimeout(() => {
         clickTimerRef.current = null;
-        const reaction = pickTapReaction(characterId);
+        const at = Date.now();
+        const current = directorRef.current;
+        const bias = current?.bias(at);
+        if (bias?.sullen) {
+          // 气还没全消时被轻轻摸一下：当作被哄，哼一声（smug）就消气。
+          current?.noteGentleTouch(at, true);
+          nextSulkDodgeAtRef.current = 0;
+          applyMotion('smug');
+          onInteraction?.('single_click', metrics);
+          return;
+        }
+        current?.noteGentleTouch(at, false);
+        const reaction = pickTapReaction(characterId, bias?.warm === true);
         if (reaction) applyMotion(reaction);
         onInteraction?.('single_click', metrics);
       }, 230);
@@ -2694,16 +2932,19 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
      * `frame` 序号在主图集里没有意义，拿它去定位只会取到无关的一格。
      */
     // Both frontend gravity and backend inertial flings use atlas slot 3 (drag).
-    // A collision's dizzy pose stays above this overlay, including during speech.
-    const physicalMotion = (physics.airborne || fling.active) && poseName !== 'dizzy' && !positioningCoordinator.dragInFlight ? 'drag' : poseName;
+    // Keep impact animations visible through the rebound and speech.
+    const physicalMotion = (physics.airborne || fling.active) && poseName !== 'land' && poseName !== 'dizzy' && !positioningCoordinator.dragInFlight ? 'drag' : poseName;
     // Trigger character-specific landing animation when returning to ground after drag/fling/fall.
-    const wasAirborneRef = useRef(false);
     const airborneOrDragged = physics.airborne || fling.active || poseName === 'drag';
     useEffect(() => {
       const wasAirborne = wasAirborneRef.current;
       wasAirborneRef.current = airborneOrDragged;
       if (!wasAirborne || airborneOrDragged || previewMode) return;
-      if (poseName === 'dizzy' || poseName === 'sleep' || pressedRef.current || !dockOff()) return;
+      if (landedInFlightRef.current) {
+        landedInFlightRef.current = false;
+        return;
+      }
+      if (poseName === 'land' || poseName === 'dizzy' || poseName === 'sleep' || pressedRef.current || !dockOff()) return;
       if (getMotion('land', characterId)) {
         applyMotion('land');
       }
@@ -2818,6 +3059,18 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     const blinkAsset = walkBlink ? `/chibi/${characterId}-walk-blink.webp`
       : blinkSpec ? poseBlinkArtwork(characterId) : null;
     const blinkArtwork = blinkAsset ? characterAssetSource(blinkAsset) : null;
+    const lifeBias = directorRef.current?.bias(Date.now());
+    const lifeTempoValue = lifeTempo({
+      energy: typeof moodEnergy === 'number' ? moodEnergy / 100 : undefined,
+      warm: lifeBias?.warm === true,
+      sullen: lifeBias?.sullen === true,
+    });
+    const lifeStyle = {
+      '--life-breath-sec': `${lifeTempoValue.breathSeconds}s`,
+      '--life-sway-sec': `${lifeTempoValue.swaySeconds}s`,
+      '--life-phase': `${lifeSeedRef.current?.phaseSeconds ?? 0}s`,
+      '--life-sway-x': `${lifeSeedRef.current?.swayXPercent ?? 1.1}`,
+    } as CSSProperties;
 
     return (
       <div
@@ -2835,6 +3088,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           <div className="chibi-pet-shadow" />
           <div ref={physicsLayerRef} className="chibi-pet-physics-feedback">
           <div ref={tapFeedbackRef} className="chibi-pet-tap-feedback">
+            <div className="chibi-pet-life" style={lifeStyle}>
             {/* 默认尺寸校准与逐帧变换分层，底边贴边只调整裁切线的垂直对齐。 */}
             <div
               className="chibi-pet-default-size"
@@ -2849,9 +3103,29 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
                 const bounds = event.currentTarget.getBoundingClientRect();
                 const direction = event.clientX < bounds.left + bounds.width / 2 ? 'right' : 'left';
                 hoverDodgeDirectionRef.current = direction;
-                if (moodDissatisfied || tapLedgerRef.current.isAnnoyed(Date.now())) {
+                const now = Date.now();
+                if (moodDissatisfied || tapLedgerRef.current.isAnnoyed(now)) {
                   reactToDissatisfaction(direction);
+                  return;
                 }
+                // 偷看被抓包：正在张望或偷瞄时被鼠标凑近，立刻装作若无其事。
+                if (!gameMode && poseNameRef.current === 'look' && presenceModeRef.current === 'online' && dockOff()) {
+                  applyMotion('smug');
+                  return;
+                }
+                // 开心余韵：凑过来时主动亲近一下（有冷却），而不是毫无反应。
+                const bias = directorRef.current?.bias(now);
+                if (!bias?.warm || now - lastWarmGreetAtRef.current < WARM_GREET_COOLDOWN_MS) return;
+                const coordinator = positioningCoordinator;
+                if (gameMode || presenceModeRef.current !== 'online' || !dockOff() || !isAtRest()
+                  || pressAliveRef.current || waitingForReplyRef.current
+                  || coordinator.dragInFlight || coordinator.fullscreenHidden || coordinator.fullscreenInFlight
+                  || coordinator.physicsInFlight || coordinator.ambientMoveInFlight
+                  || coordinator.smartPositioningInFlight || coordinator.fleeInFlight
+                  || coordinator.peerConversationInProgress || sleepPhaseRef.current !== 'idle'
+                  || phoneAnimationPhaseRef.current !== 'idle') return;
+                lastWarmGreetAtRef.current = now;
+                applyMotion(Math.random() < 0.5 ? 'happy' : 'smug');
               }}
               onMouseDown={(event) => {
                 if (event.button !== 0 || (!previewMode && !event.ctrlKey)) return;
@@ -2962,6 +3236,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
               />}
             </div>
             </div>
+          </div>
           </div>
           </div>
         </div>

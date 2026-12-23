@@ -396,6 +396,11 @@ fn default_deepseek_timeout_secs() -> u64 {
 /// 这些功能会加大 token 消耗，可由 `enable` 总开关统一关闭。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldConfig {
+    /// Shared daily estimate for autonomous companionship. Zero keeps local reactions only.
+    #[serde(default = "default_ambient_budget")]
+    pub ambient_daily_tokens: u64,
+    #[serde(default)]
+    pub allow_window_llm: bool,
     #[serde(default)]
     pub perception: crate::world::perception::PerceptionConfig,
     /// 总开关：关闭后所有"活着"功能停止（不感知世界、不内心独白、不记忆巩固）
@@ -445,9 +450,13 @@ pub struct WorldConfig {
     pub sleep_end_hour: u32,
 }
 
+fn default_ambient_budget() -> u64 { 30_000 }
+
 impl Default for WorldConfig {
     fn default() -> Self {
         Self {
+            ambient_daily_tokens: default_ambient_budget(),
+            allow_window_llm: false,
             perception: crate::world::perception::PerceptionConfig::default(),
             enable: true,
             inject_into_prompt: true,
@@ -1925,19 +1934,6 @@ fn ensure_task_routes(cfg: &mut AppConfig) {
     }
 
     if !cfg.characters.list.iter().any(|c|c.id==cfg.characters.active_id) { cfg.characters.active_id=cfg.characters.list.first().map(|c|c.id.clone()).unwrap_or_default(); }
-    // Migrate the retired shared reply slot without overwriting any pet.
-    if let Some(old)=cfg.routing_matrix.get("companion").filter(|route|!route.model.trim().is_empty()).cloned(){
-        let mut targets: Vec<String> = cfg.characters.list.iter().map(|entry| format!("companion_{}", entry.id)).collect();
-        for key in cfg.routing_matrix.keys() {
-            if key.starts_with("companion_") && !targets.contains(key) {
-                targets.push(key.clone());
-            }
-        }
-        for key in targets {
-            if cfg.routing_matrix.get(&key).is_none_or(|route|route.model.trim().is_empty()) {cfg.routing_matrix.insert(key,old.clone());}
-        }
-    }
-    cfg.routing_matrix.insert("companion".into(),TaskRouteConfig::empty());
     let tasks = crate::providers::task_catalog::tasks();
     cfg.routing_matrix.retain(|key, _| key.starts_with("companion_") || tasks.iter().any(|spec| &spec.id == key));
     for spec in tasks.iter() {
@@ -1954,29 +1950,10 @@ fn ensure_task_routes(cfg: &mut AppConfig) {
 mod character_reply_route_tests {
     use super::*;
     #[test]
-    fn migrates_legacy_reply_model_without_overwriting_explicit_character_models() {
-        let mut cfg=AppConfig::default();
-        cfg.characters.list = vec![
-            CharacterEntry { id: "vivian".into(), name: "Vivian".into(), model_dir: String::new(), model_kind: String::new(), default_online: true },
-            CharacterEntry { id: "nana".into(), name: "Nana".into(), model_dir: String::new(), model_kind: String::new(), default_online: true },
-        ];
-        cfg.routing_matrix.get_mut("companion").unwrap().model="legacy".into();
-        let mut vivian_route = TaskRouteConfig::empty();
-        vivian_route.model = "vivian-own".into();
-        cfg.routing_matrix.insert("companion_vivian".into(), vivian_route);
-        cfg.routing_matrix.insert("companion_nana".into(), TaskRouteConfig::empty());
-        ensure_task_routes(&mut cfg);
-        assert_eq!(cfg.routing_matrix["companion_vivian"].model,"vivian-own");
-        assert_eq!(cfg.routing_matrix["companion_nana"].model,"legacy");
-        assert!(cfg.routing_matrix["companion"].model.is_empty());
-        cfg.routing_matrix.get_mut("companion_nana").unwrap().model.clear();
-        ensure_task_routes(&mut cfg);
-        assert!(cfg.routing_matrix["companion_nana"].model.is_empty());
-    }
-    #[test]
-    fn fresh_config_has_only_empty_character_reply_models_and_no_shared_model() {
+    fn fresh_config_has_only_empty_character_reply_models_and_no_removed_companion_route() {
         let mut cfg=AppConfig::default();ensure_task_routes(&mut cfg);
-        assert!(cfg.routing_matrix["companion"].model.is_empty());
+        assert!(!cfg.routing_matrix.contains_key("companion"));
+        assert!(cfg.routing_matrix["dialogue"].model.is_empty());
         for (key, route) in &cfg.routing_matrix {
             if key.starts_with("companion_") { assert!(route.model.is_empty()); }
         }
@@ -2115,6 +2092,11 @@ impl ConfigManager {
     /// （如 `get_field<T>(&self, key: &str) -> T`），避免整份 AppConfig 克隆。
     pub fn get_all(&self) -> AppConfig {
         self.config.read().clone()
+    }
+
+    pub fn allow_window_llm(&self) -> bool {
+        let config = self.config.read();
+        config.world.enable && config.world.allow_window_llm
     }
 
     /// The one-second game observer needs only these preferences, not model keys/history caches.

@@ -363,10 +363,24 @@ pub fn create_task_provider(
         client,
         CacheStrategy::from_str(&config.tools.cache_strategy),
     )?;
+    let send_temperature = task_config
+        .send_temperature
+        .unwrap_or(config.ai.send_temperature);
+    if !send_temperature && task_config.temperature.is_some() {
+        static WARNED_OMITTED_TEMP: once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashSet<String>>> =
+            once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+        let sig = format!("{effective_type}:{}", provider_config.model);
+        if WARNED_OMITTED_TEMP.lock().map(|mut s| s.insert(sig)).unwrap_or(false) {
+            tracing::warn!(
+                provider_type = effective_type,
+                model = %provider_config.model,
+                configured_temperature = ?task_config.temperature,
+                "Configured temperature is omitted because send_temperature is false"
+            );
+        }
+    }
     provider.set_request_parameters(
-        task_config
-            .send_temperature
-            .unwrap_or(config.ai.send_temperature),
+        send_temperature,
         task_config
             .send_max_tokens
             .unwrap_or(config.ai.send_max_tokens),

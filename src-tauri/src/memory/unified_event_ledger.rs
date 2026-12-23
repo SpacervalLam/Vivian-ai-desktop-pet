@@ -213,6 +213,7 @@ fn create_ledger_schema(conn: &Connection) -> rusqlite::Result<()> {
 struct LedgerDb {
     conn: Connection,
     persisted: HashMap<String, u64>,
+    dirty: bool,
 }
 
 fn event_row_fingerprint(bucket: &str, json: &str) -> u64 {
@@ -242,6 +243,7 @@ impl LedgerDb {
         Ok(Self {
             conn,
             persisted: HashMap::new(),
+            dirty: false,
         })
     }
 
@@ -252,6 +254,7 @@ impl LedgerDb {
         Ok(Self {
             conn,
             persisted: HashMap::new(),
+            dirty: false,
         })
     }
 
@@ -505,6 +508,23 @@ impl UnifiedEventLedger {
     }
 
     /// 行级保存：只 upsert 新增/变化的事件行，删除已移除的事件行。
+    // Under the ledger write lock a clean append changes exactly one row.
+    // Purges, compaction, and failed writes must reconcile the entire snapshot.
+    fn save_append(&self, event: &UnifiedEvent, bucket: &str, previous_len: usize) -> VivianResult<bool> {
+        let Some(db) = &self.db else { return Ok(true); };
+        let mut db = db.lock();
+        if db.dirty || db.persisted.len() != previous_len || db.persisted.contains_key(&event.id) {
+            return Ok(false);
+        }
+        db.dirty = true;
+        let json = serde_json::to_string(event)?;
+        let fp = event_row_fingerprint(bucket, &json);
+        db.apply(&[(event.id.clone(), bucket.to_owned(), json)], &[])?;
+        db.persisted.insert(event.id.clone(), fp);
+        db.dirty = false;
+        Ok(true)
+    }
+
     fn save(&self, inner: &LedgerInner) -> VivianResult<()> {
         let Some(db_mutex) = self.db.as_ref() else {
             return Ok(());
@@ -516,6 +536,7 @@ impl UnifiedEventLedger {
                 .map(|b| b.len())
                 .sum::<usize>();
         let mut db = db_mutex.lock();
+        db.dirty = true;
         let mut current: HashMap<String, u64> = HashMap::with_capacity(capacity);
         let mut upserts: Vec<(String, String, String)> = Vec::new();
         for event in &inner.public_events {
@@ -543,10 +564,12 @@ impl UnifiedEventLedger {
             .cloned()
             .collect();
         if upserts.is_empty() && deletes.is_empty() {
+            db.dirty = false;
             return Ok(());
         }
         db.apply(&upserts, &deletes)?;
         db.persisted = current;
+        db.dirty = false;
         Ok(())
     }
 
@@ -581,26 +604,27 @@ impl UnifiedEventLedger {
                 .any(|stored| stored.id == event.id) {
                 return Ok(());
             }
-            match LedgerInner::bucket_key(&event) {
-                None => {
-                    let bucket = &mut inner.public_events;
-                    bucket.push(event);
-                    chronological(bucket);
-                    // 容量安全网：压缩逻辑尚未跑到时，先按 FIFO 丢掉最旧的超额条目。
-                    if bucket.len() > MAX_PUBLIC_EVENTS + COMPACT_BATCH {
-                        let drop_n = bucket.len() - MAX_PUBLIC_EVENTS;
-                        bucket.drain(0..drop_n);
-                    }
-                }
-                Some(char_id) => {
-                    let bucket = inner.character_events.entry(char_id).or_default();
-                    bucket.push(event);
-                    chronological(bucket);
-                    if bucket.len() > MAX_CHARACTER_EVENTS + COMPACT_BATCH {
-                        let drop_n = bucket.len() - MAX_CHARACTER_EVENTS;
-                        bucket.drain(0..drop_n);
-                    }
-                }
+            let key = LedgerInner::bucket_key(&event);
+            let count = inner.public_events.len()
+                + inner.character_events.values().map(Vec::len).sum::<usize>();
+            let (bucket, limit) = match &key {
+                None => (&mut inner.public_events, MAX_PUBLIC_EVENTS),
+                Some(id) => (inner.character_events.entry(id.clone()).or_default(), MAX_CHARACTER_EVENTS),
+            };
+            // Migration and asynchronous compaction can leave a bucket unsorted.
+            if !bucket.is_sorted_by(|a,b| a.timestamp.total_cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)).is_le()) {
+                chronological(bucket);
+            }
+            let index = bucket.partition_point(|old| old.timestamp.total_cmp(&event.timestamp)
+                .then_with(|| old.id.cmp(&event.id)).is_lt());
+            bucket.insert(index, event);
+            if bucket.len() > limit + COMPACT_BATCH {
+                bucket.drain(..bucket.len() - limit);
+            } else if self.save_append(&bucket[index], key.as_deref().unwrap_or(PUBLIC_BUCKET), count)? {
+                drop(inner);
+                self.emit_event_added();
+                self.maybe_compact();
+                return Ok(());
             }
             self.save(&inner)?;
         }
@@ -1544,6 +1568,38 @@ mod tests {
         assert_eq!(restored.recent_public_events(10).len(), 1);
         assert_eq!(restored.recent_events_visible_to("vivian", 10).len(), 2);
         assert_eq!(restored.recent_events_visible_to("nana", 10).len(), 2);
+    }
+
+    #[test]
+    fn ledger_append_reconciles_after_dirty_snapshot() {
+        let ledger = Arc::new(make_ledger(LedgerInner::default()));
+        ledger.append(make_event("a", "all", EventVisibility::Public, 3.0)).unwrap();
+        ledger.db.as_ref().unwrap().lock().dirty = true;
+        ledger.append(make_event("a", "all", EventVisibility::Public, 1.0)).unwrap();
+        ledger.append(make_event("a", "all", EventVisibility::Public, 2.0)).unwrap();
+        let inner = ledger.inner.read();
+        assert_eq!(inner.public_events.iter().map(|e| e.timestamp).collect::<Vec<_>>(), [1.,2.,3.]);
+        let db = ledger.db.as_ref().unwrap().lock();
+        assert_eq!(db.persisted.len(), 3);
+        assert!(!db.dirty);
+    }
+
+    #[test]
+    #[ignore = "local performance comparison"]
+    fn ledger_append_benchmark() {
+        for full in [true, false, true, false] {
+            let mut inner = LedgerInner::default();
+            inner.public_events = (1..=800).map(|i| make_event("a","all",EventVisibility::Public,i as f64)).collect();
+            let ledger = Arc::new(make_ledger(inner));
+            ledger.save(&ledger.inner.read()).unwrap();
+            let start = std::time::Instant::now();
+            for i in 801..=900 {
+                ledger.db.as_ref().unwrap().lock().dirty = full;
+                ledger.append(make_event("a","all",EventVisibility::Public,i as f64)).unwrap();
+            }
+            eprintln!("full={full} 100 appends {:?}", start.elapsed());
+            assert_eq!(ledger.db.as_ref().unwrap().lock().persisted.len(), 900);
+        }
     }
 
     #[test]

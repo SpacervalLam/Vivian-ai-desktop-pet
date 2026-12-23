@@ -56,6 +56,14 @@ pub fn clear_app_registry() {
 #[cfg(not(target_os = "windows"))]
 pub fn clear_app_registry() {}
 
+pub(super) fn application_shortcuts(query: &str) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    { windows_resolver::application_shortcuts(query) }
+    #[cfg(not(target_os = "windows"))]
+    { Vec::new() }
+}
+
+
 #[cfg(target_os = "windows")]
 mod windows_resolver {
     use serde::{Deserialize, Serialize};
@@ -222,7 +230,9 @@ mod windows_resolver {
             "app_paths" => 0.85,
             "path" => 0.75,
             "common_dirs" => 0.70,
-            "shortcut" => 0.72,
+            // A Start Menu shortcut with an exact name is as useful as a PATH hit.
+            // Fuzzy matches still need disambiguation.
+            "shortcut" => AUTO_LAUNCH_MIN_SCORE,
             "registry" => 0.68,
             "uwp" => 0.60,
             _ => 0.50,
@@ -232,6 +242,13 @@ mod windows_resolver {
             MatchQuality::Fuzzy => 0.6,
         };
         base * mult
+    }
+
+    #[test]
+    fn exact_music_shortcut_reaches_launch_threshold_but_partial_match_does_not() {
+        let path = std::path::Path::new("QQ音乐.lnk");
+        assert!(score_candidate("shortcut", infer_match_quality(path, "QQ音乐")) >= AUTO_LAUNCH_MIN_SCORE);
+        assert!(score_candidate("shortcut", infer_match_quality(path, "音乐")) < AUTO_LAUNCH_MIN_SCORE);
     }
 
     /// 从路径文件名推断匹配质量
@@ -304,39 +321,14 @@ mod windows_resolver {
         }
     }
 
-    /// 从缓存查找（命中时更新使用统计）
-    fn find_in_cache(name: &str) -> Option<AppTarget> {
-        let mut reg = load_registry();
+    // Lookup must not count as a successful launch. Older registries can contain
+    // unselected candidates with zero successful launches.
+    fn find_in_cache(reg: &AppRegistry, name: &str) -> Option<AppTarget> {
         let norm = normalize_name(name);
-        let mut found_key: Option<String> = None;
-        // 精确匹配 key
-        if reg.entries.contains_key(&norm) {
-            found_key = Some(norm);
-        } else {
-            // 别名匹配
-            for (key, entry) in &reg.entries {
-                if entry.aliases.iter().any(|a| *a == norm) {
-                    found_key = Some(key.clone());
-                    break;
-                }
-            }
-        }
-        if let Some(key) = found_key {
-            let target = {
-                if let Some(entry) = reg.entries.get_mut(&key) {
-                    entry.success_count = entry.success_count.saturating_add(1);
-                    entry.last_used = chrono::Utc::now().timestamp();
-                    entry_to_target(entry)
-                } else {
-                    None
-                }
-            };
-            if target.is_some() {
-                save_registry(&reg);
-            }
-            return target;
-        }
-        None
+        reg.entries.get(&norm)
+            .or_else(|| reg.entries.values().find(|entry| entry.aliases.contains(&norm)))
+            .filter(|entry| entry.success_count > 0 && entry.failure_count == 0)
+            .and_then(entry_to_target)
     }
 
     fn entry_to_target(entry: &AppRegistryEntry) -> Option<AppTarget> {
@@ -354,9 +346,13 @@ mod windows_resolver {
         }
     }
 
-    /// 写入缓存（成功解析后调用）
-    fn cache_result(name: &str, target: &AppTarget) {
+    pub fn record_launch(name: &str, target: &AppTarget, success: bool) {
         let mut reg = load_registry();
+        update_launch(&mut reg, name, target, success);
+        save_registry(&reg);
+    }
+
+    fn update_launch(reg: &mut AppRegistry, name: &str, target: &AppTarget, success: bool) {
         let norm = normalize_name(name);
         let (path, target_type) = match target {
             AppTarget::Exe(p) => (p.display().to_string(), "exe".to_string()),
@@ -374,75 +370,29 @@ mod windows_resolver {
             }
         }
         let now = chrono::Utc::now().timestamp();
+        let old = reg.entries.get(&norm).filter(|entry| entry.path == path);
+        let success_count = old.map_or(0, |entry| entry.success_count);
+        let failure_count = old.map_or(0, |entry| entry.failure_count);
+        let last_success = old.map_or(0, |entry| entry.last_success);
         reg.entries.insert(norm, AppRegistryEntry {
-            path,
-            target_type,
-            aliases,
-            last_success: now,
-            success_count: 0,
-            failure_count: 0,
-            last_used: now,
+            path, target_type, aliases, last_used: now,
+            last_success: if success { now } else { last_success },
+            success_count: success_count.saturating_add(u32::from(success)),
+            failure_count: if success { 0 } else { failure_count.saturating_add(1) },
         });
-        save_registry(&reg);
     }
 
-    /// 记录启动成功（更新缓存中的统计）
-    pub fn record_success(target: &AppTarget) {
-        let mut reg = load_registry();
-        let target_path = match target {
-            AppTarget::Exe(p) | AppTarget::Lnk(p) => p.display().to_string(),
-            AppTarget::Uwp(id) => id.clone(),
-        };
-        let mut found_key: Option<String> = None;
-        for (key, entry) in &reg.entries {
-            if entry.path == target_path {
-                found_key = Some(key.clone());
-                break;
-            }
-        }
-        if let Some(key) = found_key {
-            let mut updated = false;
-            {
-                if let Some(entry) = reg.entries.get_mut(&key) {
-                    entry.success_count = entry.success_count.saturating_add(1);
-                    entry.last_used = chrono::Utc::now().timestamp();
-                    entry.last_success = entry.last_used;
-                    updated = true;
-                }
-            }
-            if updated {
-                save_registry(&reg);
-            }
-        }
-    }
-
-    /// 记录启动失败（标记为不可靠）
-    pub fn record_failure(target: &AppTarget) {
-        let mut reg = load_registry();
-        let target_path = match target {
-            AppTarget::Exe(p) | AppTarget::Lnk(p) => p.display().to_string(),
-            AppTarget::Uwp(id) => id.clone(),
-        };
-        let mut found_key: Option<String> = None;
-        for (key, entry) in &reg.entries {
-            if entry.path == target_path {
-                found_key = Some(key.clone());
-                break;
-            }
-        }
-        if let Some(key) = found_key {
-            let mut updated = false;
-            {
-                if let Some(entry) = reg.entries.get_mut(&key) {
-                    entry.failure_count = entry.failure_count.saturating_add(1);
-                    entry.last_used = chrono::Utc::now().timestamp();
-                    updated = true;
-                }
-            }
-            if updated {
-                save_registry(&reg);
-            }
-        }
+    #[test]
+    fn cached_app_lookup_does_not_record_a_launch() {
+        let mut reg = AppRegistry::default();
+        let target = AppTarget::Uwp("test!Music".into());
+        update_launch(&mut reg, "TestPlayer", &target, false);
+        assert!(find_in_cache(&reg, "testplayer").is_none());
+        update_launch(&mut reg, "TestPlayer", &target, true);
+        for _ in 0..2 { assert!(find_in_cache(&reg, "TestPlayer").is_some()); }
+        assert_eq!(reg.entries["testplayer"].success_count, 1);
+        update_launch(&mut reg, "TestPlayer", &target, false);
+        assert!(find_in_cache(&reg, "testplayer").is_none());
     }
 
     /// 清空应用解析缓存（恢复出厂设置时调用）
@@ -520,10 +470,14 @@ mod windows_resolver {
         let name_candidates = expand_aliases(application);
         let mut results: Vec<ResolvedCandidate> = Vec::new();
 
+        let reg = load_registry();
         // Layer 0: Application Registry 缓存（最快路径）
         for c in &name_candidates {
-            if let Some(t) = find_in_cache(c) {
-                let desc = t.describe();
+            if let Some(t) = find_in_cache(&reg, c) {
+                let desc = match &t {
+                    AppTarget::Exe(p) | AppTarget::Lnk(p) => p.display().to_string(),
+                    AppTarget::Uwp(id) => id.clone(),
+                };
                 results.push(ResolvedCandidate {
                     target: t,
                     score: score_candidate("cache", MatchQuality::Exact),
@@ -544,7 +498,6 @@ mod windows_resolver {
                 let quality = infer_match_quality(&p, c);
                 let desc = p.display().to_string();
                 let target = AppTarget::Exe(p);
-                cache_result(application, &target);
                 results.push(ResolvedCandidate {
                     target,
                     score: score_candidate("app_paths", quality),
@@ -565,7 +518,6 @@ mod windows_resolver {
                 let quality = infer_match_quality(&p, c);
                 let desc = p.display().to_string();
                 let target = AppTarget::Exe(p);
-                cache_result(application, &target);
                 results.push(ResolvedCandidate {
                     target,
                     score: score_candidate("path", quality),
@@ -581,7 +533,6 @@ mod windows_resolver {
                 let quality = infer_match_quality(&p, c);
                 let desc = p.display().to_string();
                 let target = AppTarget::Exe(p);
-                cache_result(application, &target);
                 results.push(ResolvedCandidate {
                     target,
                     score: score_candidate("common_dirs", quality),
@@ -597,7 +548,6 @@ mod windows_resolver {
                 let quality = infer_match_quality(&p, c);
                 let desc = p.display().to_string();
                 let target = AppTarget::Lnk(p);
-                cache_result(application, &target);
                 results.push(ResolvedCandidate {
                     target,
                     score: score_candidate("shortcut", quality),
@@ -613,7 +563,6 @@ mod windows_resolver {
                 let quality = infer_match_quality(&p, c);
                 let desc = p.display().to_string();
                 let target = AppTarget::Exe(p);
-                cache_result(application, &target);
                 results.push(ResolvedCandidate {
                     target,
                     score: score_candidate("registry", quality),
@@ -635,7 +584,6 @@ mod windows_resolver {
                 };
                 let desc = appid.clone();
                 let target = AppTarget::Uwp(appid);
-                cache_result(application, &target);
                 results.push(ResolvedCandidate {
                     target,
                     score: score_candidate("uwp", quality),
@@ -646,6 +594,7 @@ mod windows_resolver {
         }
 
         // 去重（同一路径只保留最高分）
+        results.sort_by(|a, b| b.score.total_cmp(&a.score));
         let mut seen = HashSet::new();
         let mut deduped: Vec<ResolvedCandidate> = Vec::new();
         for r in results {
@@ -657,7 +606,6 @@ mod windows_resolver {
         }
 
         // 应用历史记录奖励
-        let reg = load_registry();
         for r in &mut deduped {
             for entry in reg.entries.values() {
                 if entry.path == r.path_desc {
@@ -855,21 +803,7 @@ mod windows_resolver {
     fn find_shortcut_enhanced(name: &str) -> Option<PathBuf> {
         let name_lower = name.to_lowercase();
 
-        let mut search_roots: Vec<PathBuf> = Vec::new();
-        if let Ok(app_data) = std::env::var("APPDATA") {
-            if !app_data.is_empty() {
-                search_roots.push(
-                    PathBuf::from(&app_data)
-                        .join("Microsoft")
-                        .join("Windows")
-                        .join("Start Menu")
-                        .join("Programs"),
-                );
-            }
-        }
-        search_roots.push(
-            PathBuf::from("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
-        );
+        let search_roots = start_menu_roots();
 
         // Phase 1: 按 .lnk 文件名匹配（快速路径）
         for root in &search_roots {
@@ -906,6 +840,51 @@ mod windows_resolver {
         }
 
         None
+    }
+
+    fn start_menu_roots() -> Vec<PathBuf> {
+        let mut search_roots: Vec<PathBuf> = Vec::new();
+        if let Ok(app_data) = std::env::var("APPDATA") {
+            if !app_data.is_empty() {
+                search_roots.push(
+                    PathBuf::from(&app_data)
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Start Menu")
+                        .join("Programs"),
+                );
+            }
+        }
+        search_roots.push(
+            PathBuf::from("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
+        );
+
+        search_roots
+    }
+
+    pub(super) fn application_shortcuts(query: &str) -> Vec<String> {
+        fn visit(dir: &std::path::Path, depth: u8, query: &str, found: &mut Vec<String>) {
+            if depth == 0 { return; }
+            let Ok(entries) = std::fs::read_dir(dir) else { return; };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    visit(&path, depth - 1, query, found);
+                } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if stem.to_lowercase().contains(query) {
+                            found.push(stem.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let query = query.trim().to_lowercase();
+        for root in start_menu_roots() { visit(&root, 4, &query, &mut found); }
+        found.sort();
+        found.dedup();
+        found
     }
 
     /// 按 .lnk 文件名搜索（深度 4，含子文件夹）
@@ -1540,7 +1519,24 @@ impl Tool for OpenApplicationTool {
                 windows_resolver::AppTarget::Exe(path) => {
                     let mut cmd = silent_command(path);
                     cmd.args(&cli_args);
-                    cmd.spawn()
+                    cmd.spawn().map(|child| Some(child.id()))
+                }
+                windows_resolver::AppTarget::Lnk(path) if cli_args.is_empty() => {
+                    // Ask the shell to open the link itself. Starting cmd.exe alone
+                    // does not tell us whether the shell accepted the shortcut.
+                    use windows::core::{w, PCWSTR};
+                    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+                    use std::os::windows::ffi::OsStrExt;
+                    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+                    // SAFETY: the null-terminated path stays alive through ShellExecuteW.
+                    let result = unsafe {
+                        ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), PCWSTR::null(),
+                            PCWSTR::null(), SW_SHOWNORMAL)
+                    };
+                    let code = result.0 as isize;
+                    if code > 32 { Ok(None) } else {
+                        Err(std::io::Error::other(format!("ShellExecuteW failed ({code})")))
+                    }
                 }
                 windows_resolver::AppTarget::Lnk(path) => {
                     let mut cmd = silent_command("cmd");
@@ -1548,7 +1544,7 @@ impl Tool for OpenApplicationTool {
                     for a in &cli_args {
                         cmd.arg(a);
                     }
-                    cmd.spawn()
+                    cmd.spawn().map(|child| Some(child.id()))
                 }
                 windows_resolver::AppTarget::Uwp(appid) => {
                     let mut cmd = silent_command("powershell");
@@ -1556,16 +1552,15 @@ impl Tool for OpenApplicationTool {
                         .arg("-NonInteractive")
                         .arg("-Command")
                         .arg(format!("Start-Process shell:AppsFolder:{}", appid));
-                    cmd.spawn()
+                    cmd.spawn().map(|child| Some(child.id()))
                 }
             }) else {
                 return ToolResult::standard_error("本轮已启动该应用，请使用上一次调用的结果。", Some("DuplicateSpokenLaunch"), None);
             };
 
             return match spawn_result {
-                Ok(child) => {
-                    let pid = child.id();
-                    windows_resolver::record_success(&target);
+                Ok(pid) => {
+                    windows_resolver::record_launch(&application, &target, true);
                     tracing::info!(
                         target: "app_resolver",
                         query = %application,
@@ -1589,7 +1584,7 @@ impl Tool for OpenApplicationTool {
                     )
                 }
                 Err(e) => {
-                    windows_resolver::record_failure(&target);
+                    windows_resolver::record_launch(&application, &target, false);
                     tracing::warn!(
                         target: "app_resolver",
                         query = %application,

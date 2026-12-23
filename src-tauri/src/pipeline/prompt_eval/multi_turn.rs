@@ -6,7 +6,7 @@ use crate::{
     dialogue::DialogueManager,
     memory::relationship_narrative::{self, NarrativeEntry, NarrativeKind},
     pipeline::steps::{generation::ResponseParsingRunnable, memory::MemoryRetrievalStep},
-    providers::{base::TASK_COMPANION, ModelRouter},
+    providers::{base::TASK_DIALOGUE, ModelRouter},
 };
 
 const CHARACTERS: [&str; 5] = ["vivian", "nana", "chatgpt", "claude", "deepseek"];
@@ -27,12 +27,12 @@ struct Turn {
     expect_relationship_note: bool,
 }
 
-fn install_character_packs(directory: &std::path::Path) {
+pub(super) fn install_character_packs(directory: &std::path::Path, characters: &[&str]) {
     use crate::character_packages::{activate, import_character_package, text};
     let catalog: Vec<Value> = serde_json::from_slice(
         &std::fs::read(directory.join("catalog.json")).unwrap(),
     ).unwrap();
-    for character in &CHARACTERS[2..] {
+    for character in characters {
         let entry = catalog.iter().find(|entry| entry["id"].as_str() == Some(*character))
             .unwrap_or_else(|| panic!("Missing evaluation package {character}"));
         let archive = directory.join(entry["filename"].as_str().unwrap());
@@ -86,7 +86,7 @@ async fn evaluate_five_character_transcripts() {
     assert!(std::env::var_os("VIVIAN_TEST_DATA_DIR").is_some());
     let output = std::path::PathBuf::from(std::env::var_os("VIVIAN_MULTI_TURN_OUTPUT").unwrap());
     let packs = std::path::PathBuf::from(std::env::var_os("VIVIAN_MULTI_TURN_PACKS").unwrap());
-    install_character_packs(&packs);
+    install_character_packs(&packs, &CHARACTERS);
     let router = evaluation_router();
     let scenarios: Vec<Scenario> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/companion-multi-turn.json"
@@ -155,7 +155,7 @@ async fn evaluate_five_character_transcripts() {
 
                 let reply = if let Some(router) = &router {
                     let request = AIResponseGenerationRunnable::build_native_chat_request(
-                        TASK_COMPANION, messages, built.tool_definitions)
+                        TASK_DIALOGUE, messages, built.tool_definitions)
                         .with_reasoning(false).with_temperature(0.7).with_max_tokens(1000);
                     model_calls += 1;
                     let result = tokio::time::timeout(

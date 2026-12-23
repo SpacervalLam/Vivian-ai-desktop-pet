@@ -32,8 +32,8 @@ const MAX_ACCUMULATED_THOUGHTS: usize = 6;
 
 /// 累积条目过期时间（秒）。drain 时早于此窗口的条目会被丢弃。
 ///
-/// 5 小时：保证"深夜→清晨"这种跨段场景下，昨晚的思绪不会混入今早的独白。
-const ACCUMULATED_THOUGHT_TTL_SECS: i64 = 10 * 60;
+/// 1 小时：让最近闪过的念头喂给下次独白，同时避免跨时段旧念头混入当前独白。
+const ACCUMULATED_THOUGHT_TTL_SECS: i64 = 60 * 60;
 
 /// 带时间戳的 current_thought 快照（内心 OS 提示词累积注入用）
 #[derive(Debug, Clone)]
@@ -85,6 +85,8 @@ pub struct Mind {
     pub thought_generated_at: Arc<RwLock<f64>>,
     pub conversation_opportunities: Arc<RwLock<ConversationOpportunities>>,
     pub peer_learning: Arc<RwLock<super::peer_learning::PeerLearning>>,
+    /// 持久化草稿纸：未定稿念头、猜想、阅读/推演质料（最多 12 条，48h TTL）
+    pub scratchpad: Arc<RwLock<super::scratchpad::Scratchpad>>,
     pub inbox: Arc<super::inbox::Inbox>,
     pub thought_context_version: std::sync::atomic::AtomicU64,
     pub thought_refresh_in_flight: Arc<std::sync::atomic::AtomicBool>,
@@ -95,6 +97,7 @@ pub struct Mind {
     /// 纯运行时，不持久化；`reset_all` 时一并清空。
     pub accumulated_thoughts: Arc<RwLock<Vec<ThoughtSnapshot>>>,
     /// 是否需要重新合成当前想法（事件驱动触发时设 true，SelfUpdate 阶段检查并消费）
+    routine_thought: RwLock<Option<std::time::Instant>>,
     pub thought_refresh_requested: Arc<std::sync::atomic::AtomicBool>,
     /// Native resident actor wake-up. A notification alone never requests a model call.
     pub cognition_wake: Arc<tokio::sync::Notify>,
@@ -156,6 +159,13 @@ impl Mind {
             }
         }
         let peer_learning = crate::utils::fs::load_json_or_backup(&mind_dir.join("peer_learning.json")).unwrap_or_default();
+        let mut scratchpad: super::scratchpad::Scratchpad =
+            crate::utils::fs::load_json_or_backup(&mind_dir.join("scratchpad.json")).unwrap_or_default();
+        if scratchpad.prune(chrono::Utc::now().timestamp()) {
+            if let Ok(json) = serde_json::to_string(&scratchpad) {
+                let _ = crate::utils::fs::write_atomic(&mind_dir.join("scratchpad.json"), &json);
+            }
+        }
 
         let own_life = Arc::new(super::own_life::OwnLifeEngine::load_or_init(
             char_id,
@@ -182,10 +192,12 @@ impl Mind {
             thought_generated_at: Arc::new(RwLock::new(0.0)),
             conversation_opportunities: Arc::new(RwLock::new(conversation_opportunities)),
             peer_learning: Arc::new(RwLock::new(peer_learning)),
+            scratchpad: Arc::new(RwLock::new(scratchpad)),
             inbox: super::inbox::Inbox::shared(mind_dir.join("interaction_inbox.json")),
             thought_context_version: std::sync::atomic::AtomicU64::new(0),
             thought_refresh_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             accumulated_thoughts: Arc::new(RwLock::new(Vec::new())),
+            routine_thought: RwLock::new(None),
             thought_refresh_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cognition_wake: Arc::new(tokio::sync::Notify::new()),
             persistence_dir: mind_dir,
@@ -220,6 +232,7 @@ impl Mind {
         }
         self.save_thought_threads(&self.conversation_opportunities.write().threads)?;
         self.save_peer_learning(&self.peer_learning.read())?;
+        self.save_scratchpad(&self.scratchpad.read())?;
         self.own_life.persist()?;
         self.executive.persist()?;
         Ok(())
@@ -233,6 +246,87 @@ impl Mind {
 
     fn save_peer_learning(&self, learning: &super::peer_learning::PeerLearning) -> std::io::Result<()> {
         crate::utils::fs::write_atomic(&self.persistence_dir.join("peer_learning.json"), &serde_json::to_string(learning)?)
+    }
+
+    fn save_scratchpad(&self, pad: &super::scratchpad::Scratchpad) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.persistence_dir)?;
+        crate::utils::fs::write_atomic(&self.persistence_dir.join("scratchpad.json"), &serde_json::to_string(pad)?)
+    }
+
+    pub fn record_scratch_material(
+        &self,
+        kind: super::scratchpad::ScratchKind,
+        topic: &str,
+        body: &str,
+        thread_key: Option<&str>,
+        source: &str,
+        now: i64,
+    ) -> bool {
+        let mut pad = self.scratchpad.write();
+        let previous = pad.clone();
+        let changed = pad.record_material(kind, topic, body, thread_key, source, now);
+        if changed {
+            if let Err(error) = self.save_scratchpad(&pad) {
+                *pad = previous;
+                tracing::warn!(character = %self.char_id, "草稿纸保存失败: {error}");
+                return false;
+            }
+        }
+        changed
+    }
+
+    pub fn scratchpad_for_thought(
+        &self,
+        now: i64,
+        target_thread: Option<&str>,
+        limit: usize,
+    ) -> Option<String> {
+        self.scratchpad
+            .read()
+            .render_for_thought(now, target_thread, limit)
+    }
+
+    pub fn scratchpad_snapshot(&self, now: i64, limit: usize) -> Vec<super::scratchpad::ScratchNote> {
+        self.scratchpad.read().snapshot(now, limit)
+    }
+
+    pub fn scratchpad_for_dream(&self, after: i64, before: i64, limit: usize) -> Vec<serde_json::Value> {
+        let mut pad = self.scratchpad.write();
+        let items = pad.for_dream(after, before, limit);
+        if !items.is_empty() {
+            let ids: Vec<String> = items
+                .iter()
+                .filter_map(|v| v.get("id").and_then(|id| id.as_str()).map(str::to_string))
+                .collect();
+            if pad.mark_used(&ids) {
+                if let Err(error) = self.save_scratchpad(&pad) {
+                    tracing::warn!(character = %self.char_id, "草稿纸使用计数保存失败: {error}");
+                }
+            }
+        }
+        items
+    }
+
+    pub fn in_flight_continuation(&self) -> Option<super::continuation::ActiveContinuation> {
+        self.conversation_opportunities
+            .read()
+            .threads
+            .continuation
+            .in_flight_context()
+    }
+
+    fn apply_scratchpad_updates(&self, updates: &[super::scratchpad::ScratchUpdate], source: &str, now: i64) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut pad = self.scratchpad.write();
+        let previous = pad.clone();
+        if pad.apply_updates(updates, source, now) {
+            if let Err(error) = self.save_scratchpad(&pad) {
+                *pad = previous;
+                tracing::warn!(character = %self.char_id, "草稿纸更新保存失败: {error}");
+            }
+        }
     }
 
     pub fn receive_peer_statement(&self, speaker: &str, id: &str, text: &str, concern: Option<String>, now: i64) {
@@ -379,6 +473,7 @@ impl Mind {
     /// 心理架构（emotion/needs/relationship）由 PsychologyManager.reset_to_initial 负责。
     /// 调用后会持久化清空后的状态到 mind/ 目录下的各 JSON 文件。
     pub fn reset_all(&self) -> std::io::Result<()> {
+        self.routine_thought.write().take();
         self.personal.clear().map_err(std::io::Error::other)?;
         self.invalidate_conversation_opportunity();
         self.own_life.reset();
@@ -406,6 +501,7 @@ impl Mind {
         self.clear_current_thought();
         *self.conversation_opportunities.write() = ConversationOpportunities::default();
         *self.peer_learning.write() = super::peer_learning::PeerLearning::default();
+        *self.scratchpad.write() = super::scratchpad::Scratchpad::default();
         self.inbox.clear().map_err(std::io::Error::other)?;
         {
             let mut acc = self.accumulated_thoughts.write();
@@ -423,6 +519,7 @@ impl Mind {
 
     /// 清空"当前想法"缓存（功能禁用时调用，不推入累积缓冲区）
     pub fn clear_current_thought(&self) {
+        self.routine_thought.write().take();
         self.thought_context_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.current_thought.write() = None;
         *self.social_urge.write() = 0.5;
@@ -498,6 +595,8 @@ impl Mind {
         );
         let planned = !waiting && opportunities.threads.plan_continuation(output.next_thought.as_ref(), completed_at);
         let learned = {
+        let scratch_source = if reviewing { "review" } else if opportunities.threads.continuation.in_flight_context().is_some() { "continuation" } else { "thought" };
+        self.apply_scratchpad_updates(&output.scratchpad_updates, scratch_source, completed_at);
             let mut learning = self.peer_learning.write();
             let previous = learning.clone();
             let notes = learning.learn(&output.learning_updates, now as i64);
@@ -512,11 +611,11 @@ impl Mind {
         {
             let mut cur = self.current_thought.write();
             if let Some(prev) = cur.take() {
-                if !prev.trim().is_empty() {
+                if !prev.trim().is_empty() && prev.trim() != output.thought.trim() {
                     self.push_accumulated_thought(prev);
                 }
             }
-            *cur = Some(output.thought);
+            if !output.thought.trim().is_empty() { *cur = Some(output.thought); }
         }
         *self.social_urge.write() = output.social_urge.clamp(0.0, 1.0);
         *self.thought_generated_at.write() = chrono::Utc::now().timestamp() as f64;
@@ -632,6 +731,14 @@ impl Mind {
     }
 
 
+    // Fixed window from the first event. A noisy desktop cannot postpone
+    // deliberation indefinitely. The resident pulse checks this without timers.
+    pub(crate) fn queue_routine_thought(&self, dialogue: bool) {
+        self.invalidate_conversation_opportunity();
+        let mut pending = self.routine_thought.write();
+        *pending = Some(routine_deadline(*pending, std::time::Instant::now(), dialogue));
+    }
+
     /// 请求重新合成当前想法（事件驱动触发，下次 SelfUpdate 阶段消费）
     pub fn request_thought_refresh(&self) {
         self.invalidate_conversation_opportunity();
@@ -653,14 +760,15 @@ impl Mind {
 
     /// 消费刷新请求标志位（返回是否有待处理的刷新请求）
     pub fn consume_thought_refresh(&self) -> bool {
+        let routine = self.routine_thought.write().take().is_some();
         self.thought_refresh_requested
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
+            .swap(false, std::sync::atomic::Ordering::AcqRel) || routine
     }
 
     /// Inspect without consuming: a refresh delayed by rate limiting must remain pending.
     pub fn thought_refresh_requested(&self) -> bool {
-        self.thought_refresh_requested
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.thought_refresh_requested.load(std::sync::atomic::Ordering::Acquire)
+            || self.routine_thought.read().is_some_and(|due| std::time::Instant::now() >= due)
     }
 
     /// 当前念头序列化（prompt 注入用）
@@ -886,6 +994,9 @@ impl Mind {
             sections.push(format!("{label}\n{}", serde_json::to_string(&threads).unwrap_or_default()));
         }
         if let Some(notes) = self.peer_learning.read().prompt_notes() { sections.push(notes); }
+        if let Some(drafts) = self.scratchpad.read().render_for_chat(chrono::Utc::now().timestamp(), lang) {
+            sections.push(drafts);
+        }
 
         if sections.is_empty() {
             None
@@ -893,4 +1004,43 @@ impl Mind {
             Some(sections.join("\n\n"))
         }
     }
+}
+
+fn routine_deadline(previous: Option<std::time::Instant>, now: std::time::Instant, dialogue: bool) -> std::time::Instant {
+    let due = now + std::time::Duration::from_secs(if dialogue { 12 } else { 30 });
+    previous.map_or(due, |existing| existing.min(due))
+}
+
+#[test]
+fn a_scene_burst_has_a_fixed_deadline_and_dialogue_can_advance_it() {
+    use std::time::{Instant, Duration};
+    let start = Instant::now();
+    let mut due = routine_deadline(None, start, false);
+    for n in 1..30 {
+        due = routine_deadline(Some(due), start + Duration::from_secs(n), false);
+    }
+    assert_eq!(due, start + Duration::from_secs(30));
+    assert_eq!(routine_deadline(Some(due), start, true), start + Duration::from_secs(12));
+}
+
+#[test]
+fn urgent_thought_preempts_and_absorbs_batched_scenes() {
+    let dir = tempfile::tempdir().unwrap();
+    let psy = std::sync::Arc::new(crate::psychology::PsychologyManager::load_or_init(
+        dir.path().join("psy.json"),
+    ));
+    let mind = Mind::load_or_init(&format!("batch-{}", uuid::Uuid::new_v4()), psy);
+    mind.consume_thought_refresh();
+    mind.queue_routine_thought(false);
+    mind.queue_routine_thought(true);
+    assert!(!mind.thought_refresh_requested());
+    mind.request_thought_refresh();
+    assert!(mind.thought_refresh_requested());
+    assert!(mind.consume_thought_refresh());
+    assert!(!mind.consume_thought_refresh());
+    mind.queue_routine_thought(false);
+    *mind.routine_thought.write() = Some(std::time::Instant::now());
+    assert!(mind.thought_refresh_requested());
+    assert!(mind.consume_thought_refresh());
+    assert!(!mind.thought_refresh_requested());
 }

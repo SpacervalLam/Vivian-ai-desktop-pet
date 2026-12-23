@@ -8,10 +8,14 @@ const helpers=source.slice(source.indexOf('fn recent_session_files('),source.ind
 const callStart=source.indexOf('    async fn call(&self, args: Value, ctx: &ToolUseContext)');
 const call=source.slice(callStart,source.indexOf('    fn is_read_only',callStart)).replace('async fn call(&self,','fn search(');
 const findStart=source.indexOf('fn find_session(');
-const find=source.slice(findStart,source.indexOf('// ============================================================================',findStart));
+const findEnd=source.indexOf('\n}',findStart);
+assert.ok(findStart>0 && findEnd>findStart);
+const find=source.slice(findStart,findEnd+2);
 const dir=await mkdtemp(path.join(tmpdir(),'vivian-memory-search-'));
 try {
 await writeFile(path.join(dir,'lib.rs'),`#![allow(dead_code)]
+#[path=${JSON.stringify(path.resolve('src-tauri/src/brain/history_search.rs').replaceAll('\\', '/'))}] mod history_search;
+use history_search::snippet;
 use serde_json::{json,Value};use std::path::PathBuf;
 const MAX_SESSIONS_SCAN:usize=200;
 static DATA:std::sync::LazyLock<tempfile::TempDir>=std::sync::LazyLock::new(||tempfile::tempdir().unwrap());

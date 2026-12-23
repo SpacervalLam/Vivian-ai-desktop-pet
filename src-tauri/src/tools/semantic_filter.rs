@@ -166,19 +166,25 @@ impl ToolSemanticFilter {
 
     pub fn filter_weighted(&self, tool_system: &ToolSystem, current: &[f32],
         context: Option<&[f32]>, top_n: usize, min_sim: f32, reference: bool) -> Vec<ToolRecommendation> {
+        self.filter_visible(tool_system, current, context, top_n, min_sim, reference, |_| true)
+    }
+
+    pub(crate) fn filter_visible(&self, tool_system: &ToolSystem, current: &[f32],
+        context: Option<&[f32]>, top_n: usize, min_sim: f32, reference: bool,
+        visible: impl Fn(&str) -> bool) -> Vec<ToolRecommendation> {
         if !valid_query(current) { return Vec::new(); }
         self.preload(tool_system);
         let learned = self.corpus.embeddings(self.provider.as_ref(), tool_system, &self.language);
         let context = context.filter(|v| v.len() == current.len() && valid_query(v));
         let cache = self.embeddings.lock();
         let mut scored = Vec::new();
-        for tool in tool_system.list_tools() {
+        for tool in tool_system.list_tools_for_side(crate::tools::registry::AgentSide::Companion) {
+            if !visible(tool.name()) { continue; }
             // 保底常驻工具本来就以完整 schema 注入，不该再占用召回槽位：
             // 槽位数固定，被已经到手的工具吃掉一个，就少一个**未注入**工具被带进上下文。
             // 其余 always_load 工具仍可参与召回——闲聊场景的 schema 预算会把它们裁剪成
             // Lazy，需要靠召回才拿得回完整定义。
-            if crate::tools::registry::is_schema_floor_tool(tool.name())
-                || crate::tools::registry::is_work_agent_only(tool.name()) {
+            if crate::tools::registry::is_schema_floor_tool(tool.name()) {
                 continue;
             }
             let Some((_, vector)) = cache.get(&(tool.name().to_string(), self.language.clone())) else { continue; };
@@ -306,6 +312,17 @@ pub(crate) mod tests {
         assert_eq!(ranked[0].name, "code_tool");
         assert_eq!(ranked.len(), 1);
     }
+    #[test]
+    fn hidden_and_disabled_tools_do_not_consume_recall_slots() {
+        let filter = ToolSemanticFilter::new(Arc::new(FixtureEmbedding {model:"one"}), "en".into());
+        let system = fixture_system();
+        let query = &[1.0, 0.8, 0.0];
+        let ranked = filter.filter_visible(&system, query, None, 1, 0.22, false, |name| name != "photo_tool");
+        assert_eq!(ranked[0].name, "code_tool");
+        system.set_disabled_tools(vec!["photo_tool".into()], vec!["code_tool".into()]);
+        assert_eq!(filter.filter(&system, query, 1, 0.22)[0].name, "code_tool");
+    }
+
     #[test]
     fn context_cannot_revive_old_tools_except_explicit_followup_references() {
         let filter = ToolSemanticFilter::new(Arc::new(FixtureEmbedding {model:"one"}), "en".into());

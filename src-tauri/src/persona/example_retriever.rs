@@ -11,12 +11,87 @@ use parking_lot::RwLock;
 use crate::memory::{embedding::MemoryEmbeddingProvider, vector_search::cosine_similarity};
 use crate::types::response::ChatMessage;
 
+/// Optional perception hints from `FastPerceptionResult` used strictly as a
+/// bounded soft tie-breaker after admission gates have already passed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RetrievalHints<'a> {
+    pub emotion: Option<(&'a str, f64)>,
+    pub intent: Option<(&'a str, f64)>,
+}
+
+fn perception_alignment(scope: &str, hints: RetrievalHints<'_>) -> f64 {
+    let mut delta = 0.0_f64;
+    if let Some((emotion, conf)) = hints.emotion {
+        if conf >= 0.55 {
+            delta += match emotion {
+                "sad" | "anxious" | "tired" | "disappointed" => match scope {
+                    "comfort" | "care_pace" => 0.03,
+                    "venting" => 0.02,
+                    "teasing" | "praise" | "greeting" => -0.025,
+                    _ => 0.0,
+                },
+                "frustrated" | "angry" => match scope {
+                    "venting" => 0.03,
+                    "comfort" | "problem_solving" => 0.015,
+                    "teasing" | "praise" => -0.025,
+                    _ => 0.0,
+                },
+                "grateful" => match scope {
+                    "praise" => 0.03,
+                    "venting" | "disagreement" | "reaction_doubt" => -0.02,
+                    _ => 0.0,
+                },
+                "surprised" => match scope {
+                    "reaction_surprise" => 0.03,
+                    _ => 0.0,
+                },
+                "curious" | "confused" => match scope {
+                    "curiosity" | "clarification" => 0.025,
+                    _ => 0.0,
+                },
+                "bored" => match scope {
+                    "small_talk" | "curiosity" => 0.025,
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            };
+        }
+    }
+    if let Some((intent, conf)) = hints.intent {
+        if conf >= 0.60 {
+            delta += match intent {
+                "complaint" => match scope {
+                    "venting" | "comfort" => 0.02,
+                    "teasing" | "praise" => -0.015,
+                    _ => 0.0,
+                },
+                "question" => match scope {
+                    "clarification" | "curiosity" | "honesty_mistake" => 0.015,
+                    _ => 0.0,
+                },
+                "sharing" => match scope {
+                    "reaction_surprise" | "reaction_agree" | "curiosity" | "opinion_taste" => 0.015,
+                    _ => 0.0,
+                },
+                "goodbye" => match scope {
+                    "continuity_closure" | "closure" => 0.025,
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            };
+        }
+    }
+    delta.clamp(-0.03, 0.035)
+}
+
 const MAX_EXAMPLES: usize = 3;
 const MAX_FRAGMENTS: usize = 4;
 const MAX_TOTAL_INJECTED: usize = 4;
 const MAX_FRAGMENTS_PER_SCOPE: usize = 2;
 const FRAGMENT_SEMANTIC_THRESHOLD: f64 = 0.52;
 const FRAGMENT_CONTINUATION_CONTEXT_THRESHOLD: f64 = 0.55;
+const NON_LITERAL_PAIR_THRESHOLD: f64 = 0.55;
+const FALLBACK_SCORE_FLOOR: f64 = 0.65;
 const TOP_SCORE_MARGIN: f64 = 0.14;
 const MAX_CHARS: usize = 1800;
 
@@ -96,20 +171,94 @@ impl ExampleRetriever {
         Some(snapshot)
     }
     pub(crate) fn request_preload(&self) { self.vectors.request(); }
+    pub(crate) fn has_entries(&self) -> bool {
+        if let Some(fresh) = self.hot_corpus() { return fresh.has_entries(); }
+        !self.entries.is_empty()
+    }
     #[cfg(test)]
     pub fn preload(&self) { self.vectors.preload(); }
 
+    /// Select universal `voice-*` fragments for proactive/event turns without
+    /// embedding synthetic template prompts. Uses scope priority, recent-reply
+    /// repetition penalty, and deterministic tie breaking from `seed`.
+    pub fn retrieve_for_scopes(&self, scopes: &[&str], messages: &[ChatMessage], seed: &str, lang: &str, max_items: usize) -> Option<String> {
+        if let Some(fresh) = self.hot_corpus() { return fresh.retrieve_for_scopes(scopes, messages, seed, lang, max_items); }
+        if scopes.is_empty() || max_items == 0 { return None; }
+        let lang_norm = crate::pipeline::prompt_modules::normalize_lang(lang);
+        let history = recent_context("", messages);
+        let recent_replies: Vec<_> = messages.iter().rev()
+            .filter(|m| m.role == "assistant" && !m.content.trim().is_empty())
+            .take(4).map(|m| response_terms(&m.content)).collect();
+        let mut candidates = Vec::new();
+        for (index, e) in self.entries.iter().enumerate() {
+            if !e.is_fragment() || !e.is_approved_utterance() { continue; }
+            let Some(scope_rank) = scopes.iter().position(|scope| *scope == e.scope) else { continue; };
+            if e.response["text"].is_string() {
+                let e_lang = entry_lang(e);
+                if e_lang != "any" && e_lang != lang_norm { continue; }
+            }
+            let Some(wording) = e.text_for(lang_norm) else { continue; };
+            if wording.trim().is_empty() { continue; }
+            let terms = response_terms(wording);
+            let repeated = recent_replies.iter().enumerate().map(|(age, reply)|
+                term_similarity(&terms, reply) / (age + 1) as f64).fold(0.0_f64, f64::max);
+            let score = 1.0 - 0.08 * scope_rank as f64 - 0.25 * repeated;
+            candidates.push((index, score, terms, wording));
+        }
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(||
+            tie_key(seed, &history, &self.entries[a.0].id).cmp(&tie_key(seed, &history, &self.entries[b.0].id))));
+        let limit = max_items.min(MAX_FRAGMENTS);
+        let mut out = crate::pipeline::prompt_templates::text(lang_norm, "voice_header").to_string();
+        let mut selected_terms: Vec<BTreeSet<String>> = Vec::new();
+        let mut scope_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut ids = Vec::new();
+        for (index, score, terms, wording) in candidates {
+            let e = &self.entries[index];
+            if scope_counts.get(&e.scope).copied().unwrap_or(0) >= MAX_FRAGMENTS_PER_SCOPE { continue; }
+            if selected_terms.iter().any(|chosen| term_similarity(&terms, chosen) >= 0.85) { continue; }
+            let quoted_wording = serde_json::to_string(wording).expect("serializable wording");
+            let mut block = format!("\n{}", crate::pipeline::prompt_templates::render(
+                lang_norm, "voice_fragment", &[("id", &e.id), ("text", &quoted_wording)],
+            ));
+            let hint = e.recall_desc.trim();
+            if !hint.is_empty() {
+                block.push_str(&crate::pipeline::prompt_templates::render(
+                    lang_norm, "voice_fragment_recall_hint", &[("hint", hint)],
+                ));
+            }
+            if out.chars().count() + block.chars().count() + 40 > MAX_CHARS { continue; }
+            out.push_str(&block);
+            selected_terms.push(terms);
+            *scope_counts.entry(e.scope.clone()).or_insert(0) += 1;
+            ids.push(format!("{}:{score:.2}", e.id));
+            if ids.len() == limit { break; }
+        }
+        if ids.is_empty() { return None; }
+        out.push_str("[END RETRIEVED EXAMPLES — PHRASING ONLY]");
+        tracing::info!(char_id = %self.char_id, mode = "proactive_scopes", scopes = %scopes.join(","), examples = %ids.join(","), chars = out.chars().count(), "Persona example retrieval");
+        Some(out)
+    }
+
     pub fn retrieve(&self, user: &str, messages: &[ChatMessage], query: Option<&[f32]>, learned: &[String], lang: &str) -> Option<String> {
         if let Some(fresh) = self.hot_corpus() { return fresh.retrieve(user, messages, query, learned, lang); }
-        self.retrieve_from(user, messages, query, learned, &self.entries, &self.vectors, &BTreeSet::new(), lang)
+        self.retrieve_from(user, messages, query, learned, &self.entries, &self.vectors, &BTreeSet::new(), lang, RetrievalHints::default())
     }
 
     pub fn retrieve_growing(&self, user: &str, messages: &[ChatMessage], query: Option<&[f32]>,
         learned: &[(String, String)], overrides: &[ExampleOverride], lang: &str) -> Option<String> {
-        if let Some(fresh) = self.hot_corpus() { return fresh.retrieve_growing(user, messages, query, learned, overrides, lang); }
+        self.retrieve_growing_with_hints(user, messages, query, learned, overrides, lang, RetrievalHints::default())
+    }
+
+    pub fn retrieve_growing_with_hints(&self, user: &str, messages: &[ChatMessage], query: Option<&[f32]>,
+        learned: &[(String, String)], overrides: &[ExampleOverride], lang: &str, hints: RetrievalHints<'_>) -> Option<String> {
+        if let Some(fresh) = self.hot_corpus() {
+            return fresh.retrieve_growing_with_hints(user, messages, query, learned, overrides, lang, hints);
+        }
         let scopes: Vec<_> = learned.iter().map(|(scope, _)| scope.clone()).collect();
         let active: Vec<_> = overrides.iter().filter(|update| update.applies(learned)).cloned().collect();
-        if active.is_empty() { return self.retrieve(user, messages, query, &scopes, lang); }
+        if active.is_empty() {
+            return self.retrieve_from(user, messages, query, &scopes, &self.entries, &self.vectors, &BTreeSet::new(), lang, hints);
+        }
         let key = example_library::fingerprint(&active);
         let cached = self.revised.read().as_ref().filter(|snapshot| snapshot.key == key).cloned();
         let snapshot = cached.unwrap_or_else(|| {
@@ -122,11 +271,11 @@ impl ExampleRetriever {
             *self.revised.write() = Some(snapshot.clone());
             snapshot
         });
-        self.retrieve_from(user, messages, query, &scopes, &snapshot.entries, &snapshot.vectors, &snapshot.revised_ids, lang)
+        self.retrieve_from(user, messages, query, &scopes, &snapshot.entries, &snapshot.vectors, &snapshot.revised_ids, lang, hints)
     }
 
     fn retrieve_from(&self, user: &str, messages: &[ChatMessage], query: Option<&[f32]>, learned: &[String],
-        entries: &[Example], snapshot: &EmbeddingSnapshot, revised_ids: &BTreeSet<String>, lang: &str) -> Option<String> {
+        entries: &[Example], snapshot: &EmbeddingSnapshot, revised_ids: &BTreeSet<String>, lang: &str, hints: RetrievalHints<'_>) -> Option<String> {
         if user.trim().is_empty() || source_transformation(user) { return None; }
         snapshot.request();
         let history = recent_context(user, messages);
@@ -166,7 +315,15 @@ impl ExampleRetriever {
             if !e.is_fragment() && !e.context_cues.is_empty() && !e.context_cues.iter().any(|cue| cue_matches(&normalized_history, &cue.trim().to_lowercase())) { continue; }
             let literal_score = if e.is_fragment() { None } else { e.cues.iter().filter_map(|cue| {
                 let cue = cue.trim().to_lowercase();
-                if !cue_matches(&normalized_user, &cue) || (e.scope == "closure" && normalized_user != cue) { return None; }
+                // Single-char or ambiguous acknowledgments require exact full-utterance match
+                // for closure pairs; unambiguous multi-char farewell phrases may appear inside
+                // a natural closing sentence (e.g. "好啦我先睡了").
+                let exact_only_closure = e.scope == "closure"
+                    && (cue.chars().count() < 2 || matches!(cue.as_str(),
+                        "嗯" | "嗯嗯" | "好" | "好的" | "行" | "行吧" | "对" | "哦"
+                        | "ok" | "okay" | "yes" | "yep" | "no" | "nope" | "sure"
+                        | "うん" | "はい" | "いいえ" | "そう"));
+                if !cue_matches(&normalized_user, &cue) || (exact_only_closure && normalized_user != cue) { return None; }
                 // Prefer a specific phrase over a generic substring. Mere cue count
                 // would reward entries that happen to have more aliases.
                 let coverage = cue.chars().count() as f64 / normalized_user.chars().count().max(1) as f64;
@@ -201,7 +358,7 @@ impl ExampleRetriever {
                         }
                         blended
                     } else {
-                        if !literal && ((!continuation && now < 0.55) || (continuation && (now < 0.45 || context < 0.65))) { continue; }
+                        if !literal && ((!continuation && now < NON_LITERAL_PAIR_THRESHOLD) || (continuation && (now < 0.45 || context < 0.65))) { continue; }
                         let mixed = if continuation { 0.35 * now + 0.65 * context } else { 0.85 * now + 0.15 * context };
                         if let Some(lexical) = literal_score { mixed.max(lexical) } else { mixed }
                     }
@@ -215,17 +372,39 @@ impl ExampleRetriever {
                     None => continue,
                 },
             };
-            if (e.is_fragment() && (!has_recall_desc || score >= FRAGMENT_SEMANTIC_THRESHOLD)) || score >= 0.65 {
+            let passes_gate = if e.is_fragment() {
+                !has_recall_desc || score >= FRAGMENT_SEMANTIC_THRESHOLD
+            } else if literal {
+                true
+            } else if from_fallback {
+                score >= FALLBACK_SCORE_FLOOR
+            } else {
+                // Keep semantic non-literal pairs aligned with the gate above instead
+                // of silently dropping valid [0.55, 0.65) matches.
+                score >= NON_LITERAL_PAIR_THRESHOLD
+            };
+            if passes_gate {
                 let terms = response_terms(wording);
                 let repeated = recent_replies.iter().enumerate().map(|(age, reply)|
                     term_similarity(&terms, reply) / (age + 1) as f64).fold(0.0_f64, f64::max);
-                // A small penalty breaks near ties without admitting irrelevant examples.
-                scored.push((index, score - 0.06 * repeated, terms, from_fallback, wording));
+                // Small bounded nudges break near ties without admitting irrelevant examples.
+                let align = perception_alignment(&e.scope, hints);
+                scored.push((index, score + align - 0.06 * repeated, terms, from_fallback, literal, wording));
             }
         }
         scored.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(||
             tie_key(user, &history, &entries[a.0].id).cmp(&tie_key(user, &history, &entries[b.0].id))));
+        // Compare margins within matching channels so a broad literal cue on a pair
+        // (0.80..=0.96) cannot wipe out semantically matched fragments (0.52..=0.75).
         let top_score = scored.first().map(|item| item.1).unwrap_or(0.0);
+        let top_literal = scored.iter().filter(|item| item.4).map(|item| item.1).reduce(f64::max);
+        let top_semantic = scored.iter().filter(|item| !item.4 && !item.3).map(|item| item.1).reduce(f64::max);
+        let qualifying_fragment_count = scored.iter().filter(|item| {
+            let e = &entries[item.0];
+            e.is_fragment() && !item.3 && top_semantic.is_some_and(|top| (top - item.1) <= TOP_SCORE_MARGIN)
+        }).count();
+        let reserved_fragments = qualifying_fragment_count.min(2);
+        let pair_cap = MAX_EXAMPLES.min(MAX_TOTAL_INJECTED.saturating_sub(reserved_fragments));
         let mut out = crate::pipeline::prompt_templates::text(lang_norm,"voice_header").to_string();
         let mut scopes = Vec::new();
         let mut fragment_scope_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -234,13 +413,22 @@ impl ExampleRetriever {
         let mut fallback_used = false;
         let mut fragment_count = 0;
         let mut example_count = 0;
-        for (index, score, terms, from_fallback, wording) in scored {
+        for (index, score, terms, from_fallback, is_literal, wording) in scored {
             let e = &entries[index];
             let has_recall_desc = !e.recall_desc.trim().is_empty();
-            // Once a strong match is found, do not drag along low-relevance trailing candidates.
-            if !ids.is_empty() && has_recall_desc && (top_score - score) > TOP_SCORE_MARGIN { continue; }
+            // Once a strong match is found in the same channel, drop low-relevance trailing candidates.
+            if !ids.is_empty() && has_recall_desc {
+                let channel_top = if is_literal {
+                    top_literal.unwrap_or(top_score)
+                } else if !from_fallback {
+                    top_semantic.unwrap_or(top_score)
+                } else {
+                    top_score
+                };
+                if (channel_top - score) > TOP_SCORE_MARGIN { continue; }
+            }
             if e.is_fragment() && fragment_count == MAX_FRAGMENTS { continue; }
-            if !e.is_fragment() && example_count == MAX_EXAMPLES { continue; }
+            if !e.is_fragment() && example_count == pair_cap { continue; }
             if !e.is_fragment() && scopes.contains(&e.scope) { continue; }
             if e.is_fragment() && has_recall_desc
                 && fragment_scope_counts.get(&e.scope).copied().unwrap_or(0) >= MAX_FRAGMENTS_PER_SCOPE
@@ -278,7 +466,7 @@ impl ExampleRetriever {
         }
         if ids.is_empty() { return None; }
         out.push_str("[END RETRIEVED EXAMPLES — PHRASING ONLY]");
-        tracing::debug!(examples = %ids.join(","), chars = out.chars().count(), continuation, "Persona example retrieval");
+        tracing::info!(char_id = %self.char_id, mode = "turn", examples = %ids.join(","), chars = out.chars().count(), continuation, "Persona example retrieval");
         Some(out)
     }
 }
@@ -955,5 +1143,133 @@ mod tests {
         assert!(out.contains("Expression fragment voice-top\n"), "{out}");
         assert!(out.contains("Expression fragment voice-second\n"), "{out}");
         assert!(!out.contains("Expression fragment voice-weak\n"), "weak trailing candidate should be pruned: {out}");
+    }
+
+    #[test]
+    fn non_literal_semantic_pairs_between_055_and_065_are_not_silently_dropped() {
+        struct MidPairProvider;
+        impl MemoryEmbeddingProvider for MidPairProvider {
+            fn dimension(&self) -> usize { 2 }
+            fn is_remote(&self) -> bool { true }
+            fn embed(&self, _: &str) -> crate::error::VivianResult<Vec<f32>> { Ok(vec![1.0, 0.0]) }
+            fn embed_batch(&self, texts: &[String]) -> crate::error::VivianResult<Vec<Vec<f32>>> {
+                // cosine = 0.60, strictly inside [0.55, 0.65)
+                Ok(texts.iter().map(|_| vec![0.60, 0.80]).collect())
+            }
+        }
+        let mut p = example("mid-pair", "comfort", "特定触发词", "先坐下喘口气");
+        p["recall_desc"] = "用户表达疲惫想休息时使用。".into();
+        let mut r = fixture(serde_json::json!([p]));
+        r.embedding = Arc::new(MidPairProvider);
+        r.vectors = EmbeddingSnapshot::new(
+            r.embedding.clone(),
+            format!("mid_pair_test_{}", uuid::Uuid::new_v4()),
+            r.entries.iter().map(embedding_text).collect(),
+        );
+        r.preload();
+        let out = r.retrieve("今天快撑不住了", &[], Some(&[1.0, 0.0]), &[], "zh")
+            .expect("semantic non-literal pair at 0.60 should survive");
+        assert!(out.contains("Expression fragment mid-pair\n"), "{out}");
+    }
+
+    #[test]
+    fn literal_pair_hit_does_not_prune_strong_semantic_fragment_across_scales() {
+        struct FragmentProvider;
+        impl MemoryEmbeddingProvider for FragmentProvider {
+            fn dimension(&self) -> usize { 2 }
+            fn is_remote(&self) -> bool { true }
+            fn embed(&self, _: &str) -> crate::error::VivianResult<Vec<f32>> { Ok(vec![1.0, 0.0]) }
+            fn embed_batch(&self, texts: &[String]) -> crate::error::VivianResult<Vec<Vec<f32>>> {
+                Ok(texts.iter().map(|t| {
+                    if t.contains("语义片段") { vec![0.62, 0.784_601_8] } // cosine ≈ 0.62
+                    else { vec![0.0, 1.0] }
+                }).collect())
+            }
+        }
+        let mut p = example("lit-pair", "small_talk", "舒服", "听着挺自在");
+        p["recall_desc"] = "一般闲聊场景。".into();
+        let mut f = fragment("voice-sem", "comfort", "嗯，不问");
+        f["recall_desc"] = "语义片段命中疲惫或安静需求。".into();
+        let mut r = fixture(serde_json::json!([p, f]));
+        r.embedding = Arc::new(FragmentProvider);
+        r.vectors = EmbeddingSnapshot::new(
+            r.embedding.clone(),
+            format!("scale_margin_test_{}", uuid::Uuid::new_v4()),
+            r.entries.iter().map(embedding_text).collect(),
+        );
+        r.preload();
+        let out = r.retrieve("今天这样挺舒服的", &[], Some(&[1.0, 0.0]), &[], "zh").unwrap();
+        assert!(out.contains("Expression fragment lit-pair\n"), "{out}");
+        assert!(out.contains("Expression fragment voice-sem\n"), "semantic fragment must not be pruned by literal pair score: {out}");
+    }
+
+    #[test]
+    fn retrieve_for_scopes_picks_matching_fragments_without_remote_embeddings_and_penalizes_repeats() {
+        let mut g1 = fragment("voice-greet-1", "greeting", "早啊，睡得还行吗");
+        g1["recall_desc"] = "早上打招呼。".into();
+        let mut g2 = fragment("voice-greet-2", "greeting", "嗨，来啦");
+        g2["recall_desc"] = "轻松打招呼。".into();
+        let mut other = fragment("voice-other-1", "awkward", "尴尬");
+        other["recall_desc"] = "社死现场。".into();
+        let mut pair_same_scope = example("pair-greet", "greeting", "你好", "你好呀");
+        pair_same_scope["recall_desc"] = "问候。".into();
+        let r = fixture(serde_json::json!([g1, g2, other, pair_same_scope]));
+        let out = r.retrieve_for_scopes(&["greeting"], &[], "wake-event", "zh", 2).unwrap();
+        assert!(out.contains("Expression fragment voice-greet-1\n"), "{out}");
+        assert!(out.contains("Expression fragment voice-greet-2\n"), "{out}");
+        assert!(!out.contains("Expression fragment voice-other-1\n"), "{out}");
+        assert!(!out.contains("Expression fragment pair-greet\n"), "{out}");
+        let repeated_history = vec![message("assistant", "早啊，睡得还行吗")];
+        let one = r.retrieve_for_scopes(&["greeting"], &repeated_history, "wake-event", "zh", 1).unwrap();
+        assert!(one.contains("Expression fragment voice-greet-2\n"), "should rotate away from recent reply: {one}");
+    }
+
+    #[test]
+    fn closure_pairs_match_natural_farewells_but_block_semantic_leakage() {
+        let mut bye = example("bye-pair", "closure", "晚安", "晚安，早点歇着");
+        bye["recall_desc"] = "用户准备睡觉告别结束对话。".into();
+        let r = semantic_fixture(serde_json::json!([bye]));
+        r.preload();
+        // Multi-char unambiguous farewell inside a longer natural closing sentence matches.
+        assert!(r.retrieve("好啦我先睡了，晚安", &[], Some(&[1.0, 0.0]), &[], "zh").is_some());
+        // Even with cosine 1.0 (if query mapped there), non-literal input must never trigger a closure pair.
+        assert!(r.retrieve("明天打算怎么安排离别", &[], Some(&[1.0, 0.0]), &[], "zh").is_none());
+    }
+
+    #[test]
+    fn perception_alignment_breaks_near_ties_without_bypassing_thresholds() {
+        struct TieProvider;
+        impl MemoryEmbeddingProvider for TieProvider {
+            fn dimension(&self) -> usize { 2 }
+            fn is_remote(&self) -> bool { true }
+            fn embed(&self, _: &str) -> crate::error::VivianResult<Vec<f32>> { Ok(vec![1.0, 0.0]) }
+            fn embed_batch(&self, texts: &[String]) -> crate::error::VivianResult<Vec<Vec<f32>>> {
+                Ok(texts.iter().map(|t| {
+                    if t.contains("低相关") { vec![0.40, 0.916_5] } // below 0.52 floor
+                    else { vec![0.70, 0.714_1] } // equal tie above threshold
+                }).collect())
+            }
+        }
+        let mut tease = fragment("voice-tease", "teasing", "你自己信？");
+        tease["recall_desc"] = "平手候选调侃。".into();
+        let mut vent = fragment("voice-vent", "venting", "最烦这种，白弄");
+        vent["recall_desc"] = "平手候选吐槽。".into();
+        let mut low_vent = fragment("voice-low-vent", "venting", "低相关吐槽");
+        low_vent["recall_desc"] = "低相关吐槽内容。".into();
+        let mut r = fixture(serde_json::json!([tease, vent, low_vent]));
+        r.embedding = Arc::new(TieProvider);
+        r.vectors = EmbeddingSnapshot::new(
+            r.embedding.clone(),
+            format!("align_test_{}", uuid::Uuid::new_v4()),
+            r.entries.iter().map(embedding_text).collect(),
+        );
+        r.preload();
+        let hints = RetrievalHints {
+            emotion: Some(("frustrated", 0.80)),
+            intent: Some(("complaint", 0.75)),
+        };
+        let out = r.retrieve_growing_with_hints("又被推翻重来", &[], Some(&[1.0, 0.0]), &[], &[], "zh", hints).unwrap();
+        assert!(out.find("Expression fragment voice-vent\n").unwrap() < out.find("Expression fragment voice-tease\n").unwrap(), "{out}");
+        assert!(!out.contains("Expression fragment voice-low-vent\n"), "hints must never admit below-threshold entry: {out}");
     }
 }

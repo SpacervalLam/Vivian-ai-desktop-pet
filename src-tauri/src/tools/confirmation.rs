@@ -277,6 +277,32 @@ pub fn confirmation_info(tool_name: &str, args: &serde_json::Value) -> (Confirma
         None => tool_name,
     };
     match tool_name {
+        "computer_action" => {
+            let action = match args["action"].as_str() {
+                Some("click") => "点击",
+                Some("key") => "发送按键",
+                Some("type") => "输入文字",
+                Some("move") => "移动鼠标",
+                Some("drag") => "拖动鼠标",
+                Some("scroll") => "滚动",
+                Some("set_value") => "修改控件值",
+                Some("secondary") => "操作控件",
+                Some("focus") => "激活窗口",
+                _ => "执行电脑操作",
+            };
+            let pid = args["window"]["pid"].as_u64().map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+            let target = if let Some(index) = args["element_index"].as_u64() {
+                format!("控件 #{index}")
+            } else if let (Some(x), Some(y)) = (args["x"].as_i64(), args["y"].as_i64()) {
+                format!("位置 ({x}, {y})")
+            } else {
+                String::new()
+            };
+            let after = if args["observe_after"].as_bool().unwrap_or(true) {
+                "，并在操作后观察窗口"
+            } else { "" };
+            (ConfirmationRisk::High, format!("将在目标窗口（进程 {pid}）{action}{target}{after}"))
+        }
         "write_file" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("?");
             (ConfirmationRisk::High, format!("将写入文件：{}", path))
@@ -468,6 +494,15 @@ pub fn confirmation_info(tool_name: &str, args: &serde_json::Value) -> (Confirma
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn computer_action_confirmation_identifies_target_without_echoing_text() {
+        let (_, reason) = confirmation_info("computer_action", &serde_json::json!({
+            "action":"type", "window":{"pid":123}, "element_index":4, "text":"private"
+        }));
+        assert!(reason.contains("123") && reason.contains("输入文字") && reason.contains("#4"));
+        assert!(!reason.contains("private"));
+    }
+
     #[test]
     fn command_confirmation_explains_operations_without_dumping_code() {
         let command = "python make_ppt.py; Remove-Item old.png";

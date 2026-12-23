@@ -112,6 +112,7 @@ encoding_rs = "0.8"
 md-5 = "0.10"
 # 讯飞星火 WebSocket 鉴权需要 HMAC-SHA256 + base64
 sha2 = "0.10"
+similar = "2.7"
 minisign-verify = "0.2.5"
 semver = { version = "1", features = ["serde"] }
 fs2 = "0.4"

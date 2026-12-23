@@ -5,9 +5,10 @@
  * 放在会落地、会站住的桌面物理里读起来就是「一直站着不动」，靠墙/倚靠这类和边界相关
  * 的表演也基本排不上场。这里把一趟巡游拆成四种意图，让巡逻和靠墙成为正常节拍的一部分：
  *
- *   - `patrol`  沿当前支撑面走到可走区间的另一端（长距离巡逻）；
+ *   - `patrol`  沿当前支撑面走到可走区间的另一端（长距离巡逻，低频）；
  *   - `edge`    走到最近的一侧边界，面朝边界倚靠一会儿，再回身；
  *   - `stroll`  随机方向的短途闲逛，到达后可能张望/得意；
+ *   - `jump`    重力模式下跳跃（窗口顶边弧跳 / 当前支撑面小跳 / 原地轻跳）；
  *   - `lookout` 原地四处张望，不做位移；
  *   - `interest` 走到本机图像分析标注出的兴趣点下方围观（图片多看一会儿，文字琢磨一下）。
  *
@@ -17,7 +18,7 @@
 
 import type { RoamBias } from './attentionCue';
 
-export type RoamIntent = 'patrol' | 'stroll' | 'edge' | 'lookout' | 'interest';
+export type RoamIntent = 'patrol' | 'stroll' | 'edge' | 'jump' | 'lookout' | 'interest';
 
 /** 本地全屏图像分析标注出的一个兴趣点（物理屏幕坐标）。 */
 export interface ScreenInterestPoint {
@@ -70,13 +71,18 @@ export interface RoamContext {
    * 缺省或 null 时保持下面那张固定概率表不变：拿不到线索的机器行为与引入该功能前一致。
    */
   bias?: RoamBias | null;
+  /**
+   * 开心余韵：更愿意待在附近（少远巡、短闲逛），收尾动作更轻快。
+   * 缺省 false 时保持原有概率分布不变。
+   */
+  warm?: boolean;
   /** 可注入的随机源，测试/预览用。 */
   random?: () => number;
 }
 
 /** 一次闲逛的最短/最长距离（px）。 */
 const STROLL_MIN_PX = 140;
-const STROLL_MAX_PX = 700;
+const STROLL_MAX_PX = 480;
 /** 非重力模式使用更宽的漫步距离区间。 */
 const LEGACY_MAX_PX = 900;
 /** 可走区间窄于此值时无法安全迈步，退化为原地张望或贴边倚靠。 */
@@ -90,9 +96,25 @@ const GESTURES: ReadonlyArray<RoamGesture> = [
   { motion: 'think', durationMs: 2600 },
 ];
 
+/** 开心余韵下的收尾动作池：更容易停在高兴 / 得意上。 */
+const WARM_GESTURES: ReadonlyArray<readonly [RoamGesture, number]> = [
+  [{ motion: 'happy', durationMs: 2400 }, 3],
+  [{ motion: 'smug', durationMs: 2400 }, 3],
+  [{ motion: 'look', durationMs: 2600 }, 2],
+  [{ motion: 'think', durationMs: 2600 }, 1],
+];
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-const pickGesture = (random: () => number): RoamGesture =>
-  GESTURES[Math.floor(random() * GESTURES.length)] ?? GESTURES[0];
+function pickGesture(random: () => number, warm = false): RoamGesture {
+  if (!warm) return GESTURES[Math.floor(random() * GESTURES.length)] ?? GESTURES[0];
+  const total = WARM_GESTURES.reduce((sum, [, weight]) => sum + weight, 0);
+  let roll = random() * total;
+  for (const [gesture, weight] of WARM_GESTURES) {
+    roll -= weight;
+    if (roll < 0) return gesture;
+  }
+  return WARM_GESTURES[0][0];
+}
 
 /**
  * 一趟行动的意图概率表。
@@ -102,24 +124,36 @@ const pickGesture = (random: () => number): RoamGesture =>
  */
 function intentWeights(hasInterest: boolean): Record<RoamIntent, number> {
   return hasInterest
-    ? { interest: 0.30, patrol: 0.26, edge: 0.26, stroll: 0.14, lookout: 0.04 }
-    : { interest: 0.00, patrol: 0.32, edge: 0.28, stroll: 0.25, lookout: 0.15 };
+    ? { interest: 0.26, patrol: 0.08, edge: 0.16, stroll: 0.14, jump: 0.16, lookout: 0.20 }
+    : { interest: 0.00, patrol: 0.10, edge: 0.22, stroll: 0.22, jump: 0.18, lookout: 0.28 };
 }
+
+/** 开心余韵对各意图的倍率：少跑远路、多待在原地附近或欢快地小跳一下。 */
+const WARM_INTENT_FACTORS: Record<RoamIntent, number> = {
+  interest: 1.15,
+  patrol: 0.55,
+  edge: 1.05,
+  stroll: 0.65,
+  jump: 1.35,
+  lookout: 1.5,
+};
 
 /** 按倍率加权后抽样一个意图；倍率全为 1 时与直接比较原概率完全等价。 */
 function pickIntent(
   weights: Record<RoamIntent, number>,
   bias: RoamBias | null,
+  warm: boolean,
   random: () => number,
 ): RoamIntent {
   const scaled: Record<RoamIntent, number> = {
-    interest: weights.interest * (bias ? bias.interest : 1),
-    patrol: weights.patrol * (bias ? bias.patrol : 1),
-    edge: weights.edge * (bias ? bias.edge : 1),
-    stroll: weights.stroll * (bias ? bias.stroll : 1),
-    lookout: weights.lookout * (bias ? bias.lookout : 1),
+    interest: weights.interest * (bias ? bias.interest : 1) * (warm ? WARM_INTENT_FACTORS.interest : 1),
+    patrol: weights.patrol * (bias ? bias.patrol : 1) * (warm ? WARM_INTENT_FACTORS.patrol : 1),
+    edge: weights.edge * (bias ? bias.edge : 1) * (warm ? WARM_INTENT_FACTORS.edge : 1),
+    stroll: weights.stroll * (bias ? bias.stroll : 1) * (warm ? WARM_INTENT_FACTORS.stroll : 1),
+    jump: weights.jump * (bias ? bias.jump : 1) * (warm ? WARM_INTENT_FACTORS.jump : 1),
+    lookout: weights.lookout * (bias ? bias.lookout : 1) * (warm ? WARM_INTENT_FACTORS.lookout : 1),
   };
-  const order: RoamIntent[] = ['interest', 'patrol', 'edge', 'stroll', 'lookout'];
+  const order: RoamIntent[] = ['interest', 'patrol', 'edge', 'stroll', 'jump', 'lookout'];
   const total = order.reduce((sum, intent) => sum + Math.max(0, scaled[intent]), 0);
   if (!(total > 0)) return 'lookout';
   const roll = random() * total;
@@ -207,6 +241,7 @@ export function planRoam(context: RoamContext): RoamPlan {
   const lane = maxX - minX;
   const walls = context.walls ?? { left: true, right: true };
   const bias = context.bias ?? null;
+  const warm = context.warm === true;
   const gestureScale = bias ? clamp(bias.gestureScale, 0, 1) : 1;
   const leanScale = bias ? bias.leanScale : 1;
   /** 这一端能不能倚靠：区间端点必须就是屏幕边界。 */
@@ -242,9 +277,9 @@ export function planRoam(context: RoamContext): RoamPlan {
   }
 
   if (!context.gravity) {
-    // 关闭重力时保持原有节奏：方向随机，距离在对数尺度上取样。
+    // 关闭重力时保持原有节奏：方向随机，距离在对数尺度上取样；开心时走得更近。
     let dir = random() < 0.5 ? -1 : 1;
-    const distance = STROLL_MIN_PX * Math.pow(LEGACY_MAX_PX / STROLL_MIN_PX, random());
+    const distance = STROLL_MIN_PX * Math.pow((warm ? 400 : LEGACY_MAX_PX) / STROLL_MIN_PX, random());
     let target = clamp(x + dir * distance, minX, maxX);
     if (Math.abs(target - x) < STROLL_MIN_PX) {
       dir = -dir;
@@ -260,7 +295,7 @@ export function planRoam(context: RoamContext): RoamPlan {
   }
 
   const pending = context.interest ?? [];
-  const intent = pickIntent(intentWeights(pending.length > 0), bias, random);
+  const intent = pickIntent(intentWeights(pending.length > 0), bias, warm, random);
 
   if (intent === 'interest' && pending.length > 0) {
     return planInterest(pending, x, minX, maxX, random);
@@ -273,7 +308,7 @@ export function planRoam(context: RoamContext): RoamPlan {
       targetX: Math.round(target),
       direction: towardBoundary(target, x, minX),
       edge: false,
-      gesture: random() < 0.5 * gestureScale ? pickGesture(random) : null,
+      gesture: random() < (warm ? 0.75 : 0.5) * gestureScale ? pickGesture(random, warm) : null,
     };
   }
   if (intent === 'edge') {
@@ -292,7 +327,7 @@ export function planRoam(context: RoamContext): RoamPlan {
   if (intent === 'stroll') {
     // 闲逛：随机方向短途走动，到达后偶尔停下做个小动作。
     let dir = random() < 0.5 ? -1 : 1;
-    const distance = STROLL_MIN_PX + random() * (STROLL_MAX_PX - STROLL_MIN_PX);
+    const distance = STROLL_MIN_PX + random() * ((warm ? 360 : STROLL_MAX_PX) - STROLL_MIN_PX);
     let target = clamp(x + dir * distance, minX, maxX);
     if (Math.abs(target - x) < STROLL_MIN_PX) {
       dir = -dir;
@@ -303,7 +338,18 @@ export function planRoam(context: RoamContext): RoamPlan {
       targetX: Math.round(target),
       direction: facingTo(target, x, dir < 0 ? 'left' : 'right'),
       edge: false,
-      gesture: random() < 0.45 * gestureScale ? pickGesture(random) : null,
+      gesture: random() < (warm ? 0.6 : 0.45) * gestureScale ? pickGesture(random, warm) : null,
+    };
+  }
+  if (intent === 'jump') {
+    // 跳跃：具体落点（窗口顶边 / 当前支撑面弧跳 / 原地小跳）由物理层根据实时地形裁决；
+    // 若净空不足无法起跳，则回落到原地张望，不退化成走路。
+    return {
+      intent: 'jump',
+      targetX: Math.round(x),
+      direction: random() < 0.5 ? 'left' : 'right',
+      edge: false,
+      gesture: { motion: 'look', durationMs: 2600 },
     };
   }
   return lookout(x, random);

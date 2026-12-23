@@ -8,9 +8,16 @@ use std::{
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidationReason {
+    PermissionChanged,
+    Canceled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revision {
     pub epoch: u64,
     pub level: AgentAccessLevel,
+    pub canceled: bool,
 }
 struct TaskPolicy {
     identity: String,
@@ -31,7 +38,7 @@ pub fn set_permission(session: &str, level: AgentAccessLevel) {
                 session.into(),
                 TaskPolicy {
                     identity: uuid::Uuid::new_v4().to_string(),
-                    state: watch::channel(Revision { epoch: 1, level }).0,
+                    state: watch::channel(Revision { epoch: 1, level, canceled: false }).0,
                     processes: HashMap::new(),
                 },
             );
@@ -45,6 +52,7 @@ pub fn set_permission(session: &str, level: AgentAccessLevel) {
         policy.state.send_replace(Revision {
             epoch: old.epoch + 1,
             level,
+            canceled: false,
         });
         if level < old.level {
             policy.processes.values().cloned().collect::<Vec<_>>()
@@ -72,6 +80,7 @@ pub fn snapshot(ctx: &ToolUseContext) -> (ToolUseContext, Option<watch::Receiver
             state: watch::channel(Revision {
                 epoch: 1,
                 level: ctx.access_level.unwrap_or(AgentAccessLevel::FsWrite),
+                canceled: false,
             })
             .0,
             processes: HashMap::new(),
@@ -198,16 +207,20 @@ pub async fn invalidated(
     mut receiver: Option<watch::Receiver<Revision>>,
     started: Arc<std::sync::atomic::AtomicBool>,
     initial: AgentAccessLevel,
-) {
+) -> InvalidationReason {
     let Some(rx) = receiver.as_mut() else {
         return std::future::pending().await;
     };
     loop {
         if rx.changed().await.is_err() {
-            return;
+            return InvalidationReason::PermissionChanged;
         }
-        if !started.load(std::sync::atomic::Ordering::Acquire) || rx.borrow().level <= initial {
-            return;
+        let rev = *rx.borrow();
+        if rev.canceled {
+            return InvalidationReason::Canceled;
+        }
+        if !started.load(std::sync::atomic::Ordering::Acquire) || rev.level <= initial {
+            return InvalidationReason::PermissionChanged;
         }
     }
 }
@@ -265,6 +278,14 @@ pub fn write_identity(ctx: &ToolUseContext) -> Option<String> {
     ))
 }
 pub fn invalidate_scope(session: &str) {
+    invalidate_scope_with_reason(session, false);
+}
+
+pub fn invalidate_scope_canceled(session: &str) {
+    invalidate_scope_with_reason(session, true);
+}
+
+fn invalidate_scope_with_reason(session: &str, canceled: bool) {
     let callbacks = {
         let mut policies = POLICIES.lock();
         let Some(p) = policies.get_mut(session) else {
@@ -274,6 +295,7 @@ pub fn invalidate_scope(session: &str) {
         p.identity = uuid::Uuid::new_v4().to_string();
         p.state.send_replace(Revision {
             epoch: old.epoch + 1,
+            canceled,
             ..old
         });
         p.processes.values().cloned().collect::<Vec<_>>()

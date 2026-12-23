@@ -503,11 +503,40 @@ impl RequestCustomization {
         let parameters = if is_agents && body.get("agent").is_some() {
             body.get_mut("agent").unwrap()
         } else { &mut body };
+        // DeepSeek rejects thinking continuations without the original reasoning.
+        // Responses input is rebuilt from stateless tool receipts; a summary is
+        // not a replayable reasoning item. Never invent content for missing turns.
+        let pref = if model.trim().rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case("deepseek-flash"))
+            && missing_tool_reasoning(parameters)
+        {
+            ReasoningPreference { mode: ReasoningMode::Off, ..ReasoningPreference::AUTO }
+        } else {
+            pref
+        };
         self.apply(parameters, pref, model);
         apply_sampling_switches(parameters, send_temperature, send_max_tokens, &self.sampling());
         super::request_body::apply(&mut body, self.overrides.as_ref(), &self.provider_type);
         body
     }
+}
+
+fn missing_tool_reasoning(body: &Value) -> bool {
+    if let Some(items) = body["input"].as_array() {
+        let mut has_reasoning = false;
+        for item in items {
+            match item["type"].as_str() {
+                Some("reasoning") => has_reasoning = true,
+                Some("function_call") if !has_reasoning => return true,
+                Some("function_call_output") => has_reasoning = false,
+                _ => {}
+            }
+        }
+    }
+    body["messages"].as_array().is_some_and(|messages| messages.iter().any(|message| {
+        message["role"] == "assistant"
+            && message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
+            && message["reasoning_content"].as_str().is_none_or(|text| text.is_empty())
+    }))
 }
 
 /// Compatibility metadata lives here until a verified plugin profile replaces it.
@@ -806,15 +835,42 @@ mod tests {
     }
 
     #[test]
-    fn builtin_profiles_are_valid_and_protocol_specific() {
+    fn deepseek_tool_history_disables_thinking_only_when_replay_is_incomplete() {
+        let model = "deepseek-flash";
+        let profiles = builtin_profiles();
+        let finalize = |protocol: &str, body: Value| {
+            let custom = RequestCustomization {
+                provider_type: protocol.into(),
+                profile: Some(profiles.iter().find(|p| p.matches(protocol, model)).unwrap().clone()),
+                ..Default::default()
+            };
+            custom.finalize(body, ReasoningPreference::on(None), model, true, true)
+        };
+        let mut responses = json!({"input":[{"type":"function_call","call_id":"a"},
+            {"type":"function_call_output","call_id":"a","output":"ok"}]});
+        assert_eq!(finalize("openai", responses.clone())["reasoning"]["effort"], "none");
+        responses["input"].as_array_mut().unwrap().insert(0, json!({"type":"reasoning","id":"r"}));
+        assert_eq!(finalize("openai", responses)["reasoning"]["effort"], "high");
+        let mut chat = json!({"messages":[{"role":"assistant","tool_calls":[{"id":"a"}]}]});
+        assert_eq!(finalize("chat_completions", chat.clone())["thinking"]["type"], "disabled");
+        chat["messages"][0]["reasoning_content"] = json!("opaque-test-value");
+        assert_eq!(finalize("chat_completions", chat)["thinking"]["type"], "enabled");
+    }
+
+    fn builtin_profiles() -> Vec<ReasoningProfile> {
         let rows: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../plugins/llm-providers/providers.json"))
                 .unwrap();
-        let profiles: Vec<ReasoningProfile> = rows
+        rows
             .iter()
             .flat_map(|row| row["reasoningProfiles"].as_array().into_iter().flatten())
             .map(|v| serde_json::from_value(v.clone()).unwrap())
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn builtin_profiles_are_valid_and_protocol_specific() {
+        let profiles = builtin_profiles();
         for profile in &profiles {
             profile.validate().unwrap();
         }

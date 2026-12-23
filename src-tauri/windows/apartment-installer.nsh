@@ -3,6 +3,7 @@
 !include "${__FILEDIR__}\character-installer.nsh"
 !include "${__FILEDIR__}\resource-installer.nsh"
 !define RESOURCE_HOOK_DIR "${__FILEDIR__}"
+!include "${__FILEDIR__}\sparse-hook.nsh"
 Page custom OptionalResourcesPage OptionalResourcesPageLeave
 Function OptionalResourcesPage
   ${GetOptions} $CMDLINE "/UPDATE" $0
@@ -63,6 +64,18 @@ FunctionEnd
   ${EndIf}
 !macroend
 !macro NSIS_HOOK_POSTINSTALL
+  !ifdef VIVIAN_SPARSE
+    ${GetOptions} $CMDLINE "/SKIPVIVIANSPEECH" $0
+    ${If} ${Errors}
+      ClearErrors
+      !insertmacro VivianIdentity Register
+    ${EndIf}
+  !else
+    ReadRegStr $0 HKCU "Software\Vivian\SparseIdentity" "Root"
+    ${If} $0 == $INSTDIR
+      !insertmacro VivianIdentity Unregister
+    ${EndIf}
+  !endif
   ${If} $UpdateMode != 1
     !insertmacro InstallStarterCharacters
     RMDir /r "$INSTDIR\optional\games"
@@ -81,4 +94,13 @@ FunctionEnd
   Delete "$INSTDIR\vivian.bundle.enc"
   RMDir /r "$INSTDIR\optional\fonts"
   RMDir "$INSTDIR\optional"
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode != 1
+    ReadRegStr $0 HKCU "Software\Vivian\SparseIdentity" "Root"
+    ${If} $0 == $INSTDIR
+      !insertmacro VivianIdentity Unregister
+    ${EndIf}
+  ${EndIf}
 !macroend

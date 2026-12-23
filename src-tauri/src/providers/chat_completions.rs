@@ -583,6 +583,10 @@ impl BaseProvider for ChatCompletionsProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "chat_completions"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

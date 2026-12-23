@@ -50,6 +50,7 @@ const DEFAULT_CAPACITIES: [(Granularity, usize); 4] = [
 
 #[derive(Clone)]
 pub struct MemoryManager {
+    pub topics: Arc<super::topic_manager::TopicManager>,
     inner: Arc<RwLock<MemoryManagerInner>>,
     /// 单轮检索缓存（TTL 5s，避免同轮内重复检索相同 query）
     search_cache: Arc<Mutex<HashMap<String, (std::time::Instant, Vec<MemoryItem>)>>>,
@@ -298,6 +299,13 @@ impl MemoryManager {
         };
 
         inner.load_from_disk()?;
+        let mut revised = Vec::new();
+        for entry in &mut inner.data.entries {
+            if super::fact_time::upgrade_report(entry) {
+                revised.push((entry.id.clone(), entry.content.clone()));
+            }
+        }
+        for (id, _) in &revised { inner.mark_changed(id); }
         let seed_locale = super::seed::normalize_locale(&config.base.language).to_string();
         if let Err(e) = inner.seed_if_empty(char_id, &seed_locale) {
             // 种子条目已经写入内存；即使本次嵌入失败，也先落盘，
@@ -321,7 +329,9 @@ impl MemoryManager {
         >(&pending_conflicts_path)
         .unwrap_or_default();
 
-        Ok(Self {
+        let manager = Self {
+            topics: Arc::new(super::topic_manager::TopicManager::open(&memory_dir.join("topics.db"))
+                .map_err(|e| crate::error::VivianError::Memory(e.to_string()))?),
             inner: Arc::new(RwLock::new(inner)),
             search_cache: Arc::new(Mutex::new(HashMap::new())),
             knowledge_graph,
@@ -333,7 +343,13 @@ impl MemoryManager {
             current_session_id: Arc::new(Mutex::new(None)),
             recycle_bin,
             pending_conflicts: Arc::new(Mutex::new(pending_conflicts)),
-        })
+        };
+        for (id, content) in revised {
+            if let Err(error) = manager.replace_content_and_reindex(&id, &content) {
+                tracing::warn!(%error, "旧记忆日期更新后向量重建失败");
+            }
+        }
+        Ok(manager)
     }
 
     /// 注入 AppHandle，启用记忆写入/删除/清空后的 `memory:updated` 事件通知
@@ -1080,8 +1096,17 @@ impl MemoryManager {
         tags: Vec<String>,
         metadata: serde_json::Value,
     ) -> VivianResult<MemoryItem> {
-        self.add_memory_inner(content, memory_type, importance, tags, None, Some(metadata), None)
-            .await
+        let mut sources = metadata["source_message_ids"].as_array().cloned().unwrap_or_default();
+        if let Some(id) = metadata["topic_parent_memory_id"].as_str() {
+            sources.push(serde_json::Value::String(id.to_owned()));
+        }
+        let item = self.add_memory_inner(content, memory_type, importance, tags, None, Some(metadata), None).await?;
+        for source in sources.iter().filter_map(|v| v.as_str()) {
+            if let Err(e) = self.topics.link(source, &item.id) {
+                tracing::warn!(%e, "Topic memory link failed");
+            }
+        }
+        Ok(item)
     }
 
     /// 写入已构建好的合并记忆（用于 LLM 同主题整合流水线）
@@ -2291,12 +2316,13 @@ impl MemoryManager {
             .data
             .entries
             .iter()
-            .filter(|m| m.open_hooks.iter().any(|h| h.is_open()))
+            .filter(|m| !m.consolidated && m.open_hooks.iter().any(|h| h.is_open()))
             .cloned()
             .collect()
     }
 
     pub async fn clear_all_memories(&self) -> VivianResult<()> {
+        self.topics.clear().map_err(|e| crate::error::VivianError::Memory(e.to_string()))?;
         let mut inner = self.inner.write();
         // Include rows previously unloaded from memory, too.
         inner.entry_store.clear_all()?;

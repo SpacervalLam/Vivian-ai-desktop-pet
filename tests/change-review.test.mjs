@@ -40,7 +40,7 @@ globalThis.window = {
 };
 globalThis.document = { visibilityState: 'visible' };
 const mocks = {
-  react: `const h=globalThis.__changeReview; export const useState=h.state,useRef=h.ref,useEffect=h.effect,useMemo=h.memo,useCallback=(fn,deps)=>h.memo(()=>fn,deps); export default {};`,
+  react: `const h=globalThis.__changeReview; export const useState=h.state,useRef=h.ref,useEffect=h.effect,useLayoutEffect=h.effect,useMemo=h.memo,useCallback=(fn,deps)=>h.memo(()=>fn,deps); export default {};`,
   'react/jsx-runtime': 'export const jsx=(type,props)=>type?.fixture?type(props):({type,props}),jsxs=jsx,Fragment="fragment";',
   'react-i18next': `export const useTranslation=()=>({t:(key)=>key});`,
   '@tauri-apps/api/core': 'export const invoke=(...args)=>globalThis.__changeReview.invoke(...args);',

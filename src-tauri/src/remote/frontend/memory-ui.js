@@ -1,7 +1,7 @@
 /* global MemoryPresentation, api, memActiveChar, memCharList, currentCharId, charName */
 (() => {
   const { conversationThreads, sharedEventTimeline, isVisibleMemoryFact, isMemorySummary, splitActionText,
-    isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText } = MemoryPresentation;
+    isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText, factEventText } = MemoryPresentation;
   const tabs = [
     ['facts', '长期记忆', '事实、偏好和约定', 'M20 4c-3-3-6-1-8 1-2-2-5-4-8-1-4 4 2 10 8 15 6-5 12-11 8-15Z'],
     ['episodes', '共同经历', '跨会话的事件与进展', 'M12 6c-3-3-7-3-9-2v15c3-1 6-1 9 2 3-3 6-3 9-2V4c-2-1-6-1-9 2Zm0 0v15'],
@@ -13,9 +13,9 @@
   const $ = id => document.getElementById(id);
   const e = text => String(text ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   const idAttr = id => e(encodeURIComponent(id));
-  const date = value => {
+  const date = (value, includeYear = false) => {
     const time = Number(value); if (!Number.isFinite(time) || time <= 0) return '时间未知';
-    return new Date(time < 1e12 ? time * 1000 : time).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' });
+    return new Date(time < 1e12 ? time * 1000 : time).toLocaleString('zh-CN', { year:includeYear?'numeric':undefined, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' });
   };
   function highlighted(value) {
     const text = String(value ?? ''), term = state.query.trim();
@@ -60,11 +60,13 @@
   function factCard(item, threads) {
     const meta = item.metadata || {}, hooks = (item.open_hooks || []).filter(h => h.closed_at == null);
     const task = ongoingTaskOf(item);
+    const status = !task && factEventText(item);
     const category = task ? ongoingLabel('ongoing')+' · '+ongoingLabel(task.status) : hooks.length ? '约定与待办' : item.tags.includes('preference') ? '偏好' : item.tags.includes('relationship') ? '关系' : item.tags.includes('user_profile') ? '关于你' : item.tags.includes('project_context') ? '共同话题' : '事实与资料';
     const quote = typeof meta.source_quote === 'string' ? meta.source_quote : '';
     const original = threads.some(t => t.id === meta.conversation_id);
     const sources = Array.isArray(meta.evidence_sources) ? meta.evidence_sources.filter(s => s && typeof s.quote === 'string' && s.quote !== quote) : [];
-    return `<article class="memory-entry"><div class="memory-entry-top"><span class="memory-kind">${e(category)}</span><time>${date(task?.updated_at ?? meta.started_at ?? item.created_at)}</time></div>
+    return `<article class="memory-entry"><div class="memory-entry-top"><span class="memory-kind">${e(category)}</span><time>${date(task?.updated_at ?? meta.source_timestamp ?? meta.started_at ?? item.created_at, true)}</time></div>
+      ${status ? `<div class="memory-thread-meta">${e(status)}</div>` : ''}
       ${task?`<h4>${highlighted(task.title)}</h4>`:typeof meta.title==='string'?`<h4>${highlighted(meta.title)}</h4>`:''}<p class="memory-copy">${highlighted(task?.goal ?? item.content)}</p>
       ${task?.entries.length?`<details class="memory-evidence memory-ongoing-collection"${state.query.trim()?' open':''}><summary>${ongoingLabel('collection')} · ${task.entries.length}</summary><ul>${task.entries.map(entry=>`<li><strong>${highlighted(entry.label)}</strong> · ${e(ongoingLabel(entry.state))}<p>${highlighted(entry.detail)}</p><p>「${highlighted(entry.evidence.quote)}」</p></li>`).join('')}</ul></details>`:''}
       ${Array.isArray(meta.topics)?`<div class="memory-tags">${meta.topics.filter(t=>typeof t==='string').slice(0,5).map(t=>`<span>${e(topicNames[t]||t)}</span>`).join('')}</div>`:''}

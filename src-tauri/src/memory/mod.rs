@@ -6,6 +6,7 @@
 pub mod age;
 pub mod agentic_recall;
 pub mod auto_extractor;
+pub(crate) mod fact_time;
 pub mod extraction_queue;
 pub mod retrieval_budget;
 pub mod summary_commit;
@@ -60,6 +61,7 @@ pub mod event_time;
 pub mod time_stamped;
 pub mod tokenize;
 pub mod topic_merger;
+pub mod topic_manager;
 pub mod world_knowledge;
 pub mod types;
 pub mod user_facts;

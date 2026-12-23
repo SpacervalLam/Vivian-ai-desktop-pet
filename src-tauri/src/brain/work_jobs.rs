@@ -746,9 +746,14 @@ impl WorkJobRegistry {
             return false;
         };
         let now = unix_now();
+        let cancelled = result.status == super::work_contract::TaskStatus::Cancelled;
         job.output = Some(result.summary.clone());
         job.task_result = Some(result);
-        job.status = WorkTaskStatus::Completed;
+        job.status = if cancelled {
+            WorkTaskStatus::Canceled
+        } else {
+            WorkTaskStatus::Completed
+        };
         job.result_revision = job.result_revision.saturating_add(1);
         job.accepted_revision = None;
         job.accepted_at = None;
@@ -756,7 +761,11 @@ impl WorkJobRegistry {
         job.notified = true;
         job.notified_at = Some(now);
         job.finished_at = Some(now);
-        job.record("settled", "本轮结果已交回".to_string());
+        if cancelled {
+            job.record("canceled", "已取消".to_string());
+        } else {
+            job.record("settled", "本轮结果已交回".to_string());
+        }
         self.save_locked(&jobs);
         true
     }
@@ -1431,6 +1440,26 @@ mod tests {
             .map(|job| (job["job_id"].as_str().unwrap_or(""), job["status"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(statuses, [("job_1", "failed"), ("job_3", "canceled")]);
+    }
+
+    #[test]
+    fn cancelled_foreground_settlement_records_canceled_status_and_remains_resumable() {
+        let registry = WorkJobRegistry::new();
+        let id = registry.begin_foreground("s-cancel", "Organize anime favorites".into(), 0);
+        assert!(registry.settle_foreground(
+            "s-cancel",
+            unvalidated_return(
+                "执行已中断".into(),
+                TaskStatus::Cancelled,
+                vec!["完成报告".into()],
+                vec![],
+            ),
+        ));
+        let job = registry.get(&id).unwrap();
+        assert_eq!(job.status, WorkTaskStatus::Canceled);
+        assert!(job.activity.iter().any(|entry| entry.kind == "canceled"));
+        assert!(registry.resume_foreground("s-cancel"));
+        assert_eq!(registry.get(&id).unwrap().status, WorkTaskStatus::Active);
     }
 
     #[test]

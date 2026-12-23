@@ -76,28 +76,10 @@ pub fn is_work_agent_only(name: &str) -> bool {
     WORK_AGENT_ONLY_TOOLS.contains(&name) || is_companion_simple_only(name)
 }
 
-/// 陪伴侧无论如何都要保留完整 schema 的工具：发现入口 + 记忆读写 +
-/// 角色互动 + 循环机制 + 用户提问。
-///
-/// 其它 `always_load()` 工具在闲聊/后台/低信任场景不再无条件占满上下文：
-/// 它们仍可通过语义召回或 `tool_search` 拿回，完整 schema 槽位由场景预算控制。
-pub const SCHEMA_FLOOR_TOOLS: &[&str] = &[
-    "tool_search",
-    "search_memory",
-    "save_memory",
-    "maintain_agreement",
-    "personal_companion",
-    "inspect_personal_companion",
-    "talk_to_character",
-    "get_roommate_status",
-    "continue_thinking",
-    "ask_user",
-    "send_chat_message",
-];
+pub const SCHEMA_FLOOR_TOOLS: &[&str] = super::surface::CHAT;
 
-/// 判断工具是否属于「保底完整 schema」集合（含固定常驻的壁纸控制）。
 pub fn is_schema_floor_tool(name: &str) -> bool {
-    SCHEMA_FLOOR_TOOLS.contains(&name) || name.starts_with("wallpaper_")
+    SCHEMA_FLOOR_TOOLS.contains(&name)
 }
 
 /// 智能体侧别 —— 两条独立产品线（陪伴 / 工作）的区分维度。
@@ -169,6 +151,16 @@ pub fn tool_scope(name: &str) -> ToolScope {
     }
 }
 
+/// Mirror the extension path in available_work_tools, including disabled entries
+/// so that the settings page can always re-enable them.
+pub fn registered_scope(tool: &dyn Tool) -> ToolScope {
+    match tool_scope(tool.name()) {
+        ToolScope::Companion if (tool.is_custom() || tool.category() == ToolCategory::Mcp)
+            && !tool.name().starts_with("mcp__browser__") => ToolScope::Both,
+        scope => scope,
+    }
+}
+
 /// 工作侧不可禁用的只读基座工具。
 ///
 /// 禁用后工作智能体连"看看项目结构 / 读一个文件"都做不到，任何编程任务都会
@@ -192,22 +184,20 @@ const RECENT_TOOL_MAX_KEYS: usize = 64;
 /// 一个角色最近调用成功的工具集合（按调用先后排序）。
 #[derive(Default)]
 struct RecentToolSet {
-    names: std::collections::VecDeque<String>,
-    updated: Option<Instant>,
+    names: std::collections::VecDeque<(String, Instant)>,
 }
 
 impl RecentToolSet {
     fn age(&self) -> Duration {
-        self.updated.map(|at| at.elapsed()).unwrap_or(Duration::MAX)
+        self.names.back().map(|(_, at)| at.elapsed()).unwrap_or(Duration::MAX)
     }
 
     fn touch(&mut self, name: &str) {
-        self.names.retain(|existing| existing != name);
-        self.names.push_back(name.to_string());
+        self.names.retain(|(existing, at)| existing != name && at.elapsed() < RECENT_TOOL_TTL);
+        self.names.push_back((name.to_string(), Instant::now()));
         while self.names.len() > RECENT_TOOL_CAP {
             self.names.pop_front();
         }
-        self.updated = Some(Instant::now());
     }
 }
 
@@ -236,12 +226,6 @@ pub struct ToolSystem {
     ///
     /// 运行时可通过 `update_confirmation_timeout` 热更新。
     confirmation_timeout_secs: RwLock<u64>,
-    /// 最近一次工具调用的时间戳（用于 `has_recent_tool_call` 判定场景为 Chat/Task）
-    ///
-    /// 由 `execute_tool_use` 在每次工具执行前更新。
-    /// `ToolScene::from_full_context` 据此判断 `has_recent_tool_use`，
-    /// 进而决定注入 `Task` 还是 `Chat` 场景的工具集。
-    last_tool_call_at: RwLock<Option<Instant>>,
     /// 用户禁用的工具名，按侧别隔离（来自 `config.tools.disabled_tools.companion` / `.work`）
     ///
     /// 分侧的意义：陪伴侧与工作侧是两条独立产品线，同一工具（如 web_search）
@@ -286,7 +270,6 @@ impl ToolSystem {
             confirmation: Arc::new(ToolConfirmationRegistry::new()),
             app_handle: RwLock::new(None),
             confirmation_timeout_secs: RwLock::new(600),
-            last_tool_call_at: RwLock::new(None),
             disabled_tools: RwLock::new(HashMap::new()),
             recent_tools: RwLock::new(HashMap::new()),
             policy_ctx: RwLock::new(None),
@@ -312,7 +295,6 @@ impl ToolSystem {
             confirmation: Arc::new(ToolConfirmationRegistry::new()),
             app_handle: RwLock::new(None),
             confirmation_timeout_secs: RwLock::new(confirmation_timeout_secs.max(10)),
-            last_tool_call_at: RwLock::new(None),
             disabled_tools: RwLock::new(HashMap::new()),
             recent_tools: RwLock::new(HashMap::new()),
             policy_ctx: RwLock::new(None),
@@ -350,13 +332,34 @@ impl ToolSystem {
         let map = self.recent_tools.read();
         map.get(key)
             .filter(|set| set.age() < RECENT_TOOL_TTL)
-            .map(|set| set.names.iter().cloned().collect())
+            .map(|set| set.names.iter().filter(|(_, at)| at.elapsed() < RECENT_TOOL_TTL)
+                .map(|(name, _)| name.clone()).collect())
             .unwrap_or_default()
     }
 
     /// 清空某个「侧别:角色」的粘性工具记录（测试或会话边界使用）。
     pub fn clear_recent_tools(&self, key: &str) {
         self.recent_tools.write().remove(key);
+    }
+
+    /// Resolve configured overrides once per prompt, including pre-migration names.
+    pub fn disabled_names(&self, side: AgentSide) -> HashSet<String> {
+        let catalog = self.catalog.read();
+        let mut names: HashSet<String> = self.disabled_tools.read().get(&side).into_iter().flatten()
+            .map(|key| catalog.resolve(key).or_else(|| super::builtin::web_tool_compat::target(key))
+                .unwrap_or(key).to_owned())
+            .filter(|name| !is_tool_locked(name, side)).collect();
+        if names.contains("media_control") { names.insert("local_audio".into()); }
+        if names.contains("computer_state") || names.contains("computer_action") { names.insert("global_input".into()); }
+        names
+    }
+
+    /// Include historical names when editing a switch saved by an older version.
+    pub fn disabled_keys(&self, name: &str, side: AgentSide) -> Vec<String> {
+        let catalog = self.catalog.read();
+        self.disabled_tools.read().get(&side).into_iter().flatten().filter(|key|
+            catalog.resolve(key).or_else(|| super::builtin::web_tool_compat::target(key))
+                .unwrap_or(key) == name).cloned().collect()
     }
 
     /// 查询工具在指定侧是否被用户禁用。
@@ -374,7 +377,9 @@ impl ToolSystem {
             .get(&side)
             .map(|set| {
                 set.iter().any(|disabled| {
-                    catalog.resolve(disabled).or_else(|| super::builtin::web_tool_compat::target(disabled)).unwrap_or(disabled) == canonical
+                    let blocked = catalog.resolve(disabled).or_else(|| super::builtin::web_tool_compat::target(disabled)).unwrap_or(disabled);
+                    blocked == canonical || matches!((blocked, canonical),
+                        ("media_control", "local_audio") | ("computer_state" | "computer_action", "global_input"))
                 })
             })
             .unwrap_or(false)
@@ -407,25 +412,6 @@ impl ToolSystem {
             max_result_chars: config.max_result_chars as usize,
             access_level: super::types::AgentAccessLevel::from_str(&config.access_level),
         });
-    }
-
-    /// 记录一次工具调用（由 `execute_tool_use` 在工具找到后立即调用）
-    ///
-    /// 用于 `has_recent_tool_call` 判定，进而驱动 `ToolScene::from_full_context`
-    /// 将场景判定为 `Task`（近期调过工具）而非 `Chat`。
-    pub fn record_tool_call(&self) {
-        *self.last_tool_call_at.write() = Some(Instant::now());
-    }
-
-    /// 是否在最近 `within_secs` 秒内调过工具
-    ///
-    /// `within_secs` 推荐 300（5 分钟）—— 覆盖一轮多步工具调用 + 后续 1-2 轮追问。
-    pub fn has_recent_tool_call(&self, within_secs: u64) -> bool {
-        let last = self.last_tool_call_at.read();
-        match *last {
-            Some(t) => t.elapsed().as_secs() <= within_secs,
-            None => false,
-        }
     }
 
     /// 注入 Tauri AppHandle，启用工具执行确认的 toast 弹窗流程
@@ -699,7 +685,7 @@ impl ToolSystem {
     ///
     /// 设计变更：不再做场景黑名单硬过滤（旧 `blocked_tools()` 已废弃）。
     /// 所有注册工具均返回，由 LLM 自主判断是否调用，危险操作通过
-    /// `check_permissions` 在执行时确认。场景信息通过 `ToolScene::soft_hint()`
+    /// `check_permissions` 在执行时确认。场景信息通过 `ToolScene::soft_hint_in()`
     /// 注入 prompt 作为软提示，引导但不强制 LLM 的工具选择。
     /// 延迟加载由 `should_defer` 控制（在 `tool_call_manager` 中分流）。
     ///
@@ -714,11 +700,23 @@ impl ToolSystem {
         self.list_tools_for_side(AgentSide::Companion)
     }
 
+    pub(crate) fn visible_on_side(&self, tool: &dyn Tool, side: AgentSide) -> bool {
+        registered_scope(tool).includes(side)
+            && !self.is_tool_disabled(tool.name(), side)
+            && (side == AgentSide::Work || super::permission::companion_policy(
+                tool, super::executor::current_runtime_config().access_level,
+            ) != super::types::PermissionBehavior::Deny)
+    }
+
     /// Shared discovery boundary, including live per-side user switches.
     pub fn list_tools_for_side(&self, side: AgentSide) -> Vec<Arc<dyn Tool>> {
+        let access = super::executor::current_runtime_config().access_level;
+        let disabled = self.disabled_names(side);
         self.list_tools().into_iter()
-            .filter(|t| side == AgentSide::Work || tool_scope(t.name()).includes(side))
-            .filter(|t| !self.is_tool_disabled(t.name(), side)).collect()
+            .filter(|t| registered_scope(t.as_ref()).includes(side))
+            .filter(|t| side == AgentSide::Work ||
+                super::permission::companion_policy(t.as_ref(), access) != super::types::PermissionBehavior::Deny)
+            .filter(|t| !disabled.contains(t.name())).collect()
     }
 
     /// 列出所有工具名
@@ -918,6 +916,8 @@ mod tests {
         assert_eq!(system.list_tools().len(),2);
         system.set_disabled_tools(vec!["read_platform_content".into()],vec![]);
         assert!(system.is_tool_disabled("read_content",AgentSide::Companion));
+        assert_eq!(system.disabled_keys("read_content", AgentSide::Companion), ["read_platform_content"]);
+        assert!(system.disabled_keys("read_content", AgentSide::Work).is_empty());
     }
 
     /// 规范化匹配**不能**替代别名表：它只去分隔符、不重排词序。
@@ -988,6 +988,8 @@ mod tests {
         ts.record_tool_use(&key, "search_memory");
         assert_eq!(ts.recent_tool_names(&key), vec!["web_search", "search_memory"]);
         assert!(ts.recent_tool_names(&tool_scope_key("work", "nana")).is_empty());
+        ts.recent_tools.write().get_mut(&key).unwrap().names[0].1 = Instant::now() - RECENT_TOOL_TTL;
+        assert_eq!(ts.recent_tool_names(&key), vec!["search_memory"]);
         ts.clear_recent_tools(&key);
         assert!(ts.recent_tool_names(&key).is_empty());
     }

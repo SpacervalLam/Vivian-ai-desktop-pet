@@ -22,6 +22,7 @@ var MemoryPresentation = (() => {
   var mobileMemory_exports = {};
   __export(mobileMemory_exports, {
     conversationThreads: () => conversationThreads,
+    factEventText: () => factEventText,
     isMemorySummary: () => isMemorySummary,
     isVisibleMemoryFact: () => isVisibleMemoryFact,
     isVisibleOngoingTask: () => isVisibleOngoingTask,
@@ -102,6 +103,17 @@ var MemoryPresentation = (() => {
     memoryFacts: ["\u957F\u671F\u8BB0\u5FC6", "Long-term Memories", "\u9577\u671F\u8A18\u61B6"],
     memoryFactSubtitle: ["\u4E8B\u5B9E\u3001\u504F\u597D\u548C\u7EA6\u5B9A", "Facts, preferences and promises", "\u4E8B\u5B9F\u30FB\u597D\u307F\u30FB\u7D04\u675F"],
     memoryEvents: ["\u5171\u540C\u7ECF\u5386", "Shared Experiences", "\u3075\u305F\u308A\u306E\u7D4C\u9A13"],
+    memoryTopicIndex: ["\u8BDD\u9898", "Topics", "\u8A71\u984C"],
+    memoryTopicHint: ["\u8DE8\u4F1A\u8BDD\u7684\u8BA8\u8BBA\u548C\u8BB0\u5FC6", "Discussions across conversations", "\u4F1A\u8A71\u3092\u307E\u305F\u3050\u8A71\u984C\u3068\u8A18\u61B6"],
+    topicMuted: ["\u4E0D\u4E3B\u52A8\u63D0\u53CA", "Muted", "\u81EA\u5206\u304B\u3089\u89E6\u308C\u306A\u3044"],
+    topicMute: ["\u505C\u6B62\u4E3B\u52A8\u63D0\u53CA", "Mute this topic", "\u81EA\u5206\u304B\u3089\u89E6\u308C\u306A\u3044\u3088\u3046\u306B\u3059\u308B"],
+    topicAllow: ["\u5141\u8BB8\u4E3B\u52A8\u63D0\u53CA", "Unmute this topic", "\u81EA\u5206\u304B\u3089\u89E6\u308C\u308B\u3053\u3068\u3092\u8A31\u53EF\u3059\u308B"],
+    topicActive: ["\u8FDB\u884C\u4E2D", "Active", "\u9032\u884C\u4E2D"],
+    topicWaiting: ["\u5F85\u8DDF\u8FDB", "Awaiting follow-up", "\u7D9A\u5831\u5F85\u3061"],
+    topicPaused: ["\u5DF2\u6401\u7F6E", "Paused", "\u4FDD\u7559\u4E2D"],
+    topicClosed: ["\u5DF2\u7ED3\u675F", "Closed", "\u7D42\u4E86"],
+    topicTurns: ["{{n}} \u8F6E", "{{n}} turns", "{{n}} \u5F80\u5FA9"],
+    topicNoMemory: ["\u6682\u65E0\u5173\u8054\u8BB0\u5FC6", "No linked memories yet", "\u95A2\u9023\u3059\u308B\u8A18\u61B6\u306F\u307E\u3060\u3042\u308A\u307E\u305B\u3093"],
     memoryEventSubtitle: ["\u8DE8\u4F1A\u8BDD\u7684\u4E8B\u4EF6\u4E0E\u8FDB\u5C55", "Events and progress across conversations", "\u4F1A\u8A71\u3092\u307E\u305F\u3050\u51FA\u6765\u4E8B\u3068\u9032\u5C55"],
     memoryConversations: ["\u5BF9\u8BDD\u8BB0\u5F55", "Conversations", "\u4F1A\u8A71\u8A18\u9332"],
     memoryConversationSubtitle: ["\u6BCF\u6B21\u4EA4\u6D41\u7684\u539F\u59CB\u53D1\u8A00", "Original messages from each exchange", "\u305D\u308C\u305E\u308C\u306E\u4F1A\u8A71\u306E\u5143\u306E\u767A\u8A00"],
@@ -138,6 +150,7 @@ var MemoryPresentation = (() => {
     memoryTryKeywords: ["\u8BD5\u8BD5\u5176\u4ED6\u5173\u952E\u8BCD", "Try other keywords", "\u5225\u306E\u30AD\u30FC\u30EF\u30FC\u30C9\u3092\u8A66\u3057\u3066\u304F\u3060\u3055\u3044"],
     memoryEmptyEvents: ["\u6574\u7406\u5BF9\u8BDD\u540E\uFF0C\u6709\u539F\u8BDD\u4F9D\u636E\u7684\u4E8B\u4EF6\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\uFF1B\u666E\u901A\u804A\u5929\u4E0D\u4F1A\u6210\u4E3A\u4E8B\u4EF6\u3002", "After organizing a conversation, supported events appear here. Ordinary chat is not treated as an event.", "\u4F1A\u8A71\u3092\u6574\u7406\u3059\u308B\u3068\u3001\u5143\u306E\u767A\u8A00\u306B\u88CF\u3065\u3051\u3089\u308C\u305F\u51FA\u6765\u4E8B\u304C\u8868\u793A\u3055\u308C\u307E\u3059\u3002\u65E5\u5E38\u306E\u96D1\u8AC7\u306F\u51FA\u6765\u4E8B\u306B\u306F\u306A\u308A\u307E\u305B\u3093\u3002"],
     memoryEmptyHint: ["\u6709\u65B0\u7684\u4EA4\u6D41\u65F6\uFF0C\u8FD9\u91CC\u4F1A\u6162\u6162\u4E30\u5BCC\u8D77\u6765", "New conversations will gradually fill this space", "\u65B0\u3057\u3044\u4F1A\u8A71\u3068\u3068\u3082\u306B\u3001\u3053\u3053\u3082\u5C11\u3057\u305A\u3064\u8C4A\u304B\u306B\u306A\u308A\u307E\u3059"],
+    memoryPastPlan: ["\u539F\u8BA1\u5212\u65E5\u671F\u5DF2\u8FC7\uFF0C\u7ED3\u679C\u672A\u786E\u8BA4", "Past plan, outcome unknown", "\u904E\u53BB\u306E\u4E88\u5B9A\u30FB\u7D50\u679C\u672A\u78BA\u8A8D"],
     memoryRecorded: ["\u8BB0\u5F55\u4E8E ", "Recorded ", "\u8A18\u9332\u6642\u523B "],
     memoryPlanned: ["\u8BA1\u5212\u4E0E\u7EA6\u5B9A", "Plans & Promises", "\u8A08\u753B\u3068\u7D04\u675F"],
     memoryStarted: ["\u5F00\u59CB", "Started", "\u958B\u59CB"],
@@ -210,6 +223,19 @@ var MemoryPresentation = (() => {
   var literalKeys = new Map(Object.entries(recordTranslations["zh-CN"]).map(([key, value]) => [value, key]));
 
   // src/components/mind-inspector/pages/memoryPresentation.ts
+  function factEventLabel(item, now = /* @__PURE__ */ new Date()) {
+    const state = item.metadata?.event_state;
+    if (state === "completed") return "records.memoryComplete";
+    if (state === "cancelled") return "records.memoryCancel";
+    if (state !== "planned") return null;
+    const date = item.metadata?.event_date;
+    const today = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0")
+    ].join("-");
+    return typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today ? "records.memoryPastPlan" : "records.memoryPlanned";
+  }
   var speakerName = (value, character) => {
     const key = value.trim().toLowerCase();
     if (key === "i" || key === "me") return characterName(character);
@@ -348,6 +374,12 @@ var MemoryPresentation = (() => {
     }
     if (start < text.length) parts.push({ text: text.slice(start), action: depth > 0 });
     return parts;
+  }
+
+  // src/mobileMemory.ts
+  function factEventText(item, now) {
+    const key = factEventLabel(item, now);
+    return key ? recordText(key.slice("records.".length)) : "";
   }
   return __toCommonJS(mobileMemory_exports);
 })();

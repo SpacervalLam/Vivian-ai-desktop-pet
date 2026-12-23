@@ -1,7 +1,8 @@
 //! Dialogue examples and sourced expression fragments. References protect edits.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{OnceLock, RwLock};
 
 pub const MAX_EDITS: usize = 4;
 pub const MAX_OVERRIDES: usize = 64;
@@ -102,9 +103,46 @@ pub fn fingerprint(value: &impl Serialize) -> String {
     )
 }
 
+fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(canonical_json).collect()),
+        serde_json::Value::Object(items) => {
+            let sorted: std::collections::BTreeMap<_, _> = items.iter()
+                .map(|(k, v)| (k.clone(), canonical_json(v)))
+                .collect();
+            serde_json::Value::Object(sorted.into_iter().collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn entry_membership_key(id: &str, user: &str, response: &serde_json::Value) -> String {
+    format!("{id}\0{user}\0{}", fingerprint(&canonical_json(response)))
+}
+
 fn approved_in(raw: &str, entry: &VoiceExample) -> bool {
-    serde_json::from_str::<Vec<VoiceExample>>(raw).unwrap_or_default().iter()
-        .any(|e| e.id == entry.id && e.user == entry.user && e.response == entry.response)
+    if raw.is_empty() { return false; }
+    static CACHE: OnceLock<RwLock<HashMap<String, std::sync::Arc<HashSet<String>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let raw_key = fingerprint(&raw);
+    let member_key = entry_membership_key(&entry.id, &entry.user, &entry.response);
+    if let Some(set) = cache.read().ok().and_then(|map| map.get(&raw_key).cloned()) {
+        return set.contains(&member_key);
+    }
+    let set: std::sync::Arc<HashSet<String>> = std::sync::Arc::new(
+        serde_json::from_str::<Vec<VoiceExample>>(raw)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| entry_membership_key(&e.id, &e.user, &e.response))
+            .collect(),
+    );
+    let found = set.contains(&member_key);
+    if let Ok(mut map) = cache.write() {
+        // Keep cache bounded when unit tests cycle through many transient fixtures.
+        if map.len() >= 32 { map.clear(); }
+        map.insert(raw_key, set);
+    }
+    found
 }
 
 /// 单元测试没有安装包；直接读角色包源文件作为夹具，避免另存一份语料。

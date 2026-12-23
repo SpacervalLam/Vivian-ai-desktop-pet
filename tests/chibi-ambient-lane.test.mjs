@@ -24,8 +24,8 @@ assert.deepEqual(ambientLane(pet, [{ ...pets[0], y: -500 }], 8, 1600, 8),
 const crowded = ambientLane(pet, [pets[0], pets[2]], 8, 1600, 8);
 assert.equal(crowded.walls.left, false, 'a peer on the left replaces the screen edge');
 assert.equal(crowded.walls.right, false, 'a peer on the right replaces the screen edge');
-// random() = 0.4 命中靠墙分支；两侧都是同伴窗口时不得返回 lean。
-const crowdedPlan = planRoam({ x: pet.x, ...crowded, gravity: true, random: () => 0.4 });
+// random() = 0.2 命中靠墙分支；两侧都是同伴窗口时不得返回 lean。
+const crowdedPlan = planRoam({ x: pet.x, ...crowded, gravity: true, random: () => 0.2 });
 assert.notEqual(crowdedPlan.intent, 'edge', 'never lean on a peer window edge');
 assert.notEqual(crowdedPlan.gesture?.motion, 'lean', 'no lean gesture towards a peer');
 assert.equal(crowdedPlan.intent, 'lookout', 'with peers on both sides there is no wall to walk to, so it looks around in place');
@@ -33,12 +33,12 @@ assert.equal(crowdedPlan.intent, 'lookout', 'with peers on both sides there is n
 const halfOpen = ambientLane(pets[0], [pets[1]], 8, 1600, 8);
 assert.equal(halfOpen.walls.left, true, 'the screen edge on the left is still a wall');
 assert.equal(halfOpen.walls.right, false, 'the neighbour on the right is not');
-const halfOpenPlan = planRoam({ x: pets[0].x, ...halfOpen, gravity: true, random: () => 0.4 });
+const halfOpenPlan = planRoam({ x: pets[0].x, ...halfOpen, gravity: true, random: () => 0.2 });
 assert.equal(halfOpenPlan.intent, 'edge');
 assert.equal(halfOpenPlan.targetX, halfOpen.minX, 'leans on the screen edge, not on the neighbour');
 // 站台被两侧同伴挤得迈不开步：原地张望，而不是对着同伴侧身。
 const squeezed = ambientLane({ id: 'nana', x: 300, y: 200, width: 300, height: 300 }, [pets[0], pets[2]], 8, 1600, 8);
-const squeezedPlan = planRoam({ x: 300, ...squeezed, gravity: true, random: () => 0.4 });
+const squeezedPlan = planRoam({ x: 300, ...squeezed, gravity: true, random: () => 0.2 });
 if (squeezed.maxX - squeezed.minX < MIN_ROAM_TRAVEL_PX) {
   assert.equal(squeezedPlan.intent, 'lookout', 'a lane pinched by peers has no wall to lean on');
 }

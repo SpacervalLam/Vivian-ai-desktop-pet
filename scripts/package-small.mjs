@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,21 @@ function parseNshDefines(filePath) {
 }
 
 function buildModernInstaller() {
+  delete buildEnv.VIVIAN_SETUP_DEV_CERT;
+  if (sparse) {
+    const der = readFileSync('tmp/sparse/setup.cer');
+    if (der.length) {
+      const cert = new X509Certificate(der);
+      const signer = spawnSync('pwsh', ['-NoProfile', '-Command',
+        '[Convert]::ToBase64String((Get-AuthenticodeSignature -LiteralPath tmp/sparse/identity.msix).SignerCertificate.RawData)'],
+        { encoding: 'utf8', env: buildEnv });
+      if (signer.status !== 0 || signer.stdout.trim() !== der.toString('base64')
+          || !der.equals(cert.raw) || cert.ca || !cert.verify(cert.publicKey)) {
+        throw new Error('The embedded public certificate must match the self-signed sparse package signer.');
+      }
+      buildEnv.VIVIAN_SETUP_DEV_CERT = join(process.cwd(), 'tmp/sparse/setup.cer');
+    }
+  }
   run('cargo', [
     'build',
     '--release',
@@ -120,15 +135,30 @@ if (Boolean(publicKey) !== Boolean(TAURI_SIGNING_PRIVATE_KEY || TAURI_SIGNING_PR
 }
 if (publicKey && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Online updates require a stable release version.');
 const collectOnly = process.argv.includes('--collect-only');
+const sparse = process.argv.includes('--sparse');
+const { VIVIAN_SPARSE_PFX, VIVIAN_SPARSE_PASSWORD, VIVIAN_SPARSE_PUBLISHER } = buildEnv;
+delete buildEnv.VIVIAN_SPARSE_PFX;
+delete buildEnv.VIVIAN_SPARSE_PASSWORD;
+delete buildEnv.VIVIAN_SPARSE_PUBLISHER;
+if (sparse) {
+  buildEnv.VIVIAN_SPARSE_PUBLISHER = VIVIAN_SPARSE_PUBLISHER || 'CN=Vivian';
+  if (!collectOnly) {
+    const signed = spawnSync('pwsh', ['-NoProfile', '-File', 'scripts/package-msix.ps1', '-Sparse'], {
+      stdio: 'inherit', env: { ...buildEnv, VIVIAN_SPARSE_PFX, VIVIAN_SPARSE_PASSWORD },
+    });
+    if (signed.status !== 0) throw signed.error || new Error('Sparse identity signing failed');
+  }
+}
 if (!collectOnly) {
-  run('npm', ['run', 'tauri:build', '--', '--bundles', 'nsis']);
+  run('npm', ['run', 'tauri:build', '--', '--bundles', 'nsis',
+    ...(sparse ? ['--config', 'src-tauri/tauri.sparse.conf.json'] : [])]);
 }
 mkdirSync('release', { recursive: true });
 const folder = 'src-tauri/target/release/bundle/nsis';
 const setup = `Vivian_${version}_x64-setup.exe`;
 const setupPath = `${folder}/${setup}`;
 if (!existsSync(setupPath)) throw new Error(`NSIS installer missing for ${version}: ${setupPath}`);
-const slimName = setup.replace('-setup.exe', '-small-setup.exe');
+const slimName = setup.replace('-setup.exe', sparse ? '-sparse-setup.exe' : '-small-setup.exe');
 // Fonts travel with the Setup archive. Character ZIPs ship individually.
 const declared = JSON.parse(readFileSync('src/optional-resources.json', 'utf8'));
 const bundledIds = new Set(declared.filter(pack => !pack.download).map(pack => pack.id));
@@ -136,6 +166,9 @@ const resourcePacks = JSON.parse(readFileSync('release/resource-packs.json', 'ut
   .filter(pack => bundledIds.has(pack.id));
 const published = declared.find(pack => pack.download);
 const executable = readFileSync('src-tauri/target/release/vivian.exe');
+if (executable.includes(Buffer.from('packageName="com.vivian.desktop.identity"')) !== sparse) {
+  throw new Error('EXE package identity does not match requested installer type. Rebuild without --collect-only.');
+}
 const roomAssets = readdirSync('dist/assets').filter(name => /^MemoryWindow-.*\.(js|css)$/.test(name));
 if (roomAssets.length < 2 || roomAssets.some(name => !executable.includes(Buffer.from(name)))) {
   throw new Error('Native executable does not embed the current room assets; run tauri build before publishing');
@@ -145,6 +178,8 @@ if (publicKey && !executable.includes(Buffer.from(publicKey))) {
 }
 if (collectOnly) {
   const inputs = [
+    ...(sparse ? ['tmp/sparse/identity.msix', 'tmp/sparse/setup.cer', 'src-tauri/windows/sparse-installer.nsh',
+      'src-tauri/windows/sparse-hook.nsh', 'src-tauri/windows/sparse-identity.ps1'] : []),
     'dist/index.html', 'src-tauri/windows/resource-packages.nsh', 'src-tauri/windows/apartment-installer.nsh',
     'src-tauri/windows/character-installer.nsh', 'tmp/setup-character-packages.nsh', 'src-tauri/target/release/vivian.exe',
     ...resourcePacks.map(pack => `release/${pack.filename}`),
@@ -155,6 +190,13 @@ if (collectOnly) {
 // Build modern WebView2 bootstrapper and wrap the verified NSIS payload into a single exe.
 const bootstrapperPath = buildModernInstaller();
 assembleModernSetup(bootstrapperPath, setupPath, `release/${slimName}`, version);
+if (sparse) {
+  console.log(`[release] release/${slimName}`);
+  if (buildEnv.VIVIAN_SETUP_DEV_CERT) {
+    console.warn('Local test build. Setup offers Windows certificate approval for WinRT speech.');
+  }
+  process.exit(0);
+}
 const names = [slimName, ...resourcePacks.map(pack => pack.filename)];
 const artifacts = names.map(name => ({ name, bytes: statSync(`release/${name}`).size, sha256: createHash('sha256').update(readFileSync(`release/${name}`)).digest('hex') }));
 writeFileSync('release/checksums.json', JSON.stringify(artifacts, null, 2)+'\n');

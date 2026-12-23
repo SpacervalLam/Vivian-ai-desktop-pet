@@ -272,18 +272,16 @@ impl AnthropicProvider {
     /// ```json
     /// [{"name": "...", "description": "...", "input_schema": {...}}]
     /// ```
-    fn build_tools_field(&self, json_schema: &Option<serde_json::Value>) -> Option<Value> {
+    fn build_tools_field(tools: &[ToolDefinition], json_schema: &Option<serde_json::Value>) -> Option<Value> {
         // Structured Outputs: schema 被传入时追加 emit_response 伪工具
         // Claude 没有 response_format 通道，结构化字段必须通过 tool_use 返回
         let has_schema = json_schema.is_some();
 
-        if self.tools.is_empty() && !has_schema {
+        if tools.is_empty() && !has_schema {
             return None;
         }
 
-        let mut arr: Vec<Value> = self
-            .tools
-            .iter()
+        let mut arr: Vec<Value> = tools.iter()
             .map(|t| {
                 json!({
                     "name": t.name,
@@ -293,8 +291,10 @@ impl AnthropicProvider {
             })
             .collect();
 
-        if has_schema {
-            arr.push(crate::providers::schema::emit_response_tool_definition());
+        if let Some(schema) = json_schema {
+            let mut output = crate::providers::schema::emit_response_tool_definition();
+            output["input_schema"] = schema.clone();
+            arr.push(output);
         }
 
         Some(Value::Array(arr))
@@ -483,7 +483,7 @@ impl BaseProvider for AnthropicProvider {
         if need_search || json_schema.is_some() {
             let mut body = self.build_body(&messages, false);
             // Structured Outputs: 注入 emit_response 伪工具
-            if let Some(tools_field) = self.build_tools_field(&json_schema) {
+            if let Some(tools_field) = Self::build_tools_field(&self.tools, &json_schema) {
                 body["tools"] = tools_field;
             }
             // 追加 web_search 工具到 tools 数组
@@ -504,6 +504,9 @@ impl BaseProvider for AnthropicProvider {
                 );
             }
             let json = self.send_request(&body).await?;
+            if json_schema.is_some() {
+                return self.extract_chat_response(&json).map(|response| response.content);
+            }
             return Self::extract_content(&json);
         }
         self.call_chat(messages).await
@@ -514,13 +517,12 @@ impl BaseProvider for AnthropicProvider {
         messages: Vec<ChatMessage>,
         json_schema: Option<serde_json::Value>,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
-        let guard = crate::providers::transport::RequestGuard::begin(&self.base)?;
-
-        let mut body = self.build_body(&messages, true);
-        // Structured Outputs: 注入 emit_response 伪工具
-        if let Some(tools_field) = self.build_tools_field(&json_schema) {
-            body["tools"] = tools_field;
+        if let Some(schema) = json_schema {
+            let options = crate::providers::base::ProviderCallOptions { json_schema: Some(std::sync::Arc::new(schema)), ..Default::default() };
+            return crate::providers::base::scope_provider_call(options, self.stream_with_tools(messages, self.tools.clone())).await;
         }
+        let guard = crate::providers::transport::RequestGuard::begin(&self.base)?;
+        let body = self.build_body(&messages, true);
         let client = self.base.get_client();
         let response = self.base.native_post(&client, true, body.clone())
             .send()
@@ -621,6 +623,10 @@ impl BaseProvider for AnthropicProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "anthropic"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }
@@ -706,7 +712,7 @@ impl BaseProvider for AnthropicProvider {
 
         let mut body = self.build_body(&messages, false);
         let schema = crate::providers::base::ProviderCallOptions::current_json_schema();
-        if let Some(tools_field) = self.build_tools_field(&schema) {
+        if let Some(tools_field) = Self::build_tools_field(&self.tools, &schema) {
             body["tools"] = tools_field;
         }
 
@@ -730,12 +736,9 @@ impl BaseProvider for AnthropicProvider {
         let guard = crate::providers::transport::RequestGuard::begin(&self.base)?;
 
         let mut body = self.build_body(&messages, true);
-        // tools 非空时注入 tools 字段
-        if !tools.is_empty() {
-            let schema = crate::providers::base::ProviderCallOptions::current_json_schema();
-            if let Some(tools_field) = self.build_tools_field(&schema) {
-                body["tools"] = tools_field;
-            }
+        let schema = crate::providers::base::ProviderCallOptions::current_json_schema();
+        if let Some(tools_field) = Self::build_tools_field(&tools, &schema) {
+            body["tools"] = tools_field;
         }
 
         let client = self.base.get_client();

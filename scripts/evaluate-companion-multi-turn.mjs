@@ -42,7 +42,7 @@ const output = values['output-dir'] ? path.resolve(values['output-dir']) : path.
 const packs = values.packs ? path.resolve(values.packs) : path.join(scratch, 'packs');
 await mkdir(output, { recursive: true });
 if (!values.packs) {
-  await run('python', ['scripts/package-characters.py', '--output', packs, 'chatgpt', 'claude', 'deepseek']);
+  await run('python', ['scripts/package-characters.py', '--output', packs, 'vivian', 'nana', 'chatgpt', 'claude', 'deepseek']);
 }
 
 await run('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--lib', '-j', '1',

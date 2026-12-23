@@ -278,15 +278,7 @@ impl DeclarativeProvider {
                 })
                 .collect(),
             ToolsFormat::GeminiDeclarations => {
-                let declarations: Vec<Value> = self
-                    .tools
-                    .iter()
-                    .map(|t| {
-                        json!({"name":t.name,"description":t.description,
-                        "parameters":t.parameters})
-                    })
-                    .collect();
-                return Some(json!([{"function_declarations": declarations}]));
+                return Some(super::gemini::function_declarations(&self.tools));
             }
         };
         Some(Value::Array(tools))
@@ -964,6 +956,10 @@ impl BaseProvider for DeclarativeProvider {
         self.base
             .send_max_tokens
             .store(max_tokens, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn compatibility_protocol(&self) -> &str {
+        &self.spec.spec.id
     }
 
     fn get_model(&self) -> &str {

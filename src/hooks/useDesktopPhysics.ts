@@ -19,7 +19,10 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
     let peers: { label: string; position: [number, number]; size: [number, number] }[] = [];
     let peerBodies: TerrainRect[] = [];
     let windowHeight = 0;
-    let pendingJump: { roofId: string; canStart: () => boolean } | null = null;
+    let pendingJump:
+      | { kind: 'roof'; roofId: string; canStart: () => boolean }
+      | { kind: 'hop'; supportId: string; targetX: number; heightRatio: number; canStart: () => boolean }
+      | null = null;
     let offset = { left: 0, top: 0 };
     let timer: number | undefined;
     const unlisteners: UnlistenFn[] = [];
@@ -29,7 +32,8 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
     let dragSessionId: string | undefined;
     let lastPosition: { x: number; y: number } | null = null;
     // 同伴碰撞上报去抖：一次接触会连续好几帧，只让角色"知道"一次。
-    let lastPeerBumpAt = 0;
+    let lastPeerBumpAt = -Infinity;
+    let landed = false;
     const win = getCurrentWindow();
     coordinator.physicsEnabled = true;
     coordinator.abortSmartMove?.();
@@ -49,7 +53,20 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
       },
       request: (roofId, canStart) => {
         if (!engine || busy() || coordinator.physicsInFlight || releaseRef.current || !canStart()) return false;
-        pendingJump = { roofId, canStart };
+        pendingJump = { kind: 'roof', roofId, canStart };
+        coordinator.physicsInFlight = true;
+        return true;
+      },
+      findHop: (direction, inPlace) => {
+        if (busy() || coordinator.physicsInFlight || releaseRef.current) return null;
+        const heightRatio = 0.14 + Math.random() * 0.12;
+        const distanceRatio = 0.45 + Math.random() * 0.55;
+        const plan = engine?.planHop(windowHeight, peerBodies, { direction, inPlace, heightRatio, distanceRatio });
+        return plan ? { supportId: plan.roofId, targetX: plan.targetX - offset.left, heightRatio } : null;
+      },
+      requestHop: (hop, canStart) => {
+        if (!engine || busy() || coordinator.physicsInFlight || releaseRef.current || !canStart() || engine.support !== hop.supportId) return false;
+        pendingJump = { kind: 'hop', ...hop, canStart };
         coordinator.physicsInFlight = true;
         return true;
       },
@@ -148,6 +165,7 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
             dragSessionId = release?.session_id;
             if (release) engine.release(release.vx, release.vy);
             else if (priorEnclosure && world.windows.some(rect => rect.id === priorEnclosure && rect.landable !== false && rect.width > body.width + 8 * scale && rect.height > body.height + 8 * scale)) engine.enclosure = priorEnclosure;
+            landed = false;
             releaseRef.current = null;
             paused = false;
           } else {
@@ -183,12 +201,23 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
           await stopContacts();
         }
         if (busy() || releaseRef.current || coordinator.ambientMoveInFlight) { clearJumpRequest(); await stopContacts(); paused = true; return; }
+        let jumped = false;
         if (jumpRequest && jumpRequest === pendingJump) {
           pendingJump = null;
-          const plan = jumpRequest.canStart() ? engine.planJump(windowHeight, peerBodies, jumpRequest.roofId) : null;
+          const plan = !jumpRequest.canStart() ? null
+            : jumpRequest.kind === 'roof'
+              ? engine.planJump(windowHeight, peerBodies, jumpRequest.roofId)
+              : engine.support === jumpRequest.supportId
+                ? engine.planHop(windowHeight, peerBodies, {
+                    targetX: jumpRequest.targetX + offset.left,
+                    heightRatio: jumpRequest.heightRatio,
+                    inPlace: Math.abs(jumpRequest.targetX + offset.left - engine.body.x) <= 0.5,
+                  })
+                : null;
           if (plan) {
             engine.startJump(plan);
             dragSessionId = undefined;
+            jumped = true;
           }
         }
         const isAirborne = engine.airborne;
@@ -197,7 +226,18 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
         coordinator.physicsLane = lane ? { minX: lane.minX - offset.left, maxX: lane.maxX - offset.left } : null;
         if (isAirborne !== lastAirborne) { lastAirborne = isAirborne; setAirborne(isAirborne); }
         if (engine.jumping !== lastJumping) { lastJumping = engine.jumping; setJumping(lastJumping); }
-        const ceilingImpact = engine.body.y > terrainY ? 0 : result.ceilingImpact;
+        const peerImpact = contact && contact.impact >= result.impact ? contact : null;
+        const bottomHit = peerImpact
+          ? peerImpact.bottomImpact && peerImpact.impact > 120 * engine.scale
+          : engine.body.y >= terrainY && result.bottomImpact > 120 * engine.scale;
+        const wasLanded = landed;
+        // Play once on initial contact, including the rebound before settling.
+        if (bottomHit && !landed) {
+          landed = true;
+          void win.emitTo(win.label, 'drag:land', { character_id: win.label }).catch(() => {});
+        }
+        if (!isAirborne && !bottomHit) landed = false;
+        const ceilingImpact = bottomHit || engine.body.y > terrainY ? 0 : result.ceilingImpact;
         const dizzyMs = ceilingDizzyMs(ceilingImpact, engine.scale);
         if (dizzyMs !== null) {
           void win.emitTo(win.label, 'drag:dizzy', {
@@ -214,8 +254,7 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
           lastPosition = position;
         }
         layer.current?.style.setProperty('--physics-lean', `${isAirborne ? Math.max(-12, Math.min(12, engine.vx / (100 * engine.scale))) : 0}deg`);
-        const peerImpact = contact && contact.impact >= result.impact ? contact : null;
-        // 被室友撞到不是纯物理弹开：让角色知道自己撞上了谁，并当场晕一下。
+        // Keep the social event for both pets, including the one landing on its peer.
         if (peerImpact?.peer && peerImpact.impact > 120 * engine.scale) {
           const bumpAt = performance.now();
           if (bumpAt - lastPeerBumpAt > 1200) {
@@ -223,17 +262,27 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
             void invoke('peer_proximity_event', {
               characterId: win.label, peerId: peerImpact.peer, kind: 'bump',
             }).catch(() => {});
-            void win.emitTo(win.label, 'drag:dizzy', {
-              duration_ms: 1200,
-              reason: 'peer_bump',
-              impact: peerImpact.impact / (1000 * engine.scale),
-            }).catch(() => {});
+            if (!peerImpact.bottomImpact) {
+              void win.emitTo(win.label, 'drag:dizzy', {
+                duration_ms: 1200,
+                reason: 'peer_bump',
+                impact: peerImpact.impact / (1000 * engine.scale),
+              }).catch(() => {});
+            }
           }
         }
         const impact = peerImpact?.impact ?? result.impact;
-        if (impact > (peerImpact ? 220 : 180) * engine.scale && layer.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const canAnimate = layer.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (jumped && canAnimate) {
           animation?.cancel();
-          animation = layer.current.animate(peerImpact ? [
+          animation = layer.current!.animate([
+            { transform: 'scale(1.06, .91)', offset: 0 },
+            { transform: 'scale(.93, 1.07)', offset: .35 },
+            { transform: 'scale(1, 1)', offset: 1 },
+          ], { duration: 220, easing: 'ease-out' });
+        } else if (impact > (peerImpact ? 220 : 180) * engine.scale && canAnimate) {
+          animation?.cancel();
+          animation = layer.current!.animate(peerImpact ? [
             { transform: 'scale(1, 1)' },
             { transform: peerImpact.horizontal ? 'scale(.94, 1.03)' : 'scale(1.03, .94)', offset: .25 },
             { transform: 'scale(1, 1)' },
@@ -241,6 +290,13 @@ export function useDesktopPhysics(enabled: boolean, layer: RefObject<HTMLDivElem
             { transform: 'scale(1, 1)' }, { transform: 'scale(1.1, .86)', offset: .2 },
             { transform: 'scale(.96, 1.04)', offset: .6 }, { transform: 'scale(1, 1)' },
           ], { duration: peerImpact ? 200 : 360, easing: 'ease-out' });
+        } else if (!peerImpact && bottomHit && !wasLanded && canAnimate) {
+          animation?.cancel();
+          animation = layer.current!.animate([
+            { transform: 'scale(1, 1)' },
+            { transform: 'scale(1.06, .92)', offset: .25 },
+            { transform: 'scale(1, 1)' },
+          ], { duration: 180, easing: 'ease-out' });
         }
       } catch {
         if (cancelled) return;

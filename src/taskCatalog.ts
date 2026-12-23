@@ -3,7 +3,7 @@ import { CHARACTER_IDS, characterName } from './characters';
 
 /** Called after the startup character snapshot is installed. */
 export function characterTaskCatalog() {
-  const template = base.tasks.find(t => t.id === 'companion')!;
+  const template = base.tasks.find(t => t.id === 'dialogue')!;
   const available = new Set(CHARACTER_IDS.map(id => `companion_${id}`));
   const tasks = base.tasks.filter(task => !task.id.startsWith('companion_') || available.has(task.id));
   for (const id of CHARACTER_IDS.filter(id => !base.tasks.some(task => task.id === `companion_${id}`))) {

@@ -11,7 +11,7 @@ const source = async file => (await readFile(path.join(root, file), 'utf8')).rep
 const rustPath = file => path.join(root, file).replaceAll('\\', '/');
 const [diary, consolidation, generator, modules, proactive, commands, environment, diaryTool, dreamAdapter] = await Promise.all([
   source('src-tauri/src/diary/mod.rs'), source('src-tauri/src/memory/consolidation.rs'),
-  source('src-tauri/src/diary/intelligent_generator.rs'), source('src-tauri/src/pipeline/prompt_modules.rs'),
+  source('src-tauri/src/diary/intelligent_generator.rs'), source('src-tauri/src/utils/mod.rs'),
   source('src-tauri/src/commands/proactive.rs'), source('src-tauri/src/commands/diary.rs'),
   source('src-tauri/src/world/environment_agent.rs'), source('src-tauri/src/tools/builtin/diary_tools.rs'),
   source('src-tauri/src/diary/dream.rs'),
@@ -62,6 +62,12 @@ pub mod error {
     }
     pub type VivianResult<T>=Result<T,VivianError>;
 }
+pub mod character_packages {
+    pub fn localized(_id:&str,key:&str,_lang:&str)->&'static str {
+        assert_eq!(key,"diary_voice");
+        "test diary voice"
+    }
+}
 pub mod utils { pub mod fs {
     pub fn load_json_or_backup<T:serde::de::DeserializeOwned>(p:&std::path::Path)->Option<T>{std::fs::read_to_string(p).ok().and_then(|s|serde_json::from_str(&s).ok())}
     pub fn write_atomic(p:&std::path::Path,text:&str)->std::io::Result<()>{std::fs::write(p,text)}
@@ -98,7 +104,7 @@ pub mod diary {
     }
     #[path="${rustPath('src-tauri/src/diary/cycle.rs')}"] pub mod cycle;
     pub mod dream {
-        use chrono::NaiveDate;use crate::{brain::Brain,error::VivianResult};
+        use crate::{brain::Brain,error::VivianResult};
         use super::cycle::day_bounds;
         ${item(dreamAdapter,'pub fn candidate(')}
     }

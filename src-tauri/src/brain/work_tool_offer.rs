@@ -241,7 +241,7 @@ mod work_effect_regressions {
     }
 
     #[tokio::test]
-    async fn dropping_an_in_flight_write_requires_reconciliation_before_fresh_dispatch() {
+    async fn interrupted_write_preserves_uncertainty_without_blocking_fresh_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("effects.txt");
         let tools = ToolSystem::new();
@@ -274,25 +274,11 @@ mod work_effect_regressions {
             pause: None,
         }));
         let offer = ToolOffer::capture(&tools, &["run_command"]);
-        let blocked = execute_audited_tool_use(
-            "resume",
-            "run_command",
-            args.clone(),
-            &offer,
-            &tools,
-            &ctx,
-            Some(Arc::new(|_, _| true)),
-            None,
-        )
-        .await;
-        assert_eq!(blocked.error.as_deref(), Some("WorkEffectNotStarted"));
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "effect\n");
-        work_effects::reconcile(&ctx.session_id, &receipt.id, "Confirmed one write on disk")
-            .unwrap();
         let authorized = execute_audited_tool_use(
             "new-action",
             "run_command",
-            args,
+            json!({"command":"Write-Output independent"}),
             &offer,
             &tools,
             &ctx,

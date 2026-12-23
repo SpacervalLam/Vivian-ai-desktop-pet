@@ -15,7 +15,9 @@ try{
  const helper=path.resolve('src-tauri/src/utils/prompt_time.rs').replaceAll('\\','/');
  await writeFile(input,`
 #[path=${JSON.stringify(helper)}]pub mod prompt_time;
-mod utils{pub use crate::prompt_time;}
+mod utils{pub use crate::prompt_time;
+${(await readFile('src-tauri/src/utils/mod.rs','utf8')).match(/pub fn normalize_lang\([\s\S]*?\n\}/)[0]}
+}
 const ATTRIBUTION:&str=${attribution};
 pub struct QuickNote{content:String,created_at:f64}
 ${context}

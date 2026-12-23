@@ -29,6 +29,8 @@ try{
 use crate::types::response::ChatMessage;
 use chrono::{DateTime,Local};
 #[path=${JSON.stringify(promptTime)}] pub mod prompt_time;
+mod character_packages{pub fn contains(name: &str)->bool{matches!(name,"vivian"|"nana")}}
+mod cross_character{pub fn display_name(name:&str)->String{let mut label=name.to_owned();label[..1].make_ascii_uppercase();label}}
 mod utils{pub use crate::prompt_time;pub fn normalize_lang(lang:&str)->&str{let l=lang.trim().to_ascii_lowercase();if l.starts_with("en"){"en"}else if l.starts_with("ja"){"ja"}else{"zh"}}}
 use utils::prompt_time::{format_duration,format_local_time,format_relative_age_at};
 mod pipeline{pub mod prompt_modules{pub fn normalize_lang(lang:&str)->&str{let l=lang.trim().to_ascii_lowercase();if l.starts_with("en"){"en"}else if l.starts_with("ja"){"ja"}else{"zh"}}}}

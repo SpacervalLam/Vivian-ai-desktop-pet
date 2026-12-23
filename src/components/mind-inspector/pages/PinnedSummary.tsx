@@ -26,7 +26,7 @@
  * 三份清单的字段在设置页已经定型，再包一层后端结构只会多一处要同步的地方。
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
@@ -185,6 +185,8 @@ interface PinnedSummaryProps {
   workingDirectory: string;
   /** 整块面板是否展开，由顶栏按钮切换 */
   visible: boolean;
+  revision?: number;
+  readOnlySource?: boolean;
   /** 当前会话 ID（用于「移动到工作树」） */
   sessionId?: string | null;
   /** 当前会话是否正在执行 */
@@ -202,12 +204,20 @@ interface PinnedSummaryProps {
 const PinnedSummary: React.FC<PinnedSummaryProps> = ({
   workingDirectory,
   visible,
+  revision,
+  readOnlySource = false,
   sessionId,
   sessionRunning = false,
   sessionIsolated = false,
   onSessionUpdated,
 }) => {
   const { t } = useTranslation();
+
+  const mayWrite = useRef(false);
+  useLayoutEffect(() => {
+    mayWrite.current = visible && !readOnlySource;
+    return () => { mayWrite.current = false; };
+  }, [visible, readOnlySource, workingDirectory, sessionId]);
 
   /** 两张卡片各自的展开态。整块显隐归 `visible` 管，这里只管卡内内容。 */
   const [envOpen, setEnvOpen] = useState(true);
@@ -276,7 +286,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
     try {
       const res = await invoke<GitRepoStatus>('git_repo_status', { workingDirectory });
       if (seq !== reqSeq.current) return;
-      setStatus(res);
+      setStatus({ ...res, files: res.files ?? [], root: res.root || workingDirectory });
       setRefreshedAt(Date.now());
     } catch (e) {
       if (seq !== reqSeq.current) return;
@@ -294,7 +304,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
   // 展开（或切工作区）时拉一次。浮层不可见、或环境信息卡收起时都不必白跑 git。
   useEffect(() => {
     if (visible && envOpen) void refreshStatus();
-  }, [visible, envOpen, refreshStatus]);
+  }, [visible, envOpen, refreshStatus, revision]);
 
   // 轮询：只在窗口可见时跑。后台窗口每 8 秒起一次 git 进程纯属浪费。
   useEffect(() => {
@@ -324,6 +334,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
     try {
       if (prompt && !await confirmDialog(prompt, { title: 'Git', kind: 'warning' })) return;
       setActionResult(null);
+      if (!mayWrite.current) return;
       const output = await invoke<string>('git_repo_action', { workingDirectory, action, path: path ?? null });
       setActionResult({ ok: true, steps: [{ step: action, ok: true, output }], error: null });
     } catch (e) {
@@ -377,7 +388,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
         title: t('mind_inspector.pinned_commit_title'),
         kind: 'warning',
       }).catch(() => false);
-      if (!ok) return;
+      if (!ok || !mayWrite.current) return;
       await runAction(msg, push);
     },
     [canCommit, commitAll, commitMessage, runAction, status, t, workingDirectory],
@@ -432,7 +443,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
       t('mind_inspector.pinned_worktree_add_confirm', { name, where }),
       { title: t('mind_inspector.pinned_worktree_add_title'), kind: 'info' },
     ).catch(() => false);
-    if (!ok) return;
+    if (!ok || !mayWrite.current) return;
     setWorktreeBusy(true);
     setWorktreeError(null);
     try {
@@ -484,7 +495,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
             : t('mind_inspector.pinned_worktree_remove_confirm', { name: wt.name }),
           { title: t('mind_inspector.pinned_worktree_remove'), kind: 'warning' },
         ).catch(() => false);
-        if (!ok) return;
+        if (!ok || !mayWrite.current) return;
 
         const res = await call(wt.dirty);
         if (!res.ok) {
@@ -521,15 +532,13 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
   const handleSwitchBranch = useCallback(async (branch: string, create: boolean) => {
     const target = branch.trim();
     if (!target || !workingDirectory || branchBusy) return;
-    if (status?.dirty) {
-      const ok = await confirmDialog(
-        create
-          ? `当前工作区有 ${status.changed_files} 个未提交改动，将基于当前状态创建并切换到分支「${target}」（未提交改动会保留在工作区）。确定继续？`
-          : `当前工作区有 ${status.changed_files} 个未提交改动，切换到分支「${target}」会尝试携带改动（若冲突将被 Git 拦截）。确定继续？`,
-        { title: create ? '创建并检出新分支' : '切换分支', kind: 'warning' },
-      );
-      if (!ok) return;
-    }
+    const warning = status?.dirty ? t('workbench.envDirty', { n: status.changed_files }) + '\n' : '';
+    const message = t(create ? 'workbench.envCreateConfirm' : 'workbench.envSwitchConfirm', { dir: workingDirectory, branch: target });
+    const ok = await confirmDialog(
+      warning + message,
+      { title: t(create ? 'workbench.envCreateAction' : 'workbench.envSwitch'), kind: 'warning' },
+    ).catch(() => false);
+    if (!ok || !mayWrite.current) return;
     setBranchBusy(true);
     setActionResult(null);
     try {
@@ -549,7 +558,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
     } finally {
       setBranchBusy(false);
     }
-  }, [workingDirectory, branchBusy, status, refreshStatus]);
+  }, [workingDirectory, branchBusy, status, refreshStatus, t]);
 
   const handleMoveToWorktree = useCallback(async () => {
     if (!sessionId || sessionRunning || sessionIsolated || moveBusy) return;
@@ -560,7 +569,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
       `${dirtyHint}\n\n确定将当前会话移动到新工作树吗？`,
       { title: '移动到工作树', kind: 'info' },
     );
-    if (!ok) return;
+    if (!ok || !mayWrite.current) return;
     setMoveBusy(true);
     setActionResult(null);
     try {
@@ -803,35 +812,38 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
                   )}
 
                   {/* 操作行 */}
+                  {readOnlySource && <p className="codex-pinned-hint">{t('workbench.envSourceOnly')}</p>}
                   <div className="codex-pinned-actions">
-                    <button
-                      type="button"
-                      className={`codex-pinned-btn${dirty ? ' primary' : ''}`}
-                      onClick={() => { setCommitAll(false); setFileQuery(''); setCommitOpen((v) => !v); setCompareOpen(false); setSwitchOpen(false); setActionResult(null); }}
-                      disabled={(!dirty && !status?.merging) || busy}
-                      title={dirty || status?.merging
-                        ? '选择文件并提交'
-                        : t('mind_inspector.pinned_nothing_to_commit')}
-                    >
-                      <Upload size={12} />
-                      {status?.merging ? '解决冲突与合并提交' : '暂存与提交'}
-                    </button>
-                    <button type="button" className="codex-pinned-btn" disabled={busy}
-                      onClick={() => void repoAction('fetch')}>获取</button>
-                    <button type="button" className="codex-pinned-btn" disabled={busy || !status?.upstream || dirty || status.merging}
-                      title="需设置上游且工作区干净，仅允许快进" onClick={() => void repoAction('pull')}>拉取</button>
-                    <button type="button" className="codex-pinned-btn" disabled={busy || !status?.last_commit || status.detached}
-                      onClick={() => void repoAction('push')}>推送</button>
-                    <button
-                      type="button"
-                      className={`codex-pinned-btn${switchOpen ? ' active' : ''}`}
-                      onClick={() => void openSwitchBranch()}
-                      disabled={busy || branchBusy}
-                      title={t('mind_inspector.pinned_switch_branch_hint')}
-                    >
-                      <GitBranch size={12} />
-                      切换分支
-                    </button>
+                    {!readOnlySource && <>
+                      <button
+                        type="button"
+                        className={`codex-pinned-btn${dirty ? ' primary' : ''}`}
+                        onClick={() => { setCommitAll(false); setFileQuery(''); setCommitOpen((v) => !v); setCompareOpen(false); setSwitchOpen(false); setActionResult(null); }}
+                        disabled={(!dirty && !status?.merging) || busy}
+                        title={dirty || status?.merging
+                          ? '选择文件并提交'
+                          : t('mind_inspector.pinned_nothing_to_commit')}
+                      >
+                        <Upload size={12} />
+                        {status?.merging ? '解决冲突与合并提交' : '暂存与提交'}
+                      </button>
+                      <button type="button" className="codex-pinned-btn" disabled={busy}
+                        onClick={() => void repoAction('fetch')}>获取</button>
+                      <button type="button" className="codex-pinned-btn" disabled={busy || !status?.upstream || dirty || status.merging}
+                        title="需设置上游且工作区干净，仅允许快进" onClick={() => void repoAction('pull')}>拉取</button>
+                      <button type="button" className="codex-pinned-btn" disabled={busy || !status?.last_commit || status.detached}
+                        onClick={() => void repoAction('push')}>推送</button>
+                      <button
+                        type="button"
+                        className={`codex-pinned-btn${switchOpen ? ' active' : ''}`}
+                        onClick={() => void openSwitchBranch()}
+                        disabled={busy || branchBusy}
+                        title={t('mind_inspector.pinned_switch_branch_hint')}
+                      >
+                        <GitBranch size={12} />
+                        切换分支
+                      </button>
+                    </>}
                     <button
                       type="button"
                       className={`codex-pinned-btn${compareOpen ? ' active' : ''}`}
@@ -865,7 +877,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
                   </div>
 
                   {/* 切换分支：搜索已有分支 + 创建并检出新分支 */}
-                  {switchOpen && (
+                  {!readOnlySource && switchOpen && (
                     <div className="codex-pinned-form codex-pinned-branch-panel">
                       <div className="codex-pinned-search-row">
                         <Search size={12} />
@@ -925,7 +937,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
                   )}
 
                   {/* 提交或推送：内联小表单 */}
-                  {commitOpen && (
+                  {!readOnlySource && commitOpen && (
                     <div className="codex-pinned-form">
                       {!!conflicts.length && <div className="codex-pinned-hint err">
                         {conflicts.length} 个冲突。请在编辑器中解决并保存，再逐个确认。
@@ -1090,7 +1102,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
                                     </span>
                                   )}
                                   {wt.status_error && <span className="codex-pinned-wt-tag warn" title={wt.status_error}>状态未知</span>}
-                                  {!wt.is_main && !wt.locked && !wt.status_error && wt.path !== status?.root && (
+                                  {!readOnlySource && !wt.is_main && !wt.locked && !wt.status_error && wt.path !== status?.root && (
                                     <button
                                       type="button"
                                       className="codex-pinned-icon-btn"
@@ -1116,7 +1128,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
                               </div>
                             )}
 
-                            <div className="codex-pinned-form-row">
+                            {!readOnlySource && <div className="codex-pinned-form-row">
                               <input
                                 className="codex-pinned-input"
                                 value={newWorktreeName}
@@ -1141,7 +1153,7 @@ const PinnedSummary: React.FC<PinnedSummaryProps> = ({
                                   : <Plus size={12} />}
                                 {t('mind_inspector.pinned_worktree_add')}
                               </button>
-                            </div>
+                            </div>}
 
                             {worktreeError && (
                               <div className="codex-pinned-hint err">

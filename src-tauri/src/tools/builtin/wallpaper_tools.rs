@@ -1051,6 +1051,30 @@ fn pop_wallpaper_history() -> Option<String> {
     history.pop()
 }
 
+fn monitor_index(args: &Value, action: &str) -> Result<Option<u32>, &'static str> {
+    if matches!(action, "close" | "next") && args.as_object().is_some_and(|fields|
+        fields.keys().any(|k| !matches!(k.as_str(), "action" | "monitor"))) {
+        return Err("Only action and monitor are supported for close and next");
+    }
+    let Some(value) = args.get("monitor") else { return Ok(None) };
+    if !matches!(action, "close" | "next") {
+        return Err("monitor is only supported for close and next");
+    }
+    value.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some)
+        .ok_or("monitor must be a non-negative integer")
+}
+
+#[test]
+fn invalid_monitor_never_expands_to_all_displays() {
+    for n in [json!(-1), json!(0.5), json!("1"), Value::Null, json!(4294967296_u64)] {
+        assert!(monitor_index(&json!({"monitor":n}), "close").is_err());
+    }
+    assert!(monitor_index(&json!({"monitor":0}), "stop").is_err());
+    assert!(monitor_index(&json!({"mon":1}), "close").is_err());
+    assert_eq!(monitor_index(&json!({"monitor":0}), "next"), Ok(Some(0)));
+    assert_eq!(monitor_index(&json!({}), "next"), Ok(None));
+}
+
 /// 合并壁纸工具的 action 解析。
 ///
 /// 新调用走 `action`；旧名别名（`wallpaper_list` / `wallpaper_set`）只有旧参数形状：
@@ -1093,71 +1117,12 @@ impl Tool for WallpaperControlTool {
     }
 
     fn description(&self) -> &str {
-        "Control wallpaper playback in Wallpaper Engine via a unified action parameter.\
-         Supported actions:\n\
-         - pause: pause or resume wallpaper playback (toggles; first call pauses, next call resumes)\n\
-         - stop: stop all wallpapers (completely unloads wallpapers; the desktop returns to a solid color or static background)\n\
-         - close: close wallpaper on a specified monitor or all monitors (unload but keep Wallpaper Engine process)\n\
-         - toggle_mute: toggle mute/unmute of all wallpapers (first call mutes, next call unmutes)\n\
-         - next: switch to the next wallpaper in the playlist (requires playlist configured)\n\
-         - previous: switch back to the previous wallpaper (uses an internal history stack)\n\
-         - list: enumerate available wallpapers (optional filter / limit)\n\
-         - set: apply a wallpaper by workshop_id / folder_path / title\n\
-         \n\
-         Optional monitor parameter (for close and next): specifies a 0-based monitor index.\
-         If omitted, the action applies to all monitors.\n\
-         \n\
-         Typical scenarios:\n\
-         - pause: user says \"pause wallpaper\" or \"the wallpaper is too dazzling\"\n\
-         - stop: user says \"turn off wallpaper\", \"clear the desktop\"\n\
-         - close: user says \"close wallpaper on second monitor\"\n\
-         - toggle_mute: user says \"mute wallpaper\" or \"wallpaper is too loud\"\n\
-         - next: user says \"next wallpaper\", \"switch to another one\"\n\
-         - previous: user says \"switch back to the previous one\", \"the one before was better\""
+        "List or set Wallpaper Engine wallpapers and control playback. Use an observed workshop_id or folder_path for an exact selection."
     }
-
     fn description_in(&self, lang: &str) -> &str {
         match lang {
-            "zh" => "通过统一的 action 参数控制 Wallpaper Engine 中壁纸的播放。\
-         支持的动作：\n\
-         - pause：暂停或继续壁纸播放（切换式；第一次调用暂停，下次调用继续）\n\
-         - stop：停止所有壁纸（完全卸载壁纸；桌面恢复为纯色或静态背景）\n\
-         - close：关闭指定显示器或所有显示器的壁纸（卸载壁纸但保留 Wallpaper Engine 进程）\n\
-         - toggle_mute：切换所有壁纸的静音状态（第一次调用静音，下次调用取消静音）\n\
-         - next：切换到播放列表中的下一张壁纸（需要配置播放列表）\n\
-         - previous：换回上一张壁纸（通过应用层维护的历史栈实现）\n\
-         - list：列出可用壁纸（可选 filter / limit）\n\
-         - set：按 workshop_id / folder_path / title 应用某张壁纸\n\
-         \n\
-         可选 monitor 参数（仅对 close 和 next 有效）：指定从 0 开始的显示器索引。省略则对所有显示器生效。\n\
-         \n\
-         典型场景：\n\
-         - pause：用户说\"暂停壁纸\"或\"壁纸太晃眼\"\n\
-         - stop：用户说\"关闭壁纸\"、\"清空桌面\"\n\
-         - close：用户说\"关掉副屏壁纸\"\n\
-         - toggle_mute：用户说\"静音壁纸\"或\"壁纸声音太大了\"\n\
-         - next：用户说\"换下一张\"、\"换个别的\"\n\
-         - previous：用户说\"换回上一张\"、\"刚才那张更好看\"",
-            "ja" => "統一された action パラメータで Wallpaper Engine の壁紙再生を制御する。\
-         サポートされるアクション：\n\
-         - pause：壁紙再生の一時停止または再開（トグル式；最初の呼び出しで一時停止、次の呼び出しで再開）\n\
-         - stop：すべての壁紙を停止（壁紙を完全にアンロード；デスクトップは単色または静的背景に戻る）\n\
-         - close：指定したモニターまたはすべてのモニターの壁紙を閉じる（壁紙をアンロードするが Wallpaper Engine プロセスは維持）\n\
-         - toggle_mute：すべての壁紙のミュート状態を切り替える（最初の呼び出しでミュート、次の呼び出しでミュート解除）\n\
-         - next：プレイリストの次の壁紙に切り替える（プレイリストの設定が必要）\n\
-         - previous：前の壁紙に戻る（アプリケーション層の履歴スタックで実現）\n\
-         - list：利用可能な壁紙を一覧（任意で filter / limit）\n\
-         - set：workshop_id / folder_path / title で壁紙を適用\n\
-         \n\
-         オプション monitor パラメータ（close と next のみ有効）：0 始まりのモニターインデックスを指定。省略時はすべてのモニターに適用。\n\
-         \n\
-         典型的なシナリオ：\n\
-         - pause：ユーザーが\"壁紙を一時停止\"や\"壁紙がまぶしすぎる\"と言った時\n\
-         - stop：ユーザーが\"壁紙を消して\"\"デスクトップをきれいに\"と言った時\n\
-         - close：ユーザーが\"サブモニターの壁紙を消して\"と言った時\n\
-         - toggle_mute：ユーザーが\"壁紙をミュート\"や\"壁紙の音が大きすぎる\"と言った時\n\
-         - next：ユーザーが\"次の壁紙\"\"別のに変えて\"と言った時\n\
-         - previous：ユーザーが\"前の壁紙に戻して\"\"さっきのの方が良かった\"と言った時",
+            "zh" => "列出、设置 Wallpaper Engine 壁纸或控制播放。使用实际返回的 workshop_id 或 folder_path 精确指定壁纸。",
+            "ja" => "Wallpaper Engine の壁紙の一覧、設定、再生制御。取得した workshop_id または folder_path で指定。",
             _ => self.description(),
         }
     }
@@ -1181,7 +1146,7 @@ impl Tool for WallpaperControlTool {
                     "description": "Control action to perform. list enumerates available wallpapers; set applies a wallpaper (requires workshop_id / folder_path / title)."
                 },
                 "monitor": {
-                    "type": "number",
+                    "type": "integer", "minimum": 0,
                     "description": "Monitor index (0-based, only for close and next actions). If omitted, applies to all monitors."
                 },
                 "workshop_id": {
@@ -1220,7 +1185,7 @@ impl Tool for WallpaperControlTool {
                         "description": "要执行的控制动作。list 列出可用壁纸；set 应用某张壁纸（需要 workshop_id / folder_path / title）。"
                     },
                     "monitor": {
-                        "type": "number",
+                        "type": "integer", "minimum": 0,
                         "description": "显示器索引（从 0 开始，仅对 close 和 next 动作有效）。省略则对所有显示器生效。"
                     },
                     "workshop_id": {
@@ -1255,7 +1220,7 @@ impl Tool for WallpaperControlTool {
                         "description": "実行する制御アクション。list は壁紙一覧、set は指定壁紙の適用（workshop_id / folder_path / title が必要）。"
                     },
                     "monitor": {
-                        "type": "number",
+                        "type": "integer", "minimum": 0,
                         "description": "モニターインデックス（0 始まり、close と next アクションのみ有効）。省略時はすべてのモニターに適用。"
                     },
                     "workshop_id": {
@@ -1287,6 +1252,9 @@ impl Tool for WallpaperControlTool {
 
     async fn validate_input(&self, input: &Value, ctx: &ToolUseContext) -> ValidationResult {
         let action = effective_wallpaper_action(input);
+        if let Err(reason) = monitor_index(input, &action) {
+            return ValidationResult::failure(reason, 2);
+        }
         let normalized = normalize_wallpaper_args(input);
         match action.as_str() {
             "list" => WallpaperListTool.validate_input(input, ctx).await,
@@ -1311,12 +1279,16 @@ impl Tool for WallpaperControlTool {
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let action = effective_wallpaper_action(&args);
+        let monitor = match monitor_index(&args, &action) {
+            Ok(value) => value,
+            Err(reason) => return ToolResult::standard_error(reason, Some("InvalidMonitor"), None),
+        };
         match action.as_str() {
             "list" => return WallpaperListTool.call(args, ctx).await,
             "set" => return WallpaperSetTool.call(normalize_wallpaper_args(&args), ctx).await,
             _ => {}
         }
-        let monitor = args.get("monitor").and_then(|v| v.as_i64());
+
 
         let exe = match find_wallpaper_engine_exe() {
             Some(p) => p,

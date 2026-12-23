@@ -161,7 +161,7 @@ impl Tool for WriteFileTool {
         match crate::tools::access::write_file(ctx, p, content.as_bytes()) {
             Ok(()) => {
                 let diff = build_write_diff(&path, previous.as_deref(), &content);
-                ToolResult::standard_success(
+                let result = ToolResult::standard_success(
                     &format!("已{}文件「{}」（{} 字符）", if existed { "覆写" } else { "创建" }, path, content.chars().count()),
                     Some(json!({
                         "path": path,
@@ -169,7 +169,12 @@ impl Tool for WriteFileTool {
                         "bytes": content.len(),
                         "diff": diff,
                     })),
-                )
+                );
+                if existed && previous.is_none() {
+                    result
+                } else {
+                    result.with_file_edit(&path, previous.as_deref(), &content)
+                }
             }
             Err(e) => ToolResult::standard_error(&format!("写入文件失败: {e}"), None, None),
         }
@@ -674,7 +679,7 @@ impl Tool for EditFileTool {
                     "replaced": if replace_all { count } else { 1 },
                     "diff": diff.unwrap_or_default(),
                 })),
-            ),
+            ).with_file_edit(&path, Some(&raw), &updated),
             Err(e) => ToolResult::standard_error(&format!("写回文件失败: {e}"), None, None),
         }
     }

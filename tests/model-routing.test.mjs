@@ -74,7 +74,7 @@ function inspect(dir) {
 inspect('src-tauri/src');
 assert.ok(requests > 30);
 
-assert.equal(tasks.get('pet_reaction').fallback, 'companion');
+assert.equal(tasks.get('pet_reaction').fallback, 'dialogue');
 assert.equal(tasks.get('query_rewrite').fallback, 'memory');
 assert.equal(tasks.get('context_compress').fallback, 'memory');
 const evolution = tasks.get('persona_evolution');
@@ -87,8 +87,12 @@ assert.equal(tasks.get('faithfulness').fallback, 'simple_judge');
 assert.equal(tasks.get('faithfulness').tier, 'judge');
 assert.equal(tasks.get('work_memory').fallback, 'work_agent');
 assert.equal(tasks.get('work_memory').tier, 'work');
+assert.equal(tasks.get('computer_use').tier, 'computer_use');
+assert.equal(tasks.get('computer_use').spoken, false);
+assert.equal(tasks.get('computer_use').fallback, null);
+assert.deepEqual(catalog.filter(task => task.tier === 'computer_use').map(task => task.id), ['computer_use']);
 // 已删除的路由不允许复活。
-for (const gone of ['chat', 'tool_execution', 'diary_growth']) {
+for (const gone of ['chat', 'companion', 'tool_execution', 'diary_growth']) {
   assert.equal(tasks.has(gone), false, `${gone} should be gone`);
 }
 
@@ -97,7 +101,7 @@ for (const id of ['environment_judge', 'bystander_judge']) {
   const task = tasks.get(id);
   assert.equal(task.concurrency, 'environment');
   assert.equal(task.fallback, 'simple_judge');
-  for (const foreground of ['companion', 'reasoning', 'emotion_analysis', 'intent_judge']) {
+  for (const foreground of ['dialogue', 'reasoning', 'emotion_analysis', 'intent_judge']) {
     assert.notEqual(task.concurrency, tasks.get(foreground).concurrency);
   }
 }

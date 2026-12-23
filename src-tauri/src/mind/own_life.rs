@@ -16,6 +16,11 @@ use serde::{Deserialize, Serialize};
 const MAX_RECENT_ACTIVITIES: usize = 12;
 const MAX_DISCOVERIES: usize = 4;
 const DISCOVERY_TTL_SECS: i64 = 24 * 3600;
+/// 新鲜发现只在发现后的这个窗口内注入对话/思考提示词；过期后仍留在记忆里，但不再被反复提起。
+const DISCOVERY_PROMPT_WINDOW_SECS: i64 = 2 * 3600;
+/// 同一话题（发现/梗/文章）被提起后的冷却时间，避免同一件事轮流讲给每个室友和用户。
+const TOPIC_COOLDOWN_SECS: i64 = 6 * 3600;
+const MAX_TOPIC_COOLDOWNS: usize = 32;
 const ACTIVITY_DEDUP_WINDOW_SECS: i64 = 600;
 
 /// 角色当前的数字生活焦点类型（严格限定为真实桌面/数字活动）
@@ -135,6 +140,13 @@ pub struct FreshDiscovery {
     pub shared_with_peers: Vec<String>,
 }
 
+/// 话题级冷却：同一发现主题在冷却期内不再被主动提起或注入提示词。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopicCooldown {
+    pub key: String,
+    pub until: i64,
+}
+
 /// 持久化状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -148,6 +160,8 @@ pub struct OwnLifeState {
     pub last_peer_chat_at: i64,
     pub peer_chats_today: u32,
     pub peer_chat_day: String,
+    #[serde(default)]
+    pub topic_cooldowns: Vec<TopicCooldown>,
 }
 
 impl Default for OwnLifeState {
@@ -162,6 +176,7 @@ impl Default for OwnLifeState {
             last_peer_chat_at: 0,
             peer_chats_today: 0,
             peer_chat_day: String::new(),
+            topic_cooldowns: Vec::new(),
         }
     }
 }
@@ -200,6 +215,215 @@ fn today_key() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
+/// 去掉 `1. ` / `1、` / `1) ` 这类有序列表前缀（只按 ASCII 数字切片，避免多字节越界）。
+fn strip_ordered_marker(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &trimmed[digits..];
+        if let Some(stripped) = rest
+            .strip_prefix('.')
+            .or_else(|| rest.strip_prefix('、'))
+            .or_else(|| rest.strip_prefix(')'))
+            .or_else(|| rest.strip_prefix('）'))
+        {
+            return stripped.trim_start();
+        }
+    }
+    trimmed
+}
+
+fn strip_leading_scaffold(mut text: &str) -> &str {
+    loop {
+        let next = text
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | '•' | '·' | '，' | ',' | '；' | ';'))
+            .trim();
+        let next = strip_ordered_marker(next).trim();
+        if next.len() == text.trim().len() {
+            return next;
+        }
+        text = next;
+    }
+}
+
+/// 清洗搜索/抓取摘要里的报告脚手架，留下可以当个人见闻说出口的要点。
+///
+/// 素材从 LLM 总结链路进来时常带「说明：以下仅依据搜索结果节选……置信度未验证……
+/// partial=true」与 markdown 标题/列表。这些内部审计语汇一旦进入提示词或分享，就会被
+/// 角色原样转述成资讯播报；在写入与渲染两处都清掉。
+fn sanitize_discovery_text(raw: &str) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let mut segment = String::new();
+        for ch in line.chars() {
+            if matches!(ch, '。' | '；' | ';') {
+                segment.push(ch);
+                pieces.push(std::mem::take(&mut segment));
+            } else {
+                segment.push(ch);
+            }
+        }
+        if !segment.trim().is_empty() {
+            pieces.push(segment);
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    for piece in pieces {
+        let scrubbed = piece
+            .replace(" - 来源/背景：搜索结果称，", "：")
+            .replace(" - 来源/背景：", "：")
+            .replace(" - 来源：", "：")
+            .replace(" - 用法与语气：", "，")
+            .replace(" - 用法：", "，")
+            .replace("来源/背景：搜索结果称，", "")
+            .replace("搜索结果称，", "")
+            .replace("搜索结果称:", "");
+        let text = strip_leading_scaffold(&scrubbed).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let lower = text.to_lowercase();
+        if text.starts_with("说明")
+            || text.starts_with("注：")
+            || text.starts_with("注:")
+            || text.starts_with("备注")
+            || lower.starts_with("note:")
+            || lower.starts_with("disclaimer")
+            || lower.contains("partial=true")
+            || lower.contains("partial = true")
+            || text.contains("置信度")
+            || text.contains("不代表已读全文")
+            || text.contains("仅依据本次搜索")
+            || text.contains("相关页面标注时间")
+            || text.contains("有结果支持的内容")
+            || text.starts_with("来源：")
+            || text.starts_with("来源:")
+            || text.starts_with("来源/背景")
+            || text.starts_with("用法与语气")
+            || text.starts_with("用法：")
+            || text.starts_with("用法:")
+        {
+            continue;
+        }
+        let mut text = text;
+        for prefix in [
+            "来源/背景：", "来源/背景:", "来源：", "来源:", "背景：", "背景:",
+            "搜索结果称，", "搜索结果称:", "搜索结果：", "搜索结果:",
+        ] {
+            if let Some(rest) = text.strip_prefix(prefix) {
+                text = rest.trim().to_string();
+            }
+        }
+        let chars = text.chars().count();
+        if chars < 4 {
+            continue;
+        }
+        used_chars += chars;
+        kept.push(text);
+        if used_chars >= 120 {
+            break;
+        }
+    }
+    let cleaned = kept.join(" ");
+    clip(&cleaned, 120)
+}
+
+/// 把「weibo热梗速览（2026年12月15日）」这类报告式标题收敛成自然的个人关注点。
+fn clean_discovery_title(raw: &str) -> String {
+    let title = clip(raw, 64);
+    if title.contains("速览") || title.contains("热梗笔记") || title.contains("速记") || title.contains("摘录") || title.contains("笔记") {
+        let lower = title.to_lowercase();
+        for (latin, zh) in [
+            ("weibo", "微博"), ("bilibili", "哔哩哔哩"), ("xiaohongshu", "小红书"),
+            ("douyin", "抖音"), ("zhihu", "知乎"), ("reddit", "Reddit"), ("v2ex", "V2EX"),
+        ] {
+            if lower.contains(latin) {
+                return format!("{zh}上最近的热梗");
+            }
+        }
+        return "网上最近的热梗".to_string();
+    }
+    title
+}
+
+fn normalize_topic_key(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn push_topic_key(keys: &mut Vec<String>, candidate: &str) {
+    let key = normalize_topic_key(candidate);
+    let len = key.chars().count();
+    if (2..=40).contains(&len) && !keys.contains(&key) {
+        keys.push(key);
+    }
+}
+
+/// 从发现标题与要点里抽出话题键：引号内短语 + 去掉日期/平台/报告词后的标题。
+fn extract_topic_keys(title: &str, takeaway: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (open, close) in [('「', '」'), ('《', '》'), ('“', '”'), ('"', '"')] {
+        for segment in takeaway.split(open).skip(1) {
+            if let Some(end) = segment.find(close) {
+                push_topic_key(&mut keys, &segment[..end]);
+            }
+            if keys.len() >= 3 {
+                break;
+            }
+        }
+        if keys.len() >= 3 {
+            break;
+        }
+    }
+    let mut title_base = title.trim().to_string();
+    if let Some(index) = title_base.find(|c: char| c == '（' || c == '(') {
+        title_base.truncate(index);
+    }
+    for decor in ["热梗速览", "热梗速记", "热梗笔记", "速览", "速记", "摘录", "笔记", "近期", "最新"] {
+        title_base = title_base.replace(decor, "");
+    }
+    for platform in [
+        "weibo", "微博", "bilibili", "哔哩哔哩", "b站", "xiaohongshu", "小红书",
+        "douyin", "抖音", "zhihu", "知乎", "reddit", "v2ex",
+    ] {
+        title_base = title_base.replace(platform, "");
+    }
+    if title_base.chars().count() >= 2 {
+        push_topic_key(&mut keys, &title_base);
+    }
+    keys.truncate(4);
+    keys
+}
+
+fn topic_on_cooldown(state: &OwnLifeState, now: i64, keys: &[String]) -> bool {
+    state
+        .topic_cooldowns
+        .iter()
+        .any(|cooldown| cooldown.until > now && keys.iter().any(|key| key == &cooldown.key))
+}
+
+fn cool_down_topics(state: &mut OwnLifeState, keys: &[String], now: i64) {
+    for key in keys {
+        if let Some(existing) = state.topic_cooldowns.iter_mut().find(|entry| &entry.key == key) {
+            existing.until = existing.until.max(now + TOPIC_COOLDOWN_SECS);
+        } else {
+            state
+                .topic_cooldowns
+                .push(TopicCooldown { key: key.clone(), until: now + TOPIC_COOLDOWN_SECS });
+        }
+    }
+    state.topic_cooldowns.retain(|entry| entry.until > now);
+    if state.topic_cooldowns.len() > MAX_TOPIC_COOLDOWNS {
+        state.topic_cooldowns.sort_by_key(|entry| entry.until);
+        let overflow = state.topic_cooldowns.len() - MAX_TOPIC_COOLDOWNS;
+        state.topic_cooldowns.drain(..overflow);
+    }
+}
+
 /// 线程安全、原子持久化的角色自主数字生活引擎
 pub struct OwnLifeEngine {
     char_id: String,
@@ -216,6 +440,14 @@ impl OwnLifeEngine {
         };
         let now = chrono::Utc::now().timestamp();
         Self::prune_state(&mut state, now);
+        // 旧版本落盘的发现/动态带着搜索结果报告体，加载时一并清洗，避免继续被转述成资讯播报。
+        for discovery in &mut state.discoveries {
+            discovery.title = clean_discovery_title(&discovery.title);
+            discovery.takeaway = sanitize_discovery_text(&discovery.takeaway);
+        }
+        for activity in &mut state.recent_activities {
+            activity.summary = sanitize_discovery_text(&activity.summary);
+        }
         Self {
             char_id: char_id.to_string(),
             path: Some(path),
@@ -252,6 +484,7 @@ impl OwnLifeEngine {
         if state.recent_activities.len() > MAX_RECENT_ACTIVITIES {
             state.recent_activities.truncate(MAX_RECENT_ACTIVITIES);
         }
+        state.topic_cooldowns.retain(|cooldown| cooldown.until > now);
     }
 
     fn persist_snapshot(&self, state: &OwnLifeState) {
@@ -387,14 +620,24 @@ impl OwnLifeEngine {
         tags: Vec<String>,
         now: i64,
     ) {
-        let title = clip(title, 64);
-        let takeaway = clip(takeaway, 180);
+        let title = clean_discovery_title(title);
+        let takeaway = sanitize_discovery_text(takeaway);
         if title.is_empty() || takeaway.is_empty() {
             return;
         }
+        let topic_keys = extract_topic_keys(&title, &takeaway);
         let id = format!("disc:{}:{:x}", now, crate::utils::fnv1a_64(&format!("{title}|{takeaway}")));
         let mut state = self.state.write();
-        if state.discoveries.iter().any(|d| d.title == title) {
+        if topic_on_cooldown(&state, now, &topic_keys) {
+            return;
+        }
+        if state.discoveries.iter().any(|d| {
+            d.title == title
+                || (!topic_keys.is_empty()
+                    && extract_topic_keys(&d.title, &d.takeaway)
+                        .iter()
+                        .any(|key| topic_keys.contains(key)))
+        }) {
             return;
         }
         state.discoveries.insert(
@@ -417,7 +660,7 @@ impl OwnLifeEngine {
             LifeActivity {
                 kind,
                 topic: title.clone(),
-                summary: format!("{}：{}", title, clip(&takeaway, 80)),
+                summary: format!("{}：{}", title, takeaway),
                 timestamp: now,
             },
         );
@@ -442,7 +685,7 @@ impl OwnLifeEngine {
         state.last_tick_at = state.last_tick_at.max(now);
     }
 
-    /// 取出一条尚未向指定同伴分享过的新鲜发现
+    /// 取出一条尚未向指定同伴分享过、且话题不在冷却期内的新鲜发现
     pub fn unshared_discovery_for_peer(&self, peer_id: &str, now: i64) -> Option<FreshDiscovery> {
         let state = self.state.read();
         state
@@ -451,40 +694,54 @@ impl OwnLifeEngine {
             .find(|d| {
                 now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS
                     && !d.shared_with_peers.iter().any(|p| p == peer_id)
+                    && !topic_on_cooldown(&state, now, &extract_topic_keys(&d.title, &d.takeaway))
             })
             .cloned()
     }
 
-    pub fn mark_discovery_shared_with_peer(&self, discovery_id: &str, peer_id: &str) {
+    pub fn mark_discovery_shared_with_peer(&self, discovery_id: &str, peer_id: &str, now: i64) {
         let mut state = self.state.write();
+        let Some(shared) = state.discoveries.iter().find(|d| d.id == discovery_id).cloned() else {
+            return;
+        };
         if let Some(d) = state.discoveries.iter_mut().find(|d| d.id == discovery_id) {
             if !d.shared_with_peers.iter().any(|p| p == peer_id) {
                 d.shared_with_peers.push(peer_id.to_string());
             }
-            let snap = state.clone();
-            drop(state);
-            self.persist_snapshot(&snap);
         }
+        // 话题级冷却：同一条发现/同一个梗在冷却期内不再讲给其他室友或用户。
+        cool_down_topics(&mut state, &extract_topic_keys(&shared.title, &shared.takeaway), now);
+        let snap = state.clone();
+        drop(state);
+        self.persist_snapshot(&snap);
     }
 
-    /// 取出一条尚未向用户分享过的新鲜发现
+    /// 取出一条尚未向用户分享过、且话题不在冷却期内的新鲜发现
     pub fn unshared_discovery_for_user(&self, now: i64) -> Option<FreshDiscovery> {
         let state = self.state.read();
         state
             .discoveries
             .iter()
-            .find(|d| now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS && !d.shared_with_user)
+            .find(|d| {
+                now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS
+                    && !d.shared_with_user
+                    && !topic_on_cooldown(&state, now, &extract_topic_keys(&d.title, &d.takeaway))
+            })
             .cloned()
     }
 
-    pub fn mark_discovery_shared_with_user(&self, discovery_id: &str) {
+    pub fn mark_discovery_shared_with_user(&self, discovery_id: &str, now: i64) {
         let mut state = self.state.write();
+        let Some(shared) = state.discoveries.iter().find(|d| d.id == discovery_id).cloned() else {
+            return;
+        };
         if let Some(d) = state.discoveries.iter_mut().find(|d| d.id == discovery_id) {
             d.shared_with_user = true;
-            let snap = state.clone();
-            drop(state);
-            self.persist_snapshot(&snap);
         }
+        cool_down_topics(&mut state, &extract_topic_keys(&shared.title, &shared.takeaway), now);
+        let snap = state.clone();
+        drop(state);
+        self.persist_snapshot(&snap);
     }
 
     pub fn social_battery(&self) -> f32 {
@@ -500,11 +757,19 @@ impl OwnLifeEngine {
         let has_unshared_user_discovery = state
             .discoveries
             .iter()
-            .any(|d| now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS && !d.shared_with_user);
+            .any(|d| {
+                now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS
+                    && !d.shared_with_user
+                    && !topic_on_cooldown(&state, now, &extract_topic_keys(&d.title, &d.takeaway))
+            });
         let has_unshared_peer_discovery = state
             .discoveries
             .iter()
-            .any(|d| now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS && d.shared_with_peers.is_empty());
+            .any(|d| {
+                now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS
+                    && d.shared_with_peers.is_empty()
+                    && !topic_on_cooldown(&state, now, &extract_topic_keys(&d.title, &d.takeaway))
+            });
         OwnLifeSnapshot {
             focus: state.current_focus.clone(),
             social_battery: state.social_battery,
@@ -542,13 +807,25 @@ impl OwnLifeEngine {
         let recent: Vec<&LifeActivity> = state
             .recent_activities
             .iter()
-            .filter(|a| now.saturating_sub(a.timestamp) <= 12 * 3600)
+            .filter(|a| {
+                let age = now.saturating_sub(a.timestamp);
+                age <= 12 * 3600
+                    && (!matches!(a.kind, LifeEventKind::Trend | LifeEventKind::Reading)
+                        || age <= DISCOVERY_PROMPT_WINDOW_SECS)
+            })
+            .filter(|a| {
+                !topic_on_cooldown(&state, now, &extract_topic_keys(&a.topic, &a.summary))
+            })
             .take(3)
             .collect();
         let fresh_disc: Option<&FreshDiscovery> = state
             .discoveries
             .iter()
-            .find(|d| now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS);
+            .find(|d| {
+                now.saturating_sub(d.discovered_at) <= DISCOVERY_PROMPT_WINDOW_SECS
+                    && !d.shared_with_user
+                    && !topic_on_cooldown(&state, now, &extract_topic_keys(&d.title, &d.takeaway))
+            });
 
         use super::continuity::Focus;
         let current=view.filter(|v|v.revision>0);
@@ -566,7 +843,8 @@ impl OwnLifeEngine {
 
         // 当前焦点
         let focus_label = state.current_focus.kind.label(lang_norm);
-        let focus_line = if state.current_focus.detail.is_empty() {
+        let focus_detail = clean_discovery_title(&state.current_focus.detail);
+        let focus_line = if focus_detail.is_empty() {
             match lang_norm {
                 "en" => format!("- Right now: {focus_label}"),
                 "ja" => format!("- 今：{focus_label}"),
@@ -574,9 +852,9 @@ impl OwnLifeEngine {
             }
         } else {
             match lang_norm {
-                "en" => format!("- Right now: {focus_label} ({})", state.current_focus.detail),
-                "ja" => format!("- 今：{focus_label}（{}）", state.current_focus.detail),
-                _ => format!("- 此刻状态：{focus_label}（{}）", state.current_focus.detail),
+                "en" => format!("- Right now: {focus_label} ({focus_detail})"),
+                "ja" => format!("- 今：{focus_label}（{focus_detail}）"),
+                _ => format!("- 此刻状态：{focus_label}（{focus_detail}）"),
             }
         };
         if let Some(v)=current {
@@ -594,22 +872,30 @@ impl OwnLifeEngine {
         // 近期真实动态（最多 3 条）
         for item in recent {
             let age = crate::utils::prompt_time::format_duration(now.saturating_sub(item.timestamp) as f64, lang_norm);
+            let summary = sanitize_discovery_text(&item.summary);
+            if summary.is_empty() {
+                continue;
+            }
             let line = match lang_norm {
-                "en" => format!("- Recent ({age} ago): {}", item.summary),
-                "ja" => format!("- 最近（{age}前）：{}", item.summary),
-                _ => format!("- 刚才/近期（{age}前）：{}", item.summary),
+                "en" => format!("- Recent ({age} ago): {summary}"),
+                "ja" => format!("- 最近（{age}前）：{summary}"),
+                _ => format!("- 刚才/近期（{age}前）：{summary}"),
             };
             lines.push(line);
         }
 
-        // 新鲜发现（最多 1 条）
+        // 新鲜发现（最多 1 条；只给发现后短窗口内、未分享且不在话题冷却期内的）
         if let Some(disc) = fresh_disc {
-            let line = match lang_norm {
-                "en" => format!("- Fresh thing you read/spotted: {} — {}", disc.title, disc.takeaway),
-                "ja" => format!("- 最近見つけたこと：{}——{}", disc.title, disc.takeaway),
-                _ => format!("- 最近真实看到的新鲜事：{}——{}", disc.title, disc.takeaway),
-            };
-            lines.push(line);
+            let title = clean_discovery_title(&disc.title);
+            let takeaway = sanitize_discovery_text(&disc.takeaway);
+            if !takeaway.is_empty() {
+                let line = match lang_norm {
+                    "en" => format!("- Something you just came across yourself (your own impression, not a news brief to recite; mention it only if it naturally fits): {title} — {takeaway}"),
+                    "ja" => format!("- さっき自分で見かけたこと（自分の実感。読み上げるニュースではなく、自然に話題に乗った時だけ）：{title}——{takeaway}"),
+                    _ => format!("- 你刚才自己看到的一点（这是你自己的见闻，不是要念的资讯；想起才顺口提）：{title}——{takeaway}"),
+                };
+                lines.push(line);
+            }
         }
 
         // 社交能量感性描述（不暴露裸小数，防模型复述数值）
@@ -675,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_sharing_tracks_user_and_peers_independently() {
+    fn discovery_sharing_is_tracked_per_peer_with_a_topic_cooldown() {
         let engine = OwnLifeEngine::in_memory("vivian");
         let now = 1_700_000_000;
         engine.record_discovery(
@@ -688,13 +974,43 @@ mod tests {
         let d_nana = engine.unshared_discovery_for_peer("nana", now + 10).unwrap();
         assert!(engine.unshared_discovery_for_user(now + 10).is_some());
 
-        engine.mark_discovery_shared_with_peer(&d_nana.id, "nana");
+        engine.mark_discovery_shared_with_peer(&d_nana.id, "nana", now + 10);
         assert!(engine.unshared_discovery_for_peer("nana", now + 20).is_none());
-        assert!(engine.unshared_discovery_for_peer("claude", now + 20).is_some());
-        assert!(engine.unshared_discovery_for_user(now + 20).is_some());
+        // 话题级冷却：同一条发现/同一个梗在冷却期内不再讲给其他室友或用户。
+        assert!(engine.unshared_discovery_for_peer("claude", now + 20).is_none());
+        assert!(engine.unshared_discovery_for_user(now + 20).is_none());
 
-        engine.mark_discovery_shared_with_user(&d_nana.id);
-        assert!(engine.unshared_discovery_for_user(now + 30).is_none());
+        // 冷却过期后，同一话题可以再讲给还没听过的室友。
+        let later = now + 10 + TOPIC_COOLDOWN_SECS + 60;
+        assert!(engine.unshared_discovery_for_peer("claude", later).is_some());
+        assert!(engine.unshared_discovery_for_user(later).is_some());
+
+        engine.mark_discovery_shared_with_user(&d_nana.id, later);
+        assert!(engine.unshared_discovery_for_user(later + 1).is_none());
+    }
+
+    #[test]
+    fn discovery_text_drops_search_report_scaffolding_and_stays_fresh_only_briefly() {
+        let engine = OwnLifeEngine::in_memory("chatgpt");
+        let now = 1_700_000_000;
+        engine.record_discovery(
+            LifeEventKind::Trend,
+            "weibo热梗速览（2026年12月15日）",
+            "说明：以下仅依据本次搜索结果节选整理；来源均为微博页面，置信度未验证，且 partial=true，不代表已读全文。 1. 「田曦薇你这样我还怎么嫁人」 - 来源/背景：搜索结果称，该说法源于田曦薇穿翡翠绿拖尾旗袍造型出圈，网友以“恨嫁”式表白表达惊艳；相关页面标注时间为2026年9月21日，属于较早的近期材料，不是12月新梗。 - 用法与语气：粉丝向、夸张",
+            vec!["weibo".into()],
+            now,
+        );
+        let rendered = engine.format_for_prompt("zh", now + 60).unwrap();
+        for noise in ["说明：", "partial=true", "置信度", "仅依据", "##", "weibo热梗速览", "用法与语气", "相关页面标注时间"] {
+            assert!(!rendered.contains(noise), "report scaffolding leaked: {noise}\n{rendered}");
+        }
+        assert!(rendered.contains("微博上最近的热梗"));
+        assert!(rendered.contains("田曦薇"));
+        assert!(rendered.contains("恨嫁"));
+
+        // 发现只在短新鲜窗口内注入提示词；过期后不再反复出现在对话/思考上下文里。
+        assert!(engine.format_for_prompt("zh", now + 60).is_some());
+        assert!(engine.format_for_prompt("zh", now + DISCOVERY_PROMPT_WINDOW_SECS + 60).is_none());
     }
 
     #[test]

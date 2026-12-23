@@ -229,7 +229,7 @@ impl WebSearchProvider for SearchApi {
             .map_err(|e| WebError::provider_error(self.id, e.to_string()))?;
         let mut req = self
             .client
-            .post(endpoint)
+            .post(&endpoint)
             .timeout(Duration::from_secs(r.timeout_secs.clamp(5, 50)))
             .json(&body);
         req = match self.id {
@@ -268,6 +268,20 @@ impl WebSearchProvider for SearchApi {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            let raw_body = String::from_utf8_lossy(&bytes)
+                .replace(&self.config.api_key, "[redacted]");
+            let alert_model = if self.config.model.trim().is_empty() {
+                self.id
+            } else {
+                self.config.model.trim()
+            };
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &self.config.base_url,
+                alert_model,
+                "web_search",
+                status.as_u16(),
+                &raw_body,
+            );
             let payload = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
             let detail = payload["error"]["message"]
                 .as_str()
@@ -282,6 +296,15 @@ impl WebSearchProvider for SearchApi {
                 format!("Search API HTTP {status}: {detail}"),
             ));
         }
+        let alert_model = if self.config.model.trim().is_empty() {
+            self.id
+        } else {
+            self.config.model.trim()
+        };
+        crate::providers::quota_alerts::clear_service_alert_global(
+            &self.config.base_url,
+            alert_model,
+        );
         let payload = serde_json::from_slice(&bytes)
             .map_err(|e| WebError::provider_error(self.id, format!("Invalid search JSON: {e}")))?;
         parse_response(self.id, &payload)

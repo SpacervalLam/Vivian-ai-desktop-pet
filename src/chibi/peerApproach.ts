@@ -41,6 +41,12 @@ export function peerApproachPosition(source: PetRect, target: PetRect, peers: re
 }
 
 /** 一只桌宠可见身体在物理屏幕上的矩形（整窗矩形含透明留白，不能直接用来判断相遇）。 */
+export function touchesBottom(pet: PetRect, peer: PetRect): boolean {
+  const a = visibleBody(pet), b = visibleBody(peer);
+  const horizontalDepth = Math.min(a.right - b.left, b.right - a.left);
+  return a.top < b.top && a.bottom >= b.top && a.bottom - b.top < horizontalDepth;
+}
+
 function visibleBody(pet: PetRect) {
   const footprint = petFootprint(pet.width, pet.height);
   return {

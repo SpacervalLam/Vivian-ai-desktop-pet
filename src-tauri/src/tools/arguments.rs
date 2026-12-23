@@ -9,7 +9,7 @@ fn normalize_key(key: &str) -> String {
         .collect()
 }
 
-pub fn normalize_tool_arguments(schema: &Value, arguments: Value) -> Value {
+pub fn normalize_tool_arguments(schema: &Value, arguments: Value, allow_prefix: bool) -> Value {
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
         return arguments;
     };
@@ -26,7 +26,7 @@ pub fn normalize_tool_arguments(schema: &Value, arguments: Value) -> Value {
             .keys()
             .filter(|canonical| normalize_key(canonical) == normalized)
             .collect();
-        if candidates.is_empty() {
+        if allow_prefix && candidates.is_empty() {
             candidates = properties
                 .keys()
                 .filter(|canonical| {
@@ -57,16 +57,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn writes_only_repair_spelling_not_prefixes() {
+        let schema = json!({"properties":{"output_path":{}, "delete":{}}});
+        assert_eq!(normalize_tool_arguments(&schema, json!({"outputPath":"x","delete_all":true}), false),
+            json!({"output_path":"x","delete_all":true}));
+    }
+
+    #[test]
     fn exact_keys_win_over_earlier_alias_keys() {
         let schema = json!({"properties":{"output_path":{}}});
         let input = json!({"OUTPUT-PATH":"wrong", "output_path":"correct"});
-        assert_eq!(normalize_tool_arguments(&schema, input.clone()), input);
+        assert_eq!(normalize_tool_arguments(&schema, input.clone(), true), input);
     }
     #[test]
     fn unique_repairs_preserve_types_and_unknown_fields() {
         let schema = json!({"properties":{"output_path":{},"timeout_secs":{}}});
         assert_eq!(
-            normalize_tool_arguments(&schema, json!({"outputPath":"x","timeout":3,"unknown":[1]})),
+            normalize_tool_arguments(&schema, json!({"outputPath":"x","timeout":3,"unknown":[1]}), true),
             json!({"output_path":"x","timeout_secs":3,"unknown":[1]})
         );
     }
@@ -83,7 +90,7 @@ mod tests {
             ),
             (json!({"properties":{"a_b":{},"ab":{}}}), json!({"A-B":1})),
         ] {
-            assert_eq!(normalize_tool_arguments(&schema, input.clone()), input);
+            assert_eq!(normalize_tool_arguments(&schema, input.clone(), true), input);
         }
     }
 }

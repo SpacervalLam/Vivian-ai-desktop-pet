@@ -134,7 +134,13 @@ impl TtsBackend for MiniMaxBackend {
         let (ws_stream, _) = timeout(Duration::from_secs(30), connect_fut)
             .await
             .map_err(|_| VivianError::Speech("MiniMax WebSocket 连接超时".to_string()))?
-            .map_err(|e| VivianError::Speech(format!("MiniMax WebSocket 连接失败: {e}")))?;
+            .map_err(|e| {
+                let err_msg = e.to_string();
+                crate::providers::quota_alerts::record_service_error_text_global(
+                    WS_URL, &model, "tts", &err_msg,
+                );
+                VivianError::Speech(format!("MiniMax WebSocket 连接失败: {err_msg}"))
+            })?;
 
         let (mut write, mut read) = ws_stream.split();
 
@@ -175,6 +181,9 @@ impl TtsBackend for MiniMaxBackend {
         if started.get("event").and_then(|v| v.as_str()) != Some("task_started") {
             // 检查错误
             if let Some(msg) = error_from_message(&started) {
+                crate::providers::quota_alerts::record_service_error_text_global(
+                    WS_URL, &model, "tts", &msg,
+                );
                 return Err(VivianError::Speech(format!("MiniMax task_start 失败: {msg}")));
             }
             return Err(VivianError::Speech(format!(
@@ -182,6 +191,7 @@ impl TtsBackend for MiniMaxBackend {
                 started
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(WS_URL, &model);
 
         // 发送 task_continue（文本）
         let task_continue = json!({

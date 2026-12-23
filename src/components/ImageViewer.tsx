@@ -36,14 +36,14 @@ const ImageViewer: React.FC<ImageViewerProps> = ({ src, onClose, title }) => {
         position: 'fixed',
         inset: 0,
         zIndex: 9999,
-        background: 'rgba(0,0,0,0.88)',
+        background: 'var(--viewer-background, rgba(0,0,0,0.88))',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         padding: 24,
-        backdropFilter: 'blur(6px)',
-        WebkitBackdropFilter: 'blur(6px)',
+        backdropFilter: 'var(--viewer-backdrop, blur(6px))',
+        WebkitBackdropFilter: 'var(--viewer-backdrop, blur(6px))',
         animation: 'vivian-fade-in 160ms ease-out',
       }}
     >
@@ -65,7 +65,7 @@ const ImageViewer: React.FC<ImageViewerProps> = ({ src, onClose, title }) => {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          backdropFilter: 'blur(8px)',
+          backdropFilter: 'var(--viewer-backdrop, blur(8px))',
         }}
         onClick={(e) => {
           e.stopPropagation();

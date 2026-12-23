@@ -857,6 +857,18 @@
   }
 
   /* Footer */
+  .speech-option {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--soft);
+    cursor: pointer;
+  }
+  .speech-option[hidden] { display: none; }
+  .speech-option input { margin: 0; flex-shrink: 0; }
   .footer {
     display: flex;
     align-items: center;
@@ -1316,6 +1328,10 @@
         </div>
       </div>
 
+      <label class="speech-option" id="speechOption" hidden>
+        <input type="checkbox" id="approveSpeech" checked>
+        <span data-i18n="speechOption"></span>
+      </label>
       <div class="footer">
         <div class="summary" id="summaryText"></div>
         <button class="primary-btn" id="btnInstall" type="button" disabled data-i18n="install"></button>
@@ -1349,6 +1365,7 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </div>
       <div class="stage-heading" id="completeHeading" tabindex="-1" data-i18n="completeHeading"></div>
+      <div class="stage-desc" id="speechSkipped" hidden data-i18n="speechSkipped"></div>
       <div class="btn-row">
         <button class="ghost-btn" id="btnOpenDir" type="button" data-i18n="openDir"></button>
         <button class="primary-btn" id="btnFinish" type="button" data-i18n="finish"></button>
@@ -1422,7 +1439,7 @@ const I18N = {
     resPick: "选择 ZIP",
     resReplace: "更换",
     resReplaceAria: "更换 {{name}} 的 ZIP 文件",
-    dirExisting: "该目录已有 Vivian，将覆盖安装",
+    dirExisting: "将关闭正在运行的 Vivian 并覆盖安装，请先保存工作",
     dirSpace: "需要约 {{need}} · 本盘可用 {{free}}",
     dirInsufficient: "空间不足：需要 {{need}}，可用 {{free}}",
     dirAutoCreate: "更改目录时会自动创建 Vivian 子文件夹",
@@ -1432,6 +1449,10 @@ const I18N = {
     summaryRemoteCount: "含 {{count}} 个在线下载",
     summaryRes: "{{res}} 项资源",
     install: "安装",
+    speechOption: "启用 Windows 语音识别。首次安装需管理员授权，允许本机所有用户信任 Vivian 自签名证书。",
+    stage_closing: "正在等待 Vivian 保存并退出…",
+    stage_speechApproval: "请在 Windows 授权窗口中确认。取消后仍会继续安装。",
+    speechSkipped: "未启用 Windows 语音识别。需要时可重新运行安装程序并允许证书授权。",
     installingHeading: "正在安装",
     installingDesc: "正在准备所选桌宠角色包并将程序写入磁盘。",
     stage_downloading: "正在下载角色包",
@@ -1509,7 +1530,7 @@ const I18N = {
     resPick: "Choose ZIP",
     resReplace: "Replace",
     resReplaceAria: "Replace ZIP for {{name}}",
-    dirExisting: "Existing Vivian install will be overwritten",
+    dirExisting: "Vivian will close for the update. Save your work first.",
     dirSpace: "Needs ~{{need}} · {{free}} free",
     dirInsufficient: "Not enough space: need {{need}}, {{free}} free",
     dirAutoCreate: "Changing the folder automatically creates a Vivian subfolder",
@@ -1519,6 +1540,10 @@ const I18N = {
     summaryRemoteCount: "{{count}} to download",
     summaryRes: "{{res}} optional",
     install: "Install",
+    speechOption: "Enable Windows speech recognition. Admin approval trusts Vivian’s self-signed certificate for all users on this PC.",
+    stage_closing: "Waiting for Vivian to save and close…",
+    stage_speechApproval: "Confirm the Windows prompt or skip speech.",
+    speechSkipped: "Windows speech recognition is off. Run setup again and approve the certificate to enable it.",
     installingHeading: "Installing",
     installingDesc: "Preparing selected character packs and writing program files to disk.",
     stage_downloading: "Downloading character pack",
@@ -1596,7 +1621,7 @@ const I18N = {
     resPick: "ZIP を選択",
     resReplace: "変更",
     resReplaceAria: "{{name}} の ZIP を変更",
-    dirExisting: "既存の Vivian に上書きインストール",
+    dirExisting: "Vivian を終了して上書きします。作業を保存してください。",
     dirSpace: "必要 約 {{need}} · 空き {{free}}",
     dirInsufficient: "空き容量不足：必要 {{need}} / 空き {{free}}",
     dirAutoCreate: "フォルダ変更時は Vivian サブフォルダを自動作成します",
@@ -1606,6 +1631,10 @@ const I18N = {
     summaryRemoteCount: "オンライン取得 {{count}} 件",
     summaryRes: "オプション {{res}} 件",
     install: "インストール",
+    speechOption: "Windows 音声認識を有効にする。管理者の承認により、この PC の全ユーザーが Vivian の自己署名証明書を信頼します。",
+    stage_closing: "Vivian の保存と終了を待っています…",
+    stage_speechApproval: "Windows の確認画面で承認またはキャンセルしてください。",
+    speechSkipped: "Windows 音声認識は無効です。必要な場合は再度セットアップを実行し、証明書を承認してください。",
     installingHeading: "インストール中",
     installingDesc: "選択したキャラクターパックとプログラムファイルを準備して書き込んでいます。",
     stage_downloading: "キャラクターパックをダウンロード中",
@@ -2531,6 +2560,7 @@ window.__onInstallerEvent = function (event) {
   if (!type) return;
 
   if (type === "init") {
+    document.getElementById("speechOption").hidden = !data.speechApprovalNeeded;
     state.version = data.version || "";
     state.githubRepo = data.githubRepo || "";
     state.installDir = data.installDir || "";
@@ -2677,6 +2707,7 @@ window.__onInstallerEvent = function (event) {
   }
 
   if (type === "installComplete") {
+    document.getElementById("speechSkipped").hidden = !data.speechSkipped;
     stopInstallTimer();
     state.canceling = false;
     resetCancelButton();
@@ -2782,6 +2813,7 @@ document.getElementById("btnInstall").addEventListener("click", () => {
 
   post({
     cmd: "startInstall",
+    approveSpeech: !document.getElementById("speechOption").hidden && document.getElementById("approveSpeech").checked,
     installDir: state.installDir,
     characters: chosenChars.map((ch) => ({
       id: ch.id,

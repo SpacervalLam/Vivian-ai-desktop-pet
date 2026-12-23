@@ -1,4 +1,5 @@
 import React from 'react';
+import { useNavigation } from '../NavigationContext';
 import { Download, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -53,6 +54,7 @@ export function WorkDeliveryCard({ artifacts, deliveries, evidenceDetails, copie
   onShare: () => void;
   cardRef: React.Ref<HTMLElement>;
 }) {
+  const navigation = useNavigation();
   const { t, i18n } = useTranslation();
   const label = (zh: string, en: string, ja: string) =>
     i18n.language.startsWith('ja') ? ja : i18n.language.startsWith('en') ? en : zh;
@@ -113,7 +115,13 @@ export function WorkDeliveryCard({ artifacts, deliveries, evidenceDetails, copie
               alt={image.name || label('验证截图', 'Verification screenshot', '検証画像')} />)}
         </details>;
       })}
-      {delivery.result.remaining_work.length > 0 && <ul>{delivery.result.remaining_work.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+      {delivery.result.remaining_work.length > 0 && <ul>{delivery.result.remaining_work.map((item, index) => <li key={index}>
+        {item}{' '}
+        {navigation && item.trim() && <button type="button" className="codex-goalplan-btn ghost"
+          onClick={() => navigation.navigateTo('planner', { sub: 'todo', workFollowUp: item.trim() })}>
+          {t('tool_confirm.todo_add')}
+        </button>}
+      </li>)}</ul>}
     </details>)}
     {artifacts.length > 0 && <footer><button type="button" className="codex-goalplan-btn ghost" onClick={onShare}>{t('workbench.artifactShareCode')}</button>
       {copied && <span role="status">{t('workbench.artifactCodeCopied')}</span>}

@@ -9,7 +9,15 @@
   -webkit-user-select: none;
 }
 
-.chibi-pet-physics-feedback { width: 100%; height: 100%; transform-origin: 50% 92%; transform: rotate(var(--physics-lean, 0deg)); }
+.chibi-pet-physics-feedback {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 92%;
+  transform: rotate(var(--physics-lean, 0deg));
+  /* 音乐律动由舞台层写入 --music-bounce（0..1），只做极轻的起伏，不干扰物理倾斜。 */
+  translate: 0 calc(var(--music-bounce, 0) * -1.4%);
+  scale: calc(1 + var(--music-bounce, 0) * 0.014);
+}
 .chibi-physics-error { position: absolute; top: 10%; right: 10%; color: #bd7620; font-size: 18px; }
 
 .chibi-pet-stage {
@@ -51,6 +59,36 @@
   inset: 0;
   z-index: 1;
   transform-origin: 50% 90%;
+}
+
+/* 程序化微生命：挂在默认尺寸之外，用 CSS 独立属性叠加呼吸与重心，
+   不干扰逐帧校准的 scale / translate，也不改变精灵自身的姿态动画。
+   周期、相位与摆幅由舞台按精力/余韵写入 --life-* 变量。 */
+.chibi-pet-life {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 92%;
+  animation:
+    chibi-life-breath var(--life-breath-sec, 4.4s) ease-in-out var(--life-phase, 0s) infinite,
+    chibi-life-sway var(--life-sway-sec, 13s) ease-in-out var(--life-phase, 0s) infinite;
+  will-change: scale, translate, rotate;
+}
+
+/* 帧序列与原生动作本身已有身体起伏，拖起时也不该继续「呼吸」。 */
+.chibi-pet-stage.has-frame-animation .chibi-pet-life,
+.pose-drag .chibi-pet-life {
+  animation: none;
+}
+
+@keyframes chibi-life-breath {
+  0%, 100% { scale: 1 1; }
+  50% { scale: 1.003 1.009; }
+}
+
+@keyframes chibi-life-sway {
+  0%, 100% { translate: 0 0; rotate: 0deg; }
+  32% { translate: calc(var(--life-sway-x, 1.1) * 1%) 0; rotate: 0.35deg; }
+  66% { translate: calc(var(--life-sway-x, 1.1) * -1%) 0; rotate: -0.3deg; }
 }
 
 /* 四个角色的默认 idle 素材是在不同镜头尺度下画的（包围盒高 419~468px、脚底
@@ -160,6 +198,7 @@
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
   }
+  .chibi-pet-life { animation: none !important; }
 }
 
 

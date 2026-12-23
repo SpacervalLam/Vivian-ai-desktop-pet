@@ -42,7 +42,9 @@ assert.equal(groupWorkMessages([intent, commentary], true)[0].settled, false, 'p
 assert.equal(groupWorkMessages([intent, commentary, { ...user, interjected: true }], true)[0].settled, false, 'interjection does not stop tools');
 assert.equal(groupWorkMessages([intent, commentary, final], true)[0].settled, true);
 for (const running of [true, false]) {
-  const history = [user, thought, intent, commentary, outcome, { role: 'notice', content: '历史消息已达 63 条，已自动把 23 条早期历史压缩为摘要。' }, final];
+  const history = [user, thought, intent, commentary, outcome,
+    { role: 'notice', content: '历史消息已达 63 条，已自动把 23 条早期历史压缩为摘要。' },
+    { role: 'notice', content: '已达到单轮最大工具调用轮数（48），检测到任务仍在推进，自动续轮 16 轮。' }, final];
   const restored = groupWorkMessages(JSON.parse(JSON.stringify(history)), running);
   assert.equal(restored.length, 3);
   assert.deepEqual(restored[1].msgs, [thought, { ...intent, ...outcome }, commentary]);

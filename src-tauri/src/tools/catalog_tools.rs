@@ -50,7 +50,7 @@ impl ToolSearchTool {
                 .tools_snapshot
                 .iter()
                 .filter(|t| {
-                    side == AgentSide::Work || !super::registry::is_work_agent_only(t.name())
+                    super::registry::registered_scope(t.as_ref()).includes(side)
                 })
                 .cloned()
                 .collect(),
@@ -84,8 +84,17 @@ impl ToolSearchTool {
         } else {
             AgentSide::Companion
         });
+        live.retain(|tool| super::tool_call_manager::tool_available_now(tool.name()));
         if let Some(allowed) = allowed { live.retain(|tool| allowed.iter().any(|name| name == tool.name())); }
         let all_tools = &live;
+        if let Some(group) = query.strip_prefix("group:") {
+            let matches: Vec<String> = super::surface::GROUPS.iter()
+                .filter(|(key,_)| key.eq_ignore_ascii_case(group.trim()))
+                .flat_map(|(_,names)| names.iter().copied())
+                .filter(|name| live.iter().any(|tool| tool.name() == *name))
+                .take(max_results).map(str::to_owned).collect();
+            return (self.render_functions_block(&matches, all_tools), matches);
+        }
 
         // 1. select: 前缀精确加载（在全量工具中查找）
         if let Some(rest) = query
@@ -210,7 +219,7 @@ impl AvailableToolsTool {
                 .tools_snapshot
                 .iter()
                 .filter(|t| {
-                    side == AgentSide::Work || !super::registry::is_work_agent_only(t.name())
+                    super::registry::registered_scope(t.as_ref()).includes(side)
                 })
                 .cloned()
                 .collect(),
@@ -387,36 +396,8 @@ impl Tool for ToolSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search and load the full schema of deferred tools.\
-         When you need to call a tool that appears in the <available-deferred-tools> block but has no full definition at the top of the prompt,\
-         call this tool first to get its complete parameter schema so you can invoke it correctly.\n\
-         Query forms:\n\
-         - \"select:wallpaper_list,wallpaper_set\" — Load tools by exact name (comma-separated, recommended when you know the name)\n\
-         - \"wallpaper\" — Keyword search, returns the top N most relevant results\n\
-         The return structure is a <functions> block where each <function> contains description / name / parameters fields.\
-         Once retrieved, you can call it like any tool defined in the initial prompt."
+        "Discover allowed tools by keywords, select:name1,name2 or group:NAME (desktop, apps, media, wallpaper, browser, files, web, memory, skills, work, tasks, terminal, pet, communication, agent). Only returned matches are loaded."
     }
-
-    fn description_in(&self, lang: &str) -> &str {
-        match lang {
-            "zh" => "搜索并加载延迟工具的完整 schema。当需要调用 <available-deferred-tools> 中列出但没有完整定义的工具时，\
-                     先调用此工具获取其完整参数 schema，然后才能正确调用。\n\
-                     查询形式：\n\
-                     - \"select:wallpaper_list,wallpaper_set\" — 按名称精确加载（逗号分隔，推荐在已知名称时使用）\n\
-                     - \"wallpaper\" — 关键词搜索，返回最相关的前 N 个结果\n\
-                     返回结构为 <functions> 块，每个 <function> 包含 description / name / parameters 字段。\
-                     获取后即可像初始提示中定义的工具一样调用。",
-            "ja" => "遅延ツールの完全スキーマを検索して読み込む。<available-deferred-tools> に表示されているが完全な定義がないツールを呼び出す必要がある場合、\
-                     まずこのツールで完全なパラメータスキーマを取得してから正しく呼び出してください。\n\
-                     クエリ形式：\n\
-                     - \"select:wallpaper_list,wallpaper_set\" — 名前で正確に読み込む（カンマ区切り、名前が分かっている場合に推奨）\n\
-                     - \"wallpaper\" — キーワード検索、最も関連性の高い上位 N 件の結果を返す\n\
-                     戻り値は <functions> ブロックで、各 <function> に description / name / parameters フィールドが含まれる。\
-                     取得後は初期プロンプトで定義されたツールと同様に呼び出せる。",
-            _ => self.description(),
-        }
-    }
-
     fn parameters_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
@@ -536,6 +517,9 @@ mod tests {
         fn name(&self) -> &str {
             self.0
         }
+        fn is_custom(&self) -> bool {
+            matches!(self.0, "alpha" | "beta")
+        }
         fn description(&self) -> &str {
             "catalog test tool"
         }
@@ -569,6 +553,20 @@ mod tests {
     }
 
     #[test]
+    fn group_loading_obeys_limits_switches_and_session_scope() {
+        let (system, search) = setup();
+        for name in ["media_control","local_audio"] {
+            system.register_tool(Arc::new(Named(name)));
+        }
+        assert!(search.search("group:media", 5, true).1.is_empty());
+        assert_eq!(search.search("group:media", 1, false).1, ["media_control"]);
+        assert_eq!(search.search_allowed("group:media", 5, false, Some(&["local_audio".into()])).1, ["local_audio"]);
+        system.set_disabled_tools(vec!["media_control".into()], vec![]);
+        assert!(search.search("group:media", 5, false).1.is_empty());
+        assert!(search.search("group:missing", 5, true).1.is_empty());
+    }
+
+    #[test]
     fn exact_loading_uses_aliases_and_limits_unique_visible_tools() {
         let (system, search) = setup();
         system.register_alias("old_alpha", "alpha");
@@ -594,6 +592,7 @@ mod tests {
         );
         system.register_tool(Arc::new(Named("late")));
         assert_eq!(search.search("select:late", 20, false).1, ["late"]);
+        assert!(search.search("select:late", 20, true).1.is_empty());
         system.unregister_tool("late");
         assert!(search.search("select:late", 20, false).1.is_empty());
     }

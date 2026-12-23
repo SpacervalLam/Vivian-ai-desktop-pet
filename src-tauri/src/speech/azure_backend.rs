@@ -282,11 +282,19 @@ mod imp {
                 .await
                 .map_err(|e| VivianError::Network(format!("读取响应失败: {e}")))?;
             if !status.is_success() {
+                crate::providers::quota_alerts::record_service_http_error_global(
+                    &url,
+                    "azure-asr",
+                    "asr",
+                    status.as_u16(),
+                    &body,
+                );
                 return Err(VivianError::Speech(format!(
                     "Azure 识别失败 ({}): {}",
                     status, body
                 )));
             }
+            crate::providers::quota_alerts::clear_service_alert_global(&url, "azure-asr");
             // 解析 JSON: { "RecognitionStatus": "Success", "DisplayText": "你好" }
             let v: serde_json::Value = serde_json::from_str(&body)
                 .map_err(|e| VivianError::Serialization(format!("解析 Azure 响应失败: {e}")))?;

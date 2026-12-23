@@ -23,10 +23,14 @@ const duplicateGuard = proactive.slice(duplicateStart, duplicateEnd);
 // production function so a re-implementation (own day boundary, own wording)
 // breaks this test instead of drifting quietly.
 const memoryStep = (await readFile('src-tauri/src/pipeline/steps/memory.rs', 'utf8')).replaceAll('\r\n', '\n');
-const labelStart = memoryStep.indexOf('fn is_authored_context');
-const labelEnd = memoryStep.indexOf('// ============================================================================');
-assert.ok(labelStart > 0 && labelEnd > labelStart, 'memory time label slice moved');
-const memoryLabel = memoryStep.slice(labelStart, labelEnd);
+const factTime = (await readFile('src-tauri/src/memory/fact_time.rs', 'utf8')).replaceAll('\r\n', '\n');
+function rustFunction(source, name) {
+  const body = source.match(new RegExp(`^(?:pub )?fn ${name}\\([\\s\\S]*?^\\}`, 'm'))?.[0];
+  assert.ok(body, `missing production function ${name}`);
+  return body;
+}
+const memoryLabel = ['is_authored_context', 'memory_time_label', 'memory_time_label_for_turn', 'relative_time_anchor_hint']
+  .map(name => rustFunction(memoryStep, name)).join('\n');
 
 const dir = await mkdtemp(path.join(tmpdir(), 'vivian-temporal-'));
 try {
@@ -35,7 +39,7 @@ try {
 use crate::types::response::ChatMessage;
 use chrono::{DateTime, Local};
 #[path=${JSON.stringify(abs('src-tauri/src/utils/prompt_time.rs'))}] pub mod prompt_time;
-mod utils { pub use crate::prompt_time; }
+mod utils { pub use crate::prompt_time; pub use crate::pipeline::prompt_modules::normalize_lang; }
 #[path=${JSON.stringify(abs('src-tauri/src/pipeline/temporal_consistency.rs'))}] pub mod temporal_consistency;
 mod pipeline {
     pub mod prompt_modules {
@@ -47,6 +51,11 @@ mod pipeline {
 }
 mod i18n { pub fn get_language() -> String { "zh".into() } }
 mod memory {
+    pub mod fact_time {
+        use chrono::NaiveDate;
+        use serde_json::Value;
+        ${rustFunction(factTime, 'overdue')}
+    }
     pub mod time_stamped {
         use chrono::{DateTime, Local};
         pub struct TimeStampedSummary { pub content: String, pub start_time: DateTime<Local>, pub end_time: DateTime<Local> }
@@ -61,7 +70,7 @@ mod memory {
         }
     }
     #[derive(Clone, Debug)]
-    pub struct MemoryItem { pub id: String, pub timestamp: f64, pub metadata: serde_json::Value }
+    pub struct MemoryItem { pub content: String, pub id: String, pub timestamp: f64, pub metadata: serde_json::Value }
 }
 #[path=${JSON.stringify(abs('src-tauri/src/memory/session_compressor.rs'))}] pub mod session_compressor;
 use serde_json::Value;
@@ -116,10 +125,15 @@ mod guard_tests {
         use chrono::Local;
         let now = Local::now();
         let mut item = crate::memory::MemoryItem {
-            id: "m1".into(),
+            id: "m1".into(), content: "用户计划看电影".into(),
             timestamp: (now - chrono::Duration::hours(3)).timestamp() as f64,
             metadata: serde_json::json!({"source": "direct", "speaker": "user"}),
         };
+        item.metadata["event_state"] = serde_json::json!("planned");
+        item.metadata["event_date"] = serde_json::json!("2000-01-01");
+        assert!(relative_time_anchor_hint(&item, now, "zh").contains("结果未确认"));
+        item.metadata["event_state"] = serde_json::json!("cancelled");
+        assert!(relative_time_anchor_hint(&item, now, "zh").is_empty());
         let zh = memory_time_label(&item, now, "zh");
         assert!(zh.contains("小时前"), "{zh}");
         let en = memory_time_label(&item, now, "en");
@@ -137,13 +151,13 @@ mod guard_tests {
         use chrono::Local;
         let now = Local::now();
         let plain = crate::memory::MemoryItem {
-            id: "seed_1".into(),
+            id: "seed_1".into(), content: String::new(),
             timestamp: (now - chrono::Duration::days(30)).timestamp() as f64,
             metadata: serde_json::json!({"source": "system_seed"}),
         };
         assert_eq!(memory_time_label(&plain, now, "zh"), "预置背景");
         let backstory = crate::memory::MemoryItem {
-            id: "seed_2".into(),
+            id: "seed_2".into(), content: String::new(),
             timestamp: (now - chrono::Duration::days(30)).timestamp() as f64,
             metadata: serde_json::json!({"source": "system_seed", "fictional_backstory": true}),
         };

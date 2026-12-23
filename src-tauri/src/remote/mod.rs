@@ -2202,7 +2202,7 @@ async fn create_work_session(
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
             .map_err(|error| (StatusCode::BAD_REQUEST, error))?)
     } else { None };
-    let session = create_session(&req.character_id, &directory, "standard", isolation, &config, None);
+    let session = create_session(&req.character_id, &directory, "standard", isolation, &config, None, None);
     Ok(Json(serde_json::json!({ "session_id": session.session_id })))
 }
 

@@ -15,7 +15,16 @@ use std::path::Path;
 
 fn main() {
     // Tauri 构建钩子：生成 Windows manifest（Common-Controls v6）、嵌入图标等
-    tauri_build::build();
+    println!("cargo:rerun-if-env-changed=VIVIAN_SPARSE_PUBLISHER");
+    if let Ok(publisher) = env::var("VIVIAN_SPARSE_PUBLISHER") {
+        let publisher = publisher.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+        let manifest = include_str!("msix/desktop.manifest").replace("{{PUBLISHER}}", &publisher);
+        let windows = tauri_build::WindowsAttributes::new().app_manifest(manifest);
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+            .expect("failed to embed Vivian package identity");
+    } else {
+        tauri_build::build();
+    }
 
     // comctl32 delay-load：依赖树静态导入 TaskDialogIndirect（comctl32 v6 独有），
     // 但 SxS 清单只由 tauri_build 嵌入 bin 目标（经 rustc-link-arg-bins 链接的

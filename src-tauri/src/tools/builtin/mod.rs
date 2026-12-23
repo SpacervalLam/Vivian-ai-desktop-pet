@@ -91,6 +91,7 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
         Arc::new(system_ops::TakeScreenshotTool::new()),
         Arc::new(computer_action::ComputerActionTool),
         Arc::new(computer_action::ComputerStateTool),
+        Arc::new(computer_action::GlobalInputTool),
         // 扩展系统工具（前台窗口/内存占用已并入 computer_state 的 action）
         Arc::new(extended_system_ops::OpenUrlTool::new()),
         // 供应商预设（盘点 + 统一变更入口：LLM/嵌入 upsert、按 id 删除；
@@ -169,7 +170,7 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
         Arc::new(cross_character_tools::TalkToCharacterTool::new()),
         // 室友在场查询（只读；补上 prompt 侧"变化驱动注入"留下的按需缺口）
         Arc::new(cross_character_tools::GetRoommateStatusTool::new()),
-        // 媒体控制（播放/暂停、音量/静音 + 读取当前播放 + 按名点歌，统一 action 分发）
+        Arc::new(music_tools::LocalAudioTool),
         Arc::new(media_tools::MediaControlTool::new()),
         // 后台任务工具（run_job / manage_job：后台命令执行与轮询）
         Arc::new(jobs_tools::RunJobTool::new()),
@@ -260,55 +261,8 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
     // 不重排词序（`setwallpaper` ≠ `wallpaperset`），无法覆盖该场景。
     //
     // 目标未注册的条目被 `register_alias` 忽略并 warn，表内可保留暂未注册的名字而不报错。
-    let alias_pairs: &[(&str, &str)] = &[
-        ("screenshot_analyze", "take_screenshot"),
-        ("set_wallpaper", "wallpaper_control"),
-        ("set_wallpaper_from_file", "wallpaper_control"),
-        ("wallpaper_list", "wallpaper_control"),
-        ("wallpaper_set", "wallpaper_control"),
-        ("music_now_playing", "media_control"),
-        ("music_play", "media_control"),
-        ("add_todo", "manage_todo"),
-        ("complete_todo", "manage_todo"),
-        ("update_todo", "manage_todo"),
-        ("click_mouse", "computer_state"),
-        ("hotkey", "computer_state"),
-        ("type_text", "computer_state"),
-        ("get_active_window", "computer_state"),
-        ("get_foreground_app_context", "computer_state"),
-        ("get_recent_interactions", "recall_time"),
-        ("recall_by_date_time", "recall_time"),
-        ("read_diary_by_date", "recall_time"),
-        ("summarize_today_context", "recall_time"),
-        ("list_agents", "team"),
-        ("interrupt_agent", "team"),
-        ("send_message", "team"),
-        ("wait_agent", "team"),
-        ("list_subagent_models", "team"),
-        ("spawn_teammate", "team"),
-        ("ralph", "team"),
-        ("team_task_create", "team_task"),
-        ("team_task_list", "team_task"),
-        ("team_task_get", "team_task"),
-        ("team_task_update", "team_task"),
-        ("list_notebooks", "notebook"),
-        ("get_notebook_detail", "notebook"),
-        ("update_notebook", "notebook"),
-        ("share_notebook", "notebook"),
-        ("create_html_note", "notebook"),
-        // 技能读侧合并：旧名按参数形状推断 use / search / validate
-        ("search_skill", "use_skill"),
-        ("validate_skill", "use_skill"),
-        // 供应商预设：旧 update_provider_preset 的整行 upsert 已并入 manage_provider_preset
-        ("update_provider_preset", "manage_provider_preset"),
-        // 编辑器合并：str_replace_editor 的 view/create/insert/undo 已并入 edit_file
-        ("str_replace_editor", "edit_file"),
-        ("list_directory", "list_dir"),
-        ("search_files", "grep_search"),
-        ("grep", "grep_search"),
-        ("cancel_scheduled", "manage_scheduled"),
-    ];
-    let alias_count = tool_system.register_aliases(alias_pairs);
+    let alias_pairs: Vec<_> = LEGACY_TOOLS.iter().map(|&(name, tool, _)| (name, tool)).collect();
+    let alias_count = tool_system.register_aliases(&alias_pairs);
     tracing::info!(
         "已注册 {} 条工具别名（共 {} 条候选，目标未注册的条目已忽略）",
         alias_count,
@@ -334,6 +288,62 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
     tracing::info!("已注册 {} 个内置工具（含 tool_search / tool_list 元工具）", count + 2);
 }
 
+const LEGACY_TOOLS: &[(&str, &str, Option<&str>)] = &[
+    ("screenshot_analyze", "take_screenshot", None),
+    ("set_wallpaper", "wallpaper_control", Some("set")),
+    ("set_wallpaper_from_file", "wallpaper_control", Some("set")),
+    ("wallpaper_list", "wallpaper_control", Some("list")),
+    ("wallpaper_set", "wallpaper_control", Some("set")),
+    ("music_now_playing", "media_control", Some("now_playing")),
+    ("music_play", "local_audio", Some("play")),
+    ("add_todo", "manage_todo", Some("add")),
+    ("complete_todo", "manage_todo", Some("complete")),
+    ("update_todo", "manage_todo", Some("replace")),
+    ("click_mouse", "global_input", Some("global_click")),
+    ("hotkey", "global_input", Some("global_hotkey")),
+    ("type_text", "global_input", Some("global_type")),
+    ("get_active_window", "computer_state", Some("active_window")),
+    ("get_foreground_app_context", "computer_state", Some("foreground_app")),
+    ("get_recent_interactions", "recall_time", Some("recent")),
+    ("recall_by_date_time", "recall_time", Some("date")),
+    ("read_diary_by_date", "recall_time", Some("date")),
+    ("summarize_today_context", "recall_time", Some("today")),
+    ("list_agents", "team", Some("list")),
+    ("interrupt_agent", "team", Some("interrupt")),
+    ("send_message", "team", Some("message")),
+    ("wait_agent", "team", Some("wait")),
+    ("list_subagent_models", "team", Some("models")),
+    ("spawn_teammate", "team", Some("spawn")),
+    ("ralph", "team", Some("ralph")),
+    ("team_task_create", "team_task", Some("create")),
+    ("team_task_list", "team_task", Some("list")),
+    ("team_task_get", "team_task", Some("get")),
+    ("team_task_update", "team_task", Some("update")),
+    ("list_notebooks", "notebook", Some("list")),
+    ("get_notebook_detail", "notebook", Some("get")),
+    ("update_notebook", "notebook", Some("update")),
+    ("share_notebook", "notebook", Some("share")),
+    ("create_html_note", "notebook", Some("create_html")),
+    // 技能读侧合并：旧名按参数形状推断 use / search / validate
+    ("search_skill", "use_skill", Some("search")),
+    ("validate_skill", "use_skill", Some("validate")),
+    // 供应商预设：旧 update_provider_preset 的整行 upsert 已并入 manage_provider_preset
+    ("update_provider_preset", "manage_provider_preset", Some("upsert")),
+    // 编辑器合并：str_replace_editor 的 view/create/insert/undo 已并入 edit_file
+    ("str_replace_editor", "edit_file", None),
+    ("list_directory", "list_dir", None),
+    ("search_files", "grep_search", None),
+    ("grep", "grep_search", None),
+    ("cancel_scheduled", "manage_scheduled", Some("cancel")),
+];
+
+pub(super) fn legacy_action(name: &str, canonical: &str) -> Option<&'static str> {
+    if name == canonical { return None; }
+    LEGACY_TOOLS.iter().find(|(alias, tool, _)| *tool == canonical &&
+        (*alias == name || super::catalog::normalize_tool_name(alias) == super::catalog::normalize_tool_name(name)))
+        .and_then(|(_, _, action)| *action)
+}
+
 /// 在所有内置和运行时工具注册完成后检查确认名单。
 pub fn validate_confirmation_tools(tool_system: &crate::tools::ToolSystem) {
     // 确认名单自检：名单里的名字必须对应真实注册的工具，否则强制确认会静默失效
@@ -356,12 +366,38 @@ pub fn validate_confirmation_tools(tool_system: &crate::tools::ToolSystem) {
 mod merged_family_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn split_commands_preserve_boundaries() {
+        use crate::tools::{registry::AgentSide, types::{Tool, ToolRiskTier, ToolUseContext}};
+        use serde_json::json;
+        let system = Arc::new(crate::tools::ToolSystem::new());
+        register_builtin_tools(&system);
+        let ctx = ToolUseContext::default();
+        for (alias, tool, expected) in [
+            ("interrupt_agent", "team", "interrupt"), ("wait_agent", "team", "wait"),
+            ("list_subagent_models", "team", "models"), ("get_active_window", "computer_state", "active_window"),
+            ("update_todo", "manage_todo", "replace"), ("get_recent_interactions", "recall_time", "recent"),
+            ("type_text", "global_input", "global_type"),
+        ] {
+            assert_eq!(legacy_action(alias, tool), Some(expected));
+        }
+        assert_eq!(legacy_action("team", "team"), None);
+        assert!(computer_action::ComputerStateTool.is_read_only());
+        assert!(!computer_action::GlobalInputTool.is_read_only());
+        assert_eq!(computer_action::GlobalInputTool.risk(), ToolRiskTier::InputControl);
+        assert!(!computer_action::ComputerStateTool.validate_input(&json!({"action":"global_click","x":1,"y":2}), &ctx).await.result);
+        system.set_disabled_tools(vec!["media_control".into(),"computer_state".into()], vec![]);
+        for name in ["local_audio","global_input"] {
+            assert!(system.is_tool_disabled(name, AgentSide::Companion));
+            assert!(!system.is_tool_disabled(name, AgentSide::Work));
+        }
+    }
+
     #[test]
     fn legacy_family_names_resolve_to_the_merged_tool() {
         let system = Arc::new(crate::tools::ToolSystem::new());
         register_builtin_tools(&system);
         let cases = [
-            ("music_play", "media_control"),
             ("music_now_playing", "media_control"),
             ("wallpaper_list", "wallpaper_control"),
             ("wallpaper_set", "wallpaper_control"),
@@ -369,9 +405,9 @@ mod merged_family_tests {
             ("add_todo", "manage_todo"),
             ("complete_todo", "manage_todo"),
             ("update_todo", "manage_todo"),
-            ("click_mouse", "computer_state"),
-            ("hotkey", "computer_state"),
-            ("type_text", "computer_state"),
+            ("click_mouse", "global_input"),
+            ("hotkey", "global_input"),
+            ("type_text", "global_input"),
             ("get_active_window", "computer_state"),
             ("get_foreground_app_context", "computer_state"),
             ("get_recent_interactions", "recall_time"),
@@ -408,6 +444,7 @@ mod merged_family_tests {
         }
         // 合并后的家族只保留 canonical 一个模型可见工具。
         for canonical in [
+            "local_audio",
             "media_control",
             "wallpaper_control",
             "manage_todo",

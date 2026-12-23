@@ -83,7 +83,9 @@ pub enum LoopStatus {
 ///
 /// 检测 A-A-A 以及 A-B-A-B-A-B 等长度不超过 8 的重复模式。
 /// 只保存最近 64 个指纹，长期运行也不会累计无限签名或把很早的调用算进来。
-///
+/// 带有真实观察结果时，额外在最近 16 条内检查非连续重复（如 A-A-B-C-A）。
+const NON_CONTIGUOUS_WINDOW: usize = 16;
+
 /// 每个 FC 循环开始时调用 `reset()`，跨循环不累计。
 pub struct DoomLoopTracker {
     history: VecDeque<u64>,
@@ -136,7 +138,8 @@ impl DoomLoopTracker {
         }
 
         let sig = ToolCallSignature::new(tool_name, arguments);
-        self.history.push_back(sig.hash_key(outcome));
+        let key = sig.hash_key(outcome);
+        self.history.push_back(key);
         if self.history.len() > 64 {
             self.history.pop_front();
         }
@@ -151,6 +154,19 @@ impl DoomLoopTracker {
             {
                 repeats += 1;
             }
+            if repeats >= self.threshold as usize {
+                return LoopStatus::Doomed {
+                    tool: tool_name.to_string(),
+                    count: repeats as u32,
+                };
+            }
+        }
+        // 仅在已知真实执行结果（outcome = Some）时检测非连续重复：
+        // 无结果时中间的写操作可能改变了读取状态；有结果时我们已确认参数与输出都未变化，
+        // 能拦住像 A, A, B, C, A 这样夹杂了翻页读取的重复重跑。
+        if outcome.is_some() {
+            let start = len.saturating_sub(NON_CONTIGUOUS_WINDOW);
+            let repeats = self.history.iter().skip(start).filter(|&&entry| entry == key).count();
             if repeats >= self.threshold as usize {
                 return LoopStatus::Doomed {
                     tool: tool_name.to_string(),
@@ -359,5 +375,39 @@ mod tests {
         }
         assert_eq!(tracker.history.len(), 64);
         assert!(disabled.history.is_empty());
+    }
+
+    #[test]
+    fn interleaved_identical_results_trigger_doom_loop() {
+        let mut tracker = DoomLoopTracker::default();
+        let cmd = json!({"command": "scan_top12"});
+        let read_a = json!({"path": "candidates.txt"});
+        let read_b = json!({"path": "subdirs_top12.txt"});
+        assert_eq!(tracker.record_result("run_command", &cmd, true, "lines=156"), LoopStatus::Normal);
+        assert_eq!(tracker.record_result("run_command", &cmd, true, "lines=156"), LoopStatus::Normal);
+        assert_eq!(tracker.record_result("read_file", &read_a, true, "cand"), LoopStatus::Normal);
+        assert_eq!(tracker.record_result("read_file", &read_b, true, "sub"), LoopStatus::Normal);
+        assert_eq!(
+            tracker.record_result("run_command", &cmd, true, "lines=156"),
+            LoopStatus::Doomed {
+                tool: "run_command".to_string(),
+                count: 3
+            }
+        );
+    }
+
+    #[test]
+    fn interleaved_identical_results_outside_window_stay_normal() {
+        let mut tracker = DoomLoopTracker::default();
+        let cmd = json!({"command": "scan_top12"});
+        assert_eq!(tracker.record_result("run_command", &cmd, true, "lines=156"), LoopStatus::Normal);
+        assert_eq!(tracker.record_result("run_command", &cmd, true, "lines=156"), LoopStatus::Normal);
+        for i in 0..NON_CONTIGUOUS_WINDOW {
+            assert_eq!(
+                tracker.record_result("read_file", &json!({"page": i}), true, &format!("page-{i}")),
+                LoopStatus::Normal
+            );
+        }
+        assert_eq!(tracker.record_result("run_command", &cmd, true, "lines=156"), LoopStatus::Normal);
     }
 }

@@ -238,11 +238,19 @@ impl TtsBackend for FishSpeechBackend {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &base,
+                "fish-speech",
+                "tts",
+                status.as_u16(),
+                &body,
+            );
             return Err(VivianError::Speech(format!(
                 "Fish Speech 失败 [{}]: {}",
                 status, body
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&base, "fish-speech");
 
         let content_type = resp
             .headers()
@@ -341,11 +349,19 @@ impl TtsBackend for FishSpeechBackend {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
+            crate::providers::quota_alerts::record_service_http_error_global(
+                &base,
+                "fish-speech",
+                "tts",
+                status.as_u16(),
+                &body,
+            );
             return Err(VivianError::Speech(format!(
                 "Fish Speech 失败 [{}]: {}",
                 status, body
             )));
         }
+        crate::providers::quota_alerts::clear_service_alert_global(&base, "fish-speech");
 
         use futures::StreamExt;
         let mut chunks = resp.bytes_stream();

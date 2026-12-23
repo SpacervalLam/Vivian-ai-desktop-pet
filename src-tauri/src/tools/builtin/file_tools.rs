@@ -85,7 +85,7 @@ impl Tool for ReadSpilledResultTool {
         }
     }
     async fn check_permissions(&self, _: &Value, _: &ToolUseContext) -> PermissionResult { PermissionResult::allow() }
-    async fn call(&self, args: Value, _: &ToolUseContext) -> ToolResult {
+    async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
         let id = args.get("spill_id").and_then(Value::as_str).unwrap_or_default().to_string();
         let (offset, requested) = match page_arguments(&args) {
             Ok(page) => page,
@@ -99,7 +99,7 @@ impl Tool for ReadSpilledResultTool {
             Ok(raw) => raw,
             Err(error) => return ToolResult::standard_error(&error.to_string(), Some("SpillReadFailed"), None),
         };
-        let page = text_page(&raw, offset, crate::tools::executor::text_page_budget(requested));
+        let page = text_page(&raw, offset, crate::tools::executor::text_page_budget_for(requested, ctx.is_work_agent()));
         ToolResult::standard_success("Host result page", Some(json!({"spill_id":id,
             "content":page.content,"offset":offset,"returned_chars":page.returned_chars,
             "char_count":raw.chars().count(),"next_offset":page.next_offset,"truncated":page.next_offset.is_some()})))
@@ -307,7 +307,7 @@ impl Tool for ReadFileTool {
             Ok(page) => page,
             Err(message) => return ToolResult::standard_error(message, Some("InvalidInput"), None),
         };
-        let max_chars = crate::tools::executor::text_page_budget(requested_chars);
+        let max_chars = crate::tools::executor::text_page_budget_for(requested_chars, ctx.is_work_agent());
 
         let p = std::path::Path::new(&path);
         if !p.exists() {

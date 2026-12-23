@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn all_prompt_roles_are_annotated_but_real_dialogue_and_protocol_are_unchanged() {
-        let mut request = LLMRequest::new("companion", vec![
+        let mut request = LLMRequest::new("dialogue", vec![
             ChatMessage::system("用户档案：用户喜欢壁纸。"),
             ChatMessage::system("场景：室友对用户说话。"),
             ChatMessage::user("别叫我用户"),
@@ -122,7 +122,7 @@ mod tests {
     fn names_containing_the_label_are_not_recursively_replaced() {
         let label = "用户（用户甲）";
         assert_eq!(annotate("用户，用户（用户甲）", label), "用户（用户甲），用户（用户甲）");
-        let mut request = LLMRequest::new("companion", vec![ChatMessage::system("用户")]);
+        let mut request = LLMRequest::new("dialogue", vec![ChatMessage::system("用户")]);
         apply_name(&mut request, "用户甲");
         let once = request.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
         apply_name(&mut request, "用户甲");
@@ -133,7 +133,7 @@ mod tests {
     fn persisted_profile_updates_deletion_and_invalid_data_take_effect_without_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("user_facts.json");
-        let original = || LLMRequest::new("companion", vec![ChatMessage::system("用户说换壁纸")]);
+        let original = || LLMRequest::new("dialogue", vec![ChatMessage::system("用户说换壁纸")]);
         let write_name = |name: &str| std::fs::write(&path, serde_json::json!({
             "basic_data": [{"fact_type": "name", "content": name}]
         }).to_string()).unwrap();
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn unowned_and_invalid_character_requests_do_not_read_another_profile() {
         for character in [None, Some(""), Some("../vivian"), Some("G:/vivian")] {
-            let mut request = LLMRequest::new("companion", vec![ChatMessage::system("用户")]);
+            let mut request = LLMRequest::new("dialogue", vec![ChatMessage::system("用户")]);
             request.character_id = character.map(str::to_owned);
             personalize(&mut request);
             assert_eq!(request.messages[0].content, "用户");

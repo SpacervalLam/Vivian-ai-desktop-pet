@@ -45,7 +45,7 @@ impl CodingAgentService {
         let mut sessions = self.sessions.write();
         let session = sessions.get_mut(session_id).ok_or("会话不存在")?;
         match action {
-            "add" => {
+            "add" | "add_steering" => {
                 if uuid::Uuid::parse_str(id).is_err() {
                     return Err("无效的待发消息 ID".into());
                 }
@@ -77,7 +77,17 @@ impl CodingAgentService {
                 {
                     return Err("待发消息合计不能超过 16 MiB".into());
                 }
-                session.input_queue.add(id.into(), payload)?;
+                if action == "add_steering" {
+                    if !matches!(work_slash::parse(&payload.content), SlashAction::Message) {
+                        return Err("斜杠命令会在当前任务结束后执行。".into());
+                    }
+                    // Assign priority before any other task can consume or persist this input.
+                    session.input_queue.add_with_kind(
+                        id.into(), payload, super::super::coding_input_queue::InputKind::Steering,
+                    )?;
+                } else {
+                    session.input_queue.add(id.into(), payload)?;
+                }
             }
             "edit" => {
                 let existing = session

@@ -55,6 +55,10 @@ impl RecallDepth {
 }
 
 /// 回忆 / 倾诉类线索：命中即进入深度档（更多条数、允许前史上浮、允许"忽然想起"）。
+pub(crate) fn needs_deep_context(input: &str) -> bool {
+    recall_depth(input) == RecallDepth::Deep || asks_for_recall_details(input)
+}
+
 fn recall_depth(user_input: &str) -> RecallDepth {
     const DEEP_CUES: &[&str] = &[
         // 回忆与共同经历
@@ -162,6 +166,9 @@ fn memory_time_label_for_turn(
         format!("前史设定时间：{}", crate::utils::prompt_time::format_timestamp_age(memory.timestamp, now, lang))
     } else if is_authored_context(memory) {
         "预置背景".into()
+    } else if memory.metadata["source"] == "dialogue_extraction" {
+        crate::utils::prompt_time::format_prompt_time(
+            memory.metadata["source_timestamp"].as_f64().unwrap_or(memory.timestamp))
     } else if soften_old {
         crate::utils::prompt_time::format_fuzzy_memory_age(memory.timestamp, now, lang)
     } else {
@@ -176,6 +183,13 @@ fn relative_time_anchor_hint(
     now: DateTime<Local>,
     lang: &str,
 ) -> String {
+    if crate::memory::fact_time::overdue(&memory.metadata, now.date_naive()) {
+        return match crate::pipeline::prompt_modules::normalize_lang(lang) {
+            "en" => " (past plan, outcome unknown)".into(),
+            "ja" => "（過去の予定、結果は未確認）".into(),
+            _ => "（原计划日期已过，结果未确认）".into(),
+        };
+    }
     if is_authored_context(memory) || !memory.timestamp.is_finite() || memory.timestamp <= 0.0 {
         return String::new();
     }
@@ -955,7 +969,16 @@ impl MemoryRetrievalStep {
             let tokens = memory_parts[offset..offset + size].iter().map(|part| estimate_tokens(part) + 1).collect();
             offset += size; tokens
         }).collect();
-        let kept_groups = crate::memory::relation_state::select_groups(&costs, MEMORY_CONTEXT_MAX_TOKENS);
+        // Narrow only incidental recall. Always retain the first complete
+        // eligible bundle even when its correction chain exceeds the soft target.
+        let recall_budget = if casual_recall && !show_details && depth == RecallDepth::Chat
+            && !crate::pipeline::message_context::retrieval_needs_context(&state.user_input)
+            && state.metadata.get("task_continuation").is_none() {
+            let target = if super::prompt::is_ack_only(&state.user_input) { 320 } else { 900 };
+            costs.iter().map(|group| group.iter().sum::<usize>())
+                .find(|n| *n <= MEMORY_CONTEXT_MAX_TOKENS).unwrap_or(0).max(target)
+        } else { MEMORY_CONTEXT_MAX_TOKENS };
+        let kept_groups = crate::memory::relation_state::select_groups(&costs, recall_budget);
         let kept: std::collections::HashSet<_> = kept_groups.iter().copied().collect();
         let mut index = 0;
         let keep_records: Vec<_> = bundle_sizes.iter().enumerate().flat_map(|(group, size)| {
@@ -967,7 +990,7 @@ impl MemoryRetrievalStep {
         filtered_items = keep_records.iter().map(|&i| filtered_items[i].clone()).collect();
         state.metadata["memory_relation_state"] = json!({
             "elapsed_ms":relation_started.elapsed().as_millis(),
-            "considered_groups":bundles.len(),"kept_groups":kept_groups,
+            "considered_groups":bundles.len(),"kept_groups":kept_groups,"budget":recall_budget,
             "used_tokens":kept.iter().map(|&g|costs[g].iter().sum::<usize>()).sum::<usize>(),
             "groups":bundles.iter().enumerate().map(|(group,b)|json!({"group":group,
                 "kept":kept.contains(&group),"incomplete":b.incomplete,
@@ -1495,6 +1518,9 @@ impl Runnable for MemorySavingRunnable {
             let mut ai_meta = ai_meta;
             if let Some(meta) = ai_meta.as_mut() {
                 meta["conversation_id"] = json!(state.conversation_id);
+                if let Some(id) = state.metadata["growth_source_memory_id"].as_str() {
+                    meta["topic_parent_memory_id"] = json!(id);
+                }
                 if let Some(sticker)=&state.sticker {meta["sticker"]=json!(sticker);}
             }
             let save_fut = memory_manager.save_context_with_metadata(
@@ -1749,6 +1775,20 @@ mod tests {
         let mut environment = memory.clone();
         environment.metadata = json!({"source":"environment_preset"});
         assert_eq!(memory_time_label(&environment, now, "zh"), "预置背景");
+    }
+
+    #[test]
+    fn dated_plan_recall_uses_source_time_and_does_not_assume_completion() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 12, 5, 14, 0, 0).unwrap();
+        let mut item = crate::memory::MemoryItem::new(
+            "用户计划于2026-12-04看电影".into(), crate::memory::types::Granularity::Turn, 0.7);
+        item.metadata = json!({"source":"dialogue_extraction", "event_date":"2026-12-04",
+            "event_state":"planned","source_timestamp":(now - chrono::Duration::days(2)).timestamp()});
+        assert!(memory_time_label_for_turn(&item, now, "zh", true).contains("2026-12-03"));
+        assert!(relative_time_anchor_hint(&item, now, "zh").contains("结果未确认"));
+        item.metadata["event_state"] = json!("completed");
+        assert!(relative_time_anchor_hint(&item, now, "zh").is_empty());
     }
 
     #[test]

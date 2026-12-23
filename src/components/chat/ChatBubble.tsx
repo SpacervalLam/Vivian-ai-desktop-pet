@@ -12,7 +12,7 @@ import { hasVisibleChatText } from '../../utils/chatMessageContent';
 import { openWebsite } from '../../utils/openWebsite';
 import LoadingSpinner from '../LoadingSpinner';
 import StickerImage from '../stickers/StickerImage';
-import { AiAvatar, UserAvatar } from './ChatAvatars';
+import { AiAvatar } from './ChatAvatars';
 import { renderChatMarkdown } from './chatMarkdown';
 import { getVoicePlaybackState, stopVoicePlayback, subscribeVoicePlayback, toggleVoicePlayback } from './voicePlayback';
 
@@ -384,7 +384,7 @@ export const Bubble = React.memo(function Bubble({
   }, [message.id, isUser, consumeEntranceAnimation]);
 
   const avatarSize = 32;
-  const showAvatar = !groupedWithNext;
+  const showAvatar = !groupedWithPrev;
   const isStreaming = !!message.streaming;
   const isEmpty = isStreaming && !hasVisibleChatText(message.content, message.role);
   const hasImage = !!message.imageDataUrl || !!message.imagePath;
@@ -482,10 +482,8 @@ export const Bubble = React.memo(function Bubble({
     <div
       className={`chat-bubble-row${isUser ? ' is-user' : ''}${groupedWithNext ? ' is-grouped-next' : ''}`}
     >
-      {!showAvatar ? (
+      {isUser ? null : !showAvatar ? (
         <div className="chat-avatar-spacer" aria-hidden="true" />
-      ) : isUser ? (
-        <UserAvatar size={avatarSize} />
       ) : onAvatarClick ? (
         <button
           type="button"
@@ -616,6 +614,11 @@ export const Bubble = React.memo(function Bubble({
               )}
             </div>
 
+            {!isStreaming && message.timestamp > 0 && (
+              <time className="chat-message-time">
+                {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
+              </time>
+            )}
             {canCopyText && (
               <div className="chat-bubble-tools">
                 <button

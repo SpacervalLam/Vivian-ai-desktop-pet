@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { getCharacterId } from '../characterContext';
 import { ArrowUp, LockKeyhole, Mic, Square, Users, X } from 'lucide-react';
 import './InputDialog.css';
+import { focusQuickInput } from './quickInputFocus';
 
 export interface InputDialogProps {
   onSend?: (text: string, whisper?: boolean) => void;
@@ -21,6 +22,8 @@ export interface InputDialogProps {
   broadcast?: boolean;
   /** Independent cursor-positioned input window. */
   standalone?: boolean;
+  /** 每次唤起都传入新的配置对象，无需重建组件或清空草稿。 */
+  focusRequest?: object;
   /** 显式指定目标角色 ID（共享窗口场景，覆盖 getCharacterId()） */
   characterId?: string;
 }
@@ -33,6 +36,7 @@ const InputDialog: React.FC<InputDialogProps> = ({
   autoStartVoice = false,
   broadcast = false,
   standalone = false,
+  focusRequest,
   characterId: characterIdProp,
 }) => {
   const { t } = useTranslation();
@@ -50,6 +54,10 @@ const InputDialog: React.FC<InputDialogProps> = ({
   // 用 ref 跟踪 recording 最新值，确保卸载清理函数能读到当前状态
   const recordingRef = useRef(false);
   useEffect(() => { recordingRef.current = recording; }, [recording]);
+  // 防止 StrictMode 双挂载或连点导致并发 startRecording 覆盖监听 Promise
+  const startingRef = useRef(false);
+  // 手动停止兜底定时器：等待尾部 final_result 与 stopped 到达后再关闭监听
+  const stopFallbackTimerRef = useRef<number | null>(null);
   // 标记用户是否主动点击停止，用于区分"用户手动停止"vs"静音超时自动停止"
   const userStoppedRef = useRef(false);
   // 本次录音开始时输入框已有文本长度（润色只处理 ASR 追加的尾部）
@@ -104,6 +112,10 @@ const InputDialog: React.FC<InputDialogProps> = ({
   // （如 ChatWindow 调用 start_recognition 时会因 "已在进行中" 而失败）
   useEffect(() => {
     return () => {
+      if (stopFallbackTimerRef.current !== null) {
+        window.clearTimeout(stopFallbackTimerRef.current);
+        stopFallbackTimerRef.current = null;
+      }
       if (recordingRef.current) {
         void invoke('stop_recognition', { characterId: charId ?? undefined }).catch(() => {});
       }
@@ -134,22 +146,29 @@ const InputDialog: React.FC<InputDialogProps> = ({
     if (show) {
       setValue('');
       setWhisper(false);
-      // 输入框显示后需主动聚焦：角色窗口可能被其他应用遮挡，
-      // 独立窗口（broadcast）刚创建时焦点不在 WebView 上。
-      const focusInput = () => {
-        inputRef.current?.focus();
-        const len = inputRef.current?.value.length ?? 0;
-        inputRef.current?.setSelectionRange(len, len);
-      };
-      void getCurrentWindow()
-        .setFocus()
-        .catch(() => {})
-        .finally(() => {
-          requestAnimationFrame(focusInput);
-          setTimeout(focusInput, 100);
-        });
     }
   }, [show]);
+
+  useEffect(() => {
+    if (!show) return;
+    if (standalone) {
+      if (inputRef.current) return focusQuickInput(inputRef.current);
+      return;
+    }
+    // 嵌入式输入框仍需主动激活角色窗口。
+    const focusInput = () => {
+      inputRef.current?.focus();
+      const len = inputRef.current?.value.length ?? 0;
+      inputRef.current?.setSelectionRange(len, len);
+    };
+    void getCurrentWindow()
+      .setFocus()
+      .catch(() => {})
+      .finally(() => {
+        requestAnimationFrame(focusInput);
+        setTimeout(focusInput, 100);
+      });
+  }, [show, standalone, focusRequest]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -167,10 +186,13 @@ const InputDialog: React.FC<InputDialogProps> = ({
   const handleClose = () => {
     setShow(false);
     stopRecording();
+    if (standalone) {
+      onClose?.();
+      return;
+    }
     window.setTimeout(() => {
       onClose?.();
-      // 共享快捷输入窗口由宿主负责关闭。
-      if (broadcast && !standalone) {
+      if (broadcast) {
         void getCurrentWindow().hide().catch(() => {});
       }
     }, 200);
@@ -284,35 +306,58 @@ const InputDialog: React.FC<InputDialogProps> = ({
   }, []);
 
   const startRecording = async () => {
+    if (startingRef.current || recordingRef.current) return;
+    startingRef.current = true;
+    let readyTimer: number | null = null;
     try {
+      if (stopFallbackTimerRef.current !== null) {
+        window.clearTimeout(stopFallbackTimerRef.current);
+        stopFallbackTimerRef.current = null;
+      }
       userStoppedRef.current = false;
       manualStopRef.current = false;
       asrBaseLenRef.current = inputRef.current?.value.length ?? 0;
       asrListenerReadyRef.current = new Promise<void>(resolve => { asrListenerResolveRef.current = resolve; });
       setRecording(true);
-      await Promise.race([asrListenerReadyRef.current, new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('语音事件监听未就绪')), 3000))]);
+      await Promise.race([
+        asrListenerReadyRef.current,
+        new Promise<never>((_, reject) => {
+          readyTimer = window.setTimeout(() => reject(new Error('语音事件监听未就绪')), 3000);
+        }),
+      ]);
       await invoke('start_recognition', { characterId: charId ?? undefined });
     } catch (e) {
       setRecording(false);
       const msg = typeof e === 'string' ? e : (e instanceof Error ? e.message : String(e));
       console.warn('语音识别启动失败:', e);
-      // 语音启动失败常含多行诊断 hint（如 WinRT 0x800455A0 的修复建议），
+      // 语音启动失败常含多行诊断 hint（如 WinRT 0x800455A0 / 0x80045509 的修复建议），
       // 用 error 类型 + 较长 duration 让用户能完整读完排查步骤。
       void emit('toast:show', { message: msg, type: 'error', duration: 15000, key: Date.now() });
+    } finally {
+      if (readyTimer !== null) window.clearTimeout(readyTimer);
+      startingRef.current = false;
     }
   };
 
   const stopRecording = async (silent = false) => {
-    if (!recording) return;
+    if (!recordingRef.current) return;
     userStoppedRef.current = !silent;
     manualStopRef.current = !silent;
     try {
       await invoke('stop_recognition', { characterId: charId ?? undefined });
+      // 不立即 setRecording(false)，保留 asr:event 监听接收异步到达的尾部 final_result 与 stopped；
+      // 若后端已处于停止态未补发 stopped，兜底定时器在 600ms 后复位 UI 状态。
+      if (stopFallbackTimerRef.current !== null) {
+        window.clearTimeout(stopFallbackTimerRef.current);
+      }
+      stopFallbackTimerRef.current = window.setTimeout(() => {
+        stopFallbackTimerRef.current = null;
+        setRecording(false);
+      }, 600);
     } catch (e) {
       const msg = typeof e === 'string' ? e : (e instanceof Error ? e.message : String(e));
       console.warn('语音识别停止失败:', e);
       void emit('toast:show', { message: msg, type: 'warning', duration: 6000, key: Date.now() });
-    } finally {
       setRecording(false);
     }
   };
@@ -377,6 +422,10 @@ const InputDialog: React.FC<InputDialogProps> = ({
             return base + text;
           });
         } else if (type === 'stopped') {
+          if (stopFallbackTimerRef.current !== null) {
+            window.clearTimeout(stopFallbackTimerRef.current);
+            stopFallbackTimerRef.current = null;
+          }
           if (cancelled || autoSendTriggeredRef.current) return;
           asrPartialRef.current = '';
           // Keep the listener alive until finalization and auto-send complete.
@@ -389,34 +438,35 @@ const InputDialog: React.FC<InputDialogProps> = ({
               if (cancelled) return;
               // 先用 LLM 润色 ASR 追加的尾部文本，再走自动发送
               void (async () => {
-                if (!cancelled) await polishAsrTail();
+                const finalText = await polishAsrTail();
                 if (cancelled) return;
-                setValue((currentValue) => {
-                  const trimmed = currentValue.trim();
-                  if (trimmed) {
-                    if (broadcast) {
-                      void invoke('send_spoken_message', { message: trimmed }).catch(console.warn);
-                    } else {
-                      onSend?.(trimmed, whisperRef.current);
-                    }
-                    setShow(false);
-                    window.setTimeout(() => {
-                      onClose?.();
-                      if (broadcast) {
-                        void getCurrentWindow().hide().catch(() => {});
-                      }
-                    }, 200);
+                const trimmed = (finalText || valueRef.current).trim();
+                if (trimmed) {
+                  if (broadcast) {
+                    void invoke('send_spoken_message', { message: trimmed }).catch(console.warn);
+                  } else {
+                    onSend?.(trimmed, whisperRef.current);
                   }
-                  setRecording(false);
-                  return '';
-                });
+                  setValue('');
+                  setShow(false);
+                  if (standalone) onClose?.();
+                  else window.setTimeout(() => {
+                    onClose?.();
+                    if (broadcast) {
+                      void getCurrentWindow().hide().catch(() => {});
+                    }
+                  }, 200);
+                }
+                setRecording(false);
               })();
             }, 150);
           }
           userStoppedRef.current = false;
         } else if (type === 'error') {
           userStoppedRef.current = true;
-          console.warn('ASR 错误:', e.payload.message);
+          const msg = e.payload.message || '语音识别出错';
+          console.warn('ASR 错误:', msg);
+          void emit('toast:show', { message: msg, type: 'error', duration: 15000, key: Date.now() });
         }
       });
       asrListenerResolveRef.current?.();
@@ -427,7 +477,7 @@ const InputDialog: React.FC<InputDialogProps> = ({
       unlisten?.();
       asrPartialRef.current = '';
     };
-  }, [recording, broadcast, onSend, onClose, polishAsrTail]);
+  }, [recording, broadcast, standalone, onSend, onClose, polishAsrTail]);
 
   // 用户手动停止录音后，对输入框中 ASR 追加的尾部文本做 LLM 润色
   // （静音超时自动停止由上方 stopped 分支在发送前润色，此处跳过）

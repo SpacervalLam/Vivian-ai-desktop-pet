@@ -160,8 +160,6 @@ pub struct CognitiveTickRunner {
     /// 上次 Observe 决策通过时间戳
     last_observe_at: Arc<Mutex<f64>>,
     observed_revision: Mutex<u64>,
-    /// Last thought request: event-driven, with a low-frequency fallback.
-    last_thought_at: Arc<Mutex<f64>>,
     /// 上次 Act 决策通过时间戳（60s 节流）
     last_act_at: Arc<Mutex<f64>>,
     /// 上次 pending conflict 仲裁时间戳（5 分钟节流，fire-and-forget）
@@ -181,7 +179,6 @@ impl Default for CognitiveTickRunner {
             last_think_at: Arc::new(Mutex::new(0.0)),
             last_observe_at: Arc::new(Mutex::new(0.0)),
             observed_revision: Mutex::new(0),
-            last_thought_at: Arc::new(Mutex::new(0.0)),
             last_act_at: Arc::new(Mutex::new(0.0)),
             last_conflict_arbitration_at: Arc::new(Mutex::new(0.0)),
         }
@@ -461,7 +458,9 @@ impl CognitiveTickRunner {
             }
         }
 
-        // ── current_thought 合成：事件驱动，稳定时低频兜底 ──
+        // ── current_thought 合成：纯事件驱动 ──
+        // 只响应真实的场景/对话/机会变化请求（request_thought_refresh），不再按时钟兜底轮询：
+        // 没有新素材时，上一条念头保留到下一次有意义的事件为止。
         // fire-and-forget：不阻塞认知循环，LLM 请求在后台完成
         // 受 enable_inner_monologue 开关控制（与内心独白共享同一滑块）
         {
@@ -480,31 +479,14 @@ impl CognitiveTickRunner {
                     brain.mind.claim_due_continuation(now as i64);
                 }
                 let refresh_requested = brain.mind.thought_refresh_requested();
-                let continuation_waiting = brain
-                    .mind
-                    .conversation_opportunities
-                    .read()
-                    .threads
-                    .continuation
-                    .has_pending();
-                let is_resting_brain = brain.mind.executive.active_intention().kind
-                    == crate::mind::BrainIntentionKind::RestAndRecover;
-                let mut last_thought = self.last_thought_at.lock();
-                let thought_dt = now - *last_thought;
-                if should_refresh_thought(
-                    thought_dt,
-                    refresh_requested,
-                    context.user_present && !is_resting_brain,
-                ) && (refresh_requested || !continuation_waiting)
-                    && can_think
+                if should_refresh_thought(refresh_requested)
+                    && can_think && brain.router.ambient_available()
                 {
                     let Some(permit) = crate::mind::conversation::ThoughtRefreshPermit::acquire(
                         &brain.mind.thought_refresh_in_flight,
                     ) else {
                         return decision;
                     };
-                    *last_thought = now;
-                    drop(last_thought);
                     // Only consume after admission. A rapid second user event remains pending.
                     brain.mind.consume_thought_refresh();
                     let mind = Arc::clone(&brain.mind);
@@ -836,12 +818,12 @@ impl CognitiveTickRunner {
     }
 }
 
-/// Keep thoughts fresh for meaningful events without paying for an unchanged scene each minute.
+/// current_thought 只在真实事件请求刷新时合成。
 ///
-/// 事件驱动优先；场景未变时只为兜底付费：用户在场 15 分钟一次，用户离开后 60 分钟一次。
-/// 想法更新的时效性由真实事件触发保证，不再依赖过高频的空转刷新。
-fn should_refresh_thought(elapsed: f64, requested: bool, user_present: bool) -> bool {
-    requested || elapsed >= if user_present { 900.0 } else { 3600.0 }
+/// 场景未变、时钟流逝都不再构成新素材：不再按 15/60 分钟兜底轮询，
+/// 上一条念头保留到下一次 `request_thought_refresh` 为止。
+fn should_refresh_thought(requested: bool) -> bool {
+    requested
 }
 
 #[cfg(test)]
@@ -849,15 +831,9 @@ mod thought_refresh_tests {
     use super::should_refresh_thought;
 
     #[test]
-    fn unchanged_scene_waits_but_a_new_event_does_not_wait_for_a_clock_slot() {
-        assert!(!should_refresh_thought(60.0, false, true));
-        assert!(!should_refresh_thought(899.0, false, true));
-        assert!(should_refresh_thought(1.0, true, true));
-        assert!(should_refresh_thought(89.0, true, true));
-        assert!(should_refresh_thought(900.0, false, true));
-        assert!(!should_refresh_thought(900.0, false, false));
-        assert!(!should_refresh_thought(3599.0, false, false));
-        assert!(should_refresh_thought(3600.0, false, false));
+    fn a_real_event_requests_refresh_and_an_unchanged_scene_waits_indefinitely() {
+        assert!(!should_refresh_thought(false));
+        assert!(should_refresh_thought(true));
     }
 }
 

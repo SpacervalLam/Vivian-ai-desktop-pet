@@ -20,6 +20,7 @@
 //! 5. 执行（带超时）
 //! 6. 结果预算、缓存写入与后置策略；所有结果均记录可观测性
 
+pub(crate) mod surface;
 pub mod access;
 pub mod approval;
 pub mod builtin;

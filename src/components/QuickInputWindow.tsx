@@ -9,16 +9,8 @@ interface InputConfig { character_id: string; broadcast: boolean; auto_voice: bo
 const BLUR_CLOSE_DELAY_MS = 120;
 const FOCUS_SETTLE_MS = 300;
 
-let inputFreezeTimer: number | null = null;
 let inputBlurTimer: number | null = null;
 let inputSessionSeq = 0;
-
-function cancelInputFreeze(): void {
-  if (inputFreezeTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
-    window.clearTimeout(inputFreezeTimer);
-  }
-  inputFreezeTimer = null;
-}
 
 function cancelInputBlur(): void {
   if (inputBlurTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
@@ -33,21 +25,13 @@ export default function QuickInputWindow() {
     inputSessionSeq += 1;
     cancelInputBlur();
     setConfig(null);
-    void getCurrentWindow().hide().catch(console.warn);
-    // Suspend the hidden WebView2 renderer shortly after hide to release idle RAM
-    // (`open_quick_input` thaws before re-showing).
-    cancelInputFreeze();
-    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-      inputFreezeTimer = window.setTimeout(() => {
-        inputFreezeTimer = null;
-        void invoke('freeze_window_webview', { label: 'input' }).catch(() => {});
-      }, 200);
-    }
+    // 每次重新呼出都从新 WebView 的 quick_input_ready 开始。
+    void getCurrentWindow().destroy().catch(console.warn);
   }, []);
   useEffect(() => {
     let disposed = false;
     let canDismiss = false;
-    // First open configures before show, reuse can focus before configure.
+    // Native focus can arrive before configure.
     // Require a stable foreground window before treating blur as dismissal.
     const checkFocus = (activating: boolean) => {
       const seq = ++inputSessionSeq;
@@ -66,7 +50,6 @@ export default function QuickInputWindow() {
       const configured = await listen<InputConfig>('quick_input:configure', event => {
         if (disposed) return;
         checkFocus(true);
-        cancelInputFreeze();
         setConfig(event.payload);
       });
       if (disposed) { configured(); return; }
@@ -93,7 +76,7 @@ export default function QuickInputWindow() {
     return () => { disposed = true; cancelInputBlur(); cleanups.forEach(cleanup => cleanup()); };
   }, [close]);
   if (!config) return null;
-  return <InputDialog key="spoken" standalone visible
+  return <InputDialog key="spoken" standalone visible focusRequest={config}
     characterId={config.character_id} broadcast autoStartVoice={config.auto_voice}
     onClose={close} />;
 }

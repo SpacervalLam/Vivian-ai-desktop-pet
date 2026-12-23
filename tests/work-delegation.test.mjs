@@ -63,11 +63,16 @@ const creationCode = (await transform(office.slice(creationStart, creationEnd).r
 const creationRequests = [], chosenSessions = [];
 const creationContext = {
   useCallback: callback => callback, creating: false, setCreating: () => {}, reasoningLevel: 'medium',
+  draftPermission: 'read_only', draftBranch: 'feature', sessionSelection: { current: 0 },
+  defaultWorkspace: 'G:/default', setTermTabs: () => {},
   invoke: async (command, args) => {
     creationRequests.push({ command, args });
     if (command === 'get_active_character') return { character_id: 'nana' };
     assert.equal(command, 'coding_new_session');
-    return { session_id: 'manual-nana-task', char_id: args.charId };
+    const source = args.workingDirectory;
+    const isolation = args.isolated ? { source, directory: 'G:/worktrees/demo', base: 'a01' } : undefined;
+    return { session_id: 'manual-nana-task', char_id: args.charId, permission: args.permission,
+      working_directory: isolation?.directory || source, isolation };
   },
   refreshSessions: async () => [], switchSession: session => chosenSessions.push(session),
   setDraftWorkspace: () => {},
@@ -81,6 +86,10 @@ assert.equal(creationRequests[1].args.charId, 'nana');
 assert.equal(creationRequests[1].args.workingDirectory, 'G:/work');
 assert.equal(creationRequests[1].args.reasoningLevel, 'medium');
 assert.equal(chosenSessions[0].session_id, 'manual-nana-task');
+assert.equal(creationRequests[1].args.permission, 'read_only');
+assert.equal(creationRequests[1].args.startBranch, undefined);
+await creationContext.createSessionInWorkspace('G:/work', true);
+assert.equal(creationRequests[3].args.startBranch, 'feature');
 console.log('Manual office creation uses the active companion for callback ownership.');
 
 // Companion follow-ups appear in the active office history without echoing local optimistic messages.

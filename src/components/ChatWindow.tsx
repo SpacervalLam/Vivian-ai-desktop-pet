@@ -24,7 +24,7 @@ import { stripActions } from '../utils/ActionText';
 import { routeAssistantMessage } from '../utils/chatMessageRouting';
 import { hasVisibleChatText, isVisibleChatMessage } from '../utils/chatMessageContent';
 import { analyzeScreen } from '../utils/companionScreenAnalyze';
-import { ArrowDown, ArrowUp, Cpu, Image as LucideImage, Info, NotebookPen, Search, Square, UserPlus, Users, ContactRound, X } from 'lucide-react';
+import { ArrowDown, Camera, Menu, Plus, SendHorizontal, Cpu, Image as LucideImage, Info, NotebookPen, Search, Square, UserPlus, Users, ContactRound, X } from 'lucide-react';
 import { assistantPanelTitle, isAssistantPanel } from './assistantPanels';
 import DynamicIsland from './DynamicIsland';
 import PhoneHomeScreen, { type PhoneNotification } from './PhoneHomeScreen';
@@ -37,7 +37,7 @@ import ChatPageTransition from './ChatPageTransition';
 import ChatPartnerModelSheet from './ChatPartnerModelSheet';
 import SnsManager, { snsPanelTitle, type SnsGroup, type SnsPanel, type SnsPerson } from './SnsManager';
 import SnsGroupChat from './SnsGroupChat';
-import { AiAvatar, ContactAvatar } from './chat/ChatAvatars';
+import { AiAvatar, ContactAvatar, UserAvatar } from './chat/ChatAvatars';
 import { Bubble, LinkageCard, imageCacheGet, type CardMessage, type ChatMessage, type ChatRole as Role } from './chat/ChatBubble';
 import CameraCapture from './chat/CameraCapture';
 import { escapeHtml as chatEscapeHtml, splitHighlightSegments } from './chat/chatMarkdown';
@@ -594,6 +594,7 @@ const ChatWindow: React.FC = () => {
     try { return JSON.parse(localStorage.getItem('vivian_chat_backgrounds') || '{}'); }
     catch { return {}; }
   });
+  const chatWallpaper = view === 'private' && privateCharId ? chatBackgrounds[privateCharId] : undefined;
   useEffect(() => {
     try { localStorage.setItem('vivian_char_remarks', JSON.stringify(charRemarks)); } catch { /* ignore */ }
   }, [charRemarks]);
@@ -1616,15 +1617,15 @@ const ChatWindow: React.FC = () => {
     return () => document.removeEventListener('mousedown', onDown);
   }, [bottomPanel]);
 
-  /** 动态测量底部输入浮坞高度（含多行输入、草稿图、表情/附件托盘），同步到消息列表 paddingBottom */
+  /** 动态测量输入栏高度（含多行输入、草稿图、表情/附件托盘），同步到消息列表 paddingBottom */
   const composerDockRef = useRef<HTMLDivElement>(null);
-  const [composerDockHeight, setComposerDockHeight] = useState(72);
+  const [composerDockHeight, setComposerDockHeight] = useState(62);
   useEffect(() => {
     if (view !== 'private' && view !== 'group') return;
     const el = composerDockRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const update = () => {
-      const next = Math.max(72, Math.ceil(el.getBoundingClientRect().height) + 12);
+      const next = Math.ceil(el.getBoundingClientRect().height) + 8;
       setComposerDockHeight((prev) => (prev === next ? prev : next));
     };
     update();
@@ -3598,7 +3599,6 @@ const ChatWindow: React.FC = () => {
     };
   }, [searchQuery]);
 
-
   return (
     <div ref={rootRef} className="chat-device" data-tauri-drag-region
       onPointerEnter={() => { cancelPendingLock(); deviceRectRef.current = null; setScreenAwake(true); }} onPointerLeave={() => {
@@ -3630,15 +3630,6 @@ const ChatWindow: React.FC = () => {
     }}
     >
       {mdStyles}
-      {/* iOS 26 Liquid Glass optical edge refraction lens filter (Chromium / WebView2) */}
-      <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute', pointerEvents: 'none' }}>
-        <defs>
-          <filter id="ios-liquid-glass-lens" x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-            <feImage href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22x%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%220%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22rgb(220%2C128%2C128)%22%2F%3E%3Cstop%20offset%3D%2216%25%22%20stop-color%3D%22rgb(128%2C128%2C128)%22%2F%3E%3Cstop%20offset%3D%2284%25%22%20stop-color%3D%22rgb(128%2C128%2C128)%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22rgb(36%2C128%2C128)%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22y%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22rgb(128%2C220%2C128)%22%2F%3E%3Cstop%20offset%3D%2222%25%22%20stop-color%3D%22rgb(128%2C128%2C128)%22%2F%3E%3Cstop%20offset%3D%2278%25%22%20stop-color%3D%22rgb(128%2C128%2C128)%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22rgb(128%2C36%2C128)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22rgb(128%2C128%2C128)%22%2F%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22url(%23x)%22%20style%3D%22mix-blend-mode%3Anormal%22%20opacity%3D%220.65%22%2F%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22url(%23y)%22%20opacity%3D%220.5%22%2F%3E%3C%2Fsvg%3E" preserveAspectRatio="none" result="lensMap" />
-            <feDisplacementMap in="SourceGraphic" in2="lensMap" scale="8" xChannelSelector="R" yChannelSelector="G" />
-          </filter>
-        </defs>
-      </svg>
       <div className="chat-phone-wallpaper" aria-hidden="true" />
       <div className="chat-phone-sleep-veil" aria-hidden="true" />
       <PhoneHomeScreen characterId={assistantTarget.character} awake={screenAwake} page={phonePage} visible={view === 'phone' || phonePage === 'lock' || !screenAwake} unread={totalUnread}
@@ -3809,7 +3800,7 @@ const ChatWindow: React.FC = () => {
         </div>
       </div>
 
-      {/* ===== 顶部下拉液态玻璃系统托盘 ===== */}
+
       <PhoneSystemTray
         open={trayOpen}
         pullProgress={trayPullProgress}
@@ -3829,7 +3820,7 @@ const ChatWindow: React.FC = () => {
         onScreen={() => { void analyzeScreen({ saved: t('chat.screen_saved'), copied: t('chat.screen_copied') }); }}
       />
 
-      <div className="chat-phone-app" hidden={view === 'phone'} {...{ inert: !screenAwake || phonePage === 'lock' ? '' : undefined }}>
+      <div className="chat-phone-app" data-view={view} hidden={view === 'phone'} {...{ inert: !screenAwake || phonePage === 'lock' ? '' : undefined }}>
       <ChatPageTransition
         pageKey={view === 'private' ? `private:${privateCharId}`
           : view === 'details' ? `details:${privateCharId}:${detailsSubView}`
@@ -3837,21 +3828,20 @@ const ChatWindow: React.FC = () => {
           : view === 'sns' && snsPanel ? `sns:${snsPanel.kind}:${snsPanel.id ?? 'new'}`
           : view}
         depth={view === 'home' ? 0 : view === 'details' ? (detailsSubView === 'search' ? 3 : 2) : 1}
-        contentClassName={(view === 'private' || view === 'group')
-          ? `is-immersive-chat${view === 'private' && chatBackgrounds[privateCharId ?? ''] ? ' has-custom-wallpaper' : ''}`
-          : undefined}
-        contentStyle={view === 'private' && chatBackgrounds[privateCharId ?? '']
-          ? { background: `url("${convertFileSrc(chatBackgrounds[privateCharId!])}") center / cover no-repeat, var(--wx-bg)` }
-          : undefined}
+        contentClassName={composerVisible ? `is-chat-room${chatWallpaper ? ' has-custom-wallpaper' : ''}` : undefined}
+        contentStyle={composerVisible ? {
+          '--chat-dock-inset': `${composerDockHeight}px`,
+          '--chat-wallpaper': chatWallpaper ? `url("${convertFileSrc(chatWallpaper)}")` : undefined,
+        } as React.CSSProperties : undefined}
       >
-      {/* ===== 第二行：iOS 26 独立悬浮液态玻璃导航液滴（三栏 Grid 防重叠） ===== */}
+      {/* ===== 第二行：应用导航栏 ===== */}
       <div className="chat-app-navigation" style={{
         flexShrink: 0, userSelect: 'none',
       }}>
-        {/* 左：独立悬浮玻璃返回液滴（有未读时自动延展为药丸） */}
+
         <button
           type="button"
-          className={`ios-glass-orb${view !== 'home' && totalUnread > 0 ? ' has-badge' : ''}`}
+          className={`chat-icon-button${view !== 'home' && totalUnread > 0 ? ' has-badge' : ''}`}
           onClick={() => {
             if (view === 'home' || view === 'assistant') { setActiveSnsGroup(null); setView('phone'); }
             else if (view === 'sns') closeSnsPanel();
@@ -3877,24 +3867,15 @@ const ChatWindow: React.FC = () => {
           )}
         </button>
 
-        {/* 中：独立悬浮液态玻璃标题/联系人胶囊 */}
-        <div
-          className={`ios-glass-pill ios-glass-title-pill${view === 'private' && privateCharId ? ' has-avatar' : ''}`}
-        >
-          {view === 'private' && privateCharId && (
-            <AiAvatar size={28} characterId={privateCharId} />
-          )}
-          <div className="ios-glass-title-copy">
+
+        <div className="chat-title">
+          <div className="chat-title-copy">
             <span style={{
-              fontSize: view === 'private' ? 14.5 : 16,
+              fontSize: view === 'home' ? 23 : 17,
               fontWeight: 650,
               letterSpacing: -0.2,
               lineHeight: 1.2,
               color: 'var(--wx-text)',
-              maxWidth: '100%',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
             }}>
               {view === 'home' ? 'LINE'
                 : view === 'sns' && snsPanel ? snsPanelTitle(snsPanel, t)
@@ -3911,12 +3892,18 @@ const ChatWindow: React.FC = () => {
           </div>
         </div>
 
-        {/* 右：独立悬浮玻璃三点圆钮 */}
+
         {(view === 'private' || view === 'home') && (
-          <div ref={headerMenuRef} style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+          <div ref={headerMenuRef} className="chat-nav-actions">
+            {view === 'home' ? <UserAvatar size={28} /> : (
+              <button type="button" className="chat-icon-button" title={t('chat.search_placeholder')}
+                onClick={() => { setDetailsSearchQuery(''); setDetailsSubView('search'); setView('details'); }}>
+                <Search size={21} />
+              </button>
+            )}
             <button
               type="button"
-              className="ios-glass-orb"
+              className="chat-icon-button"
               onClick={() => {
                 if (view === 'home') setHeaderMenuOpen((open) => !open);
                 else if (isChatPartner(privateCharId)) setHeaderMenuOpen((open) => !open);
@@ -3928,25 +3915,11 @@ const ChatWindow: React.FC = () => {
               aria-expanded={(view === 'home' || isChatPartner(privateCharId)) ? headerMenuOpen : undefined}
               style={{ border: 'none' }}
             >
-              <svg width="20" height="20" viewBox="0 0 24 24">
-                <circle cx="6" cy="12" r="1.8" fill="currentColor" />
-                <circle cx="12" cy="12" r="1.8" fill="currentColor" />
-                <circle cx="18" cy="12" r="1.8" fill="currentColor" />
-              </svg>
+              {view === 'home' ? <Plus size={25} /> : <Menu size={22} />}
             </button>
 
-            {/* 深色半透明面板，贴着按钮右下角（与截图里的微信一致）。
-                点外部或 Esc 关闭，见上面的 document 监听。 */}
             {headerMenuOpen && (view === 'home' || (view === 'private' && isChatPartner(privateCharId))) && (
-              <div role="menu" className="chat-app-menu" style={{
-                position: 'absolute', top: '100%', right: 0, marginTop: 6,
-                zIndex: 300, minWidth: 158, padding: 5,
-                borderRadius: 12,
-                background: 'var(--wx-menu-bg)',
-                backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)',
-                border: '1px solid var(--wx-border)',
-                boxShadow: '0 12px 32px var(--wx-menu-shadow)',
-              }}>
+              <div role="menu" className="chat-app-menu">
                 {(view === 'home' ? headerTools : partnerMenuItems).map(({ id, Icon, label, run }) => (
                   <button
                     key={id}
@@ -3954,7 +3927,7 @@ const ChatWindow: React.FC = () => {
                     onClick={() => { setHeaderMenuOpen(false); run(); }}
                     style={{
                       display: 'flex', alignItems: 'center', gap: 11, width: '100%',
-                      padding: '10px 12px', border: 'none', borderRadius: 8,
+                      border: 'none',
                       background: 'transparent', color: 'var(--wx-text)',
                       fontSize: 14.5, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
                       transition: 'background 0.15s ease',
@@ -3970,7 +3943,7 @@ const ChatWindow: React.FC = () => {
             )}
           </div>
         )}
-        {view !== 'private' && view !== 'home' && <div style={{ width: 42 }} aria-hidden="true" />}
+        {view !== 'private' && view !== 'home' && <div aria-hidden="true" />}
       </div>
 
       {view === 'assistant' && <React.Suspense fallback={<div role="status" style={{ padding: 24, color: 'var(--wx-text-secondary)' }}>{t('chat.loading_more')}</div>}>
@@ -4243,7 +4216,7 @@ const ChatWindow: React.FC = () => {
                           {timeText && (
                             <span style={{
                               fontSize: 11.5,
-                              color: unread > 0 ? 'var(--wx-accent)' : 'var(--wx-text-tertiary)',
+                              color: 'var(--wx-text-tertiary)',
                               fontWeight: unread > 0 ? 600 : 400,
                               fontVariantNumeric: 'tabular-nums',
                               flexShrink: 0,
@@ -4281,18 +4254,12 @@ const ChatWindow: React.FC = () => {
         </>
       )}
 
-      {/* ===== Private 视图：沉浸式全屏透底私聊消息流 ===== */}
+      {/* ===== Private 视图：私聊消息流 ===== */}
       {view === 'private' && (
         <div
           ref={listRef}
           className="vivian-scroll"
           onScroll={handleScroll}
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: `64px 14px ${composerDockHeight}px`,
-            background: 'transparent',
-          }}
         >
           {initialLoading ? (
             <div className="chat-history-banner" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: 'var(--wx-icon)', fontSize: 13, marginTop: 40 }}>
@@ -4328,18 +4295,7 @@ const ChatWindow: React.FC = () => {
                       }}
                     >
                       {item.kind === 'time' ? (
-                        <div style={{ display: 'flex', justifyContent: 'center', margin: '12px 0' }}>
-                          <span style={{
-                            background: 'color-mix(in srgb, var(--wx-bg-active) 76%, transparent)',
-                            backdropFilter: 'blur(10px)',
-                            WebkitBackdropFilter: 'blur(10px)',
-                            color: 'var(--wx-text-secondary)',
-                            fontSize: 11,
-                            fontWeight: 500,
-                            padding: '3px 11px',
-                            borderRadius: 999,
-                          }}>{item.text}</span>
-                        </div>
+                        <div className="chat-time-separator"><span>{item.text}</span></div>
                       ) : item.kind === 'msg' ? (
                         <Bubble
                           message={item.msg}
@@ -4676,18 +4632,12 @@ const ChatWindow: React.FC = () => {
         </div>
       )}
 
-      {/* ===== Group 视图：沉浸式群聊消息列表（虚拟滚动 + 连续消息分组） ===== */}
+      {/* ===== Group 视图：群聊消息列表（虚拟滚动 + 连续消息分组） ===== */}
       {view === 'group' && (
         <div
           ref={groupListRef}
           className="vivian-scroll"
           onScroll={handleGroupScroll}
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: `64px 14px ${composerDockHeight}px`,
-            background: 'transparent',
-          }}
         >
           {groupMessages.length === 0 && !groupStreaming && (
             <div style={{ height: 1 }} />
@@ -4710,18 +4660,7 @@ const ChatWindow: React.FC = () => {
                   }}
                 >
                   {item.kind === 'time' ? (
-                    <div style={{ display: 'flex', justifyContent: 'center', margin: '12px 0' }}>
-                      <span style={{
-                        background: 'color-mix(in srgb, var(--wx-bg-active) 76%, transparent)',
-                        backdropFilter: 'blur(10px)',
-                        WebkitBackdropFilter: 'blur(10px)',
-                        color: 'var(--wx-text-secondary)',
-                        fontSize: 11,
-                        fontWeight: 500,
-                        padding: '3px 11px',
-                        borderRadius: 999,
-                      }}>{item.text}</span>
-                    </div>
+                    <div className="chat-time-separator"><span>{item.text}</span></div>
                   ) : item.kind === 'msg' ? (
                     <Bubble
                       message={item.msg}
@@ -4740,7 +4679,7 @@ const ChatWindow: React.FC = () => {
         </div>
       )}
 
-      {/* ===== 底部输入浮坞（悬浮回底胶囊 + 单层液态玻璃输入胶囊 + 独立表情/附件托盘） ===== */}
+
       {(view === 'private' || view === 'group') && (
         <div ref={composerDockRef} className="chat-composer-dock">
           {((view === 'private' && (showScrollBottom || unseenBelowCount > 0)) || (view === 'group' && groupShowScrollBottom)) && (
@@ -4771,7 +4710,7 @@ const ChatWindow: React.FC = () => {
             <div className="chat-composer-row">
               {/* @ 提及上拉菜单（仅群聊视图） */}
               {view === 'group' && mentionState.active && mentionList.length > 0 && (
-                <div className="ios-glass-pill" style={{
+                <div className="chat-mention-menu" style={{
                   position: 'absolute',
                   bottom: '100%',
                   left: 0,
@@ -4806,19 +4745,16 @@ const ChatWindow: React.FC = () => {
                 </div>
               )}
 
-              {/* 左：独立悬浮液态玻璃 '+' 圆钮（官方 iOS 26 Messages 布局） */}
+
               <div ref={bottomPanelTriggersRef} style={{ display: 'contents' }}>
                 {view === 'private' && (
                   <button
                     type="button"
                     data-bottom-panel-trigger="1"
-                    className="ios-glass-orb"
+                    className="chat-icon-button"
                     onClick={() => togglePanel('media')}
                     title={t('chat.btn_media')}
                     aria-pressed={bottomPanel === 'media'}
-                    style={{
-                      color: bottomPanel === 'media' ? 'var(--wx-accent)' : 'var(--ios-label)',
-                    }}
                   >
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                       <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
@@ -4827,8 +4763,14 @@ const ChatWindow: React.FC = () => {
                 )}
               </div>
 
-              {/* 右：独立悬浮液态玻璃输入胶囊（无多余内嵌边框） */}
-              <div className="ios-glass-pill chat-composer-pill">
+
+              {view === 'private' && !input && !draftImages.length && !voiceRecording && !recording && (
+                <div className="chat-quick-media">
+                  <button type="button" className="chat-icon-button" onClick={handleCapturePhoto} title={t('chat.capture_photo_entry')}><Camera size={23} /></button>
+                  <button type="button" className="chat-icon-button" onClick={handleSendImage} title={t('chat.send_image_entry')}><LucideImage size={22} /></button>
+                </div>
+              )}
+              <div className="chat-composer-pill">
                 {draftImages.length > 0 && (
                   <div style={{
                     display: 'flex', gap: 8, padding: '7px 6px 4px 0',
@@ -4971,7 +4913,7 @@ const ChatWindow: React.FC = () => {
                       aria-label={t('chat.sns_send', { defaultValue: '发送' })}
                       onClick={() => void handleSend()}
                     >
-                      <ArrowUp size={17} strokeWidth={2.6} />
+                      <SendHorizontal size={22} fill="currentColor" />
                     </button>
                   ) : ((view === 'private' && privateTyping) || (view === 'group' && groupStreaming)) ? (
                     <button
@@ -5009,7 +4951,7 @@ const ChatWindow: React.FC = () => {
             </div>
           </div>
 
-          {/* 独立液态玻璃底部面板（不拉伸输入胶囊） */}
+
           <div ref={bottomPanelDrawerRef}>
             {bottomPanel === 'emoji' && (
               <div className="chat-bottom-tray">
@@ -5072,14 +5014,7 @@ const ChatWindow: React.FC = () => {
 
             {view === 'private' && bottomPanel === 'media' && (
               <div className="chat-bottom-tray">
-                <div style={{
-                  padding: '18px 14px',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-                  gap: 10,
-                  alignContent: 'center',
-                  justifyItems: 'center',
-                }}>
+                <div className="chat-media-actions">
                   <button
                     type="button"
                     onClick={() => { setBottomPanel('none'); void toggleRecording(); }}

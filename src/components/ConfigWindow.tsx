@@ -1,3 +1,4 @@
+import { RoutingMatrix } from './settings/RoutingMatrix';
 import { useGlobalTheme } from '../hooks/useGlobalTheme';
 import { usePhoneWallpaper } from '../hooks/usePhoneWallpaper';
 import { useSpringGlider } from '../hooks/useSpringGlider';
@@ -5,14 +6,15 @@ import ResourceLibrarySettings from './settings/ResourceLibrarySettings';
 import CharacterPackageSettings from './settings/CharacterPackageSettings';
 import { QuicRelayField } from './settings/QuicRelayField';
 import { TextField, BrowseTextField, SelectField, NumberField, SliderField, ToggleField, SegmentedControl, subsectionTitleStyle, fieldStyle, labelStyle, inputStyle, sectionTitleStyle } from './settings/SettingsFields';
-import { ROUTING_TASKS, ROUTING_TIERS, NON_LLM_TASKS, normalizeEmbeddingEndpoint, presetMatches, useProviderPresets, needsSecretFor, needsAppIdFor, ProviderSelector, WorkModelProviderSelector, type ConfigValue, type ConfigObject, type EmbeddingProviderPreset } from './settings/ModelSettings';
+import { ROUTING_TASKS, ROUTING_TIERS, normalizeEmbeddingEndpoint, presetMatches, useProviderPresets, needsSecretFor, needsAppIdFor, ProviderSelector, WorkModelProviderSelector, type ConfigValue, type ConfigObject, type EmbeddingProviderPreset } from './settings/ModelSettings';
 export { PROVIDER_PRESETS, invalidateProviderPresetsCache } from './settings/ModelSettings';
 import StickerSettings from './stickers/StickerSettings';
 import ProviderSamplingFields from './settings/ProviderSamplingFields';
 import ReasoningPrefField, { type ReasoningPref } from './settings/ReasoningConfigField';
 import LlmProbeResults from './settings/LlmProbeResults';
 import ProviderPresetUpdater from './settings/ProviderPresetUpdater';
-import { runProbeBatch, type ProbeResult } from './settings/llmProbe';
+import { ModelCompatibility } from './settings/ModelCompatibility';
+import { probeIdentity, probeParams, runProbeBatch, type ProbeResult } from './settings/llmProbe';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
@@ -37,7 +39,7 @@ import type { FishSpeechServiceState, GptSoVitsServiceState, OllamaServiceState,
 import PluginsPanel from './plugins/PluginsPanel';
 import ConnectionsPanel from './ConnectionsPanel';
 import TokenUsagePanel from './TokenUsagePanel';
-import { Search, X, Minus, Trash2, Sparkles, ExternalLink, Activity, Download, Upload, RotateCcw, HelpCircle, Check, ChevronRight, Image as ImageIcon } from 'lucide-react';
+import { Search, X, Minus, Trash2, Sparkles, ExternalLink, Activity, Download, Upload, RotateCcw, HelpCircle, Check, ChevronRight, Image as ImageIcon, Loader2 } from 'lucide-react';
 import { settingsPages as tabs, settingsGroups, settingsCopy, findSettingsPages, type SettingsPageKey as TabKey } from './settings/navigation';
 import SettingsSections from './settings/SettingsSections';
 import SchemaSettings from './settings/SchemaSettings';
@@ -224,7 +226,22 @@ const OLLAMA_MODEL_DIMS: Record<string, number> = {
  * 改为展示锁定徽标——它们是工作智能体的只读基座工具，禁用后任何编程任务
  * 都会立即失败，故不允许关闭。
  */
+type SettingsTool = {
+    name: string;
+    description: string;
+    category: string;
+    is_custom: boolean;
+    scope: 'companion' | 'work' | 'both';
+    companion_locked: boolean;
+    work_locked: boolean;
+    risk: string;
+    disabled_keys?: Record<'companion' | 'work', string[]>;
+    companion_policy?: Record<string, 'allow' | 'ask' | 'deny'>;
+};
+
 const ToolSwitchCard: React.FC<{
+  permissionLabel: string;
+  restricted: boolean;
   name: string;
   description: string;
   categoryLabel: string;
@@ -234,7 +251,7 @@ const ToolSwitchCard: React.FC<{
   onToggle: () => void;
   locked?: boolean;
   lockedLabel?: string;
-}> = ({ name, description, categoryLabel, enabled, custom, customBadge, onToggle, locked, lockedLabel }) => (
+}> = ({ name, description, categoryLabel, enabled, custom, customBadge, onToggle, locked, lockedLabel, permissionLabel, restricted }) => (
   <div
     className="settings-tool-card"
     style={{
@@ -308,6 +325,9 @@ const ToolSwitchCard: React.FC<{
           </span>
         )}
       </div>
+      <div style={{ fontSize: 11, marginTop: 5, color: restricted ? 'var(--panel-danger)' : 'var(--panel-text-secondary)' }}>
+        {permissionLabel}
+      </div>
       <div
         title={description}
         style={{
@@ -348,6 +368,7 @@ const ToolSwitchCard: React.FC<{
         role="switch"
         className="settings-toggle-switch"
         aria-checked={enabled}
+        aria-label={name}
         onClick={onToggle}
       >
         <span className="settings-toggle-thumb" />
@@ -1030,15 +1051,8 @@ const ConfigWindow: React.FC = () => {
   // 工具页签：全部注册工具清单（后端 list_tools）。
   // scope 由后端单一真相源推导（companion / work / both），决定卡片归入哪一侧；
   // locked 标记该侧不可禁用的基座工具（如工作侧 read_file）。
-  const [toolList, setToolList] = useState<Array<{
-    name: string;
-    description: string;
-    category: string;
-    is_custom: boolean;
-    scope: 'companion' | 'work' | 'both';
-    companion_locked: boolean;
-    work_locked: boolean;
-  }>>([]);
+  const [toolList, setToolList] = useState<SettingsTool[]>([]);
+  const [toolFilter, setToolFilter] = useState('all');
   // 工具页签当前查看的智能体侧别（陪伴侧 / 工作侧开关互相独立）
   const [toolSideTab, setToolSideTab] = useState<'companion' | 'work'>('companion');
   // 工具开关卡片的搜索过滤词
@@ -2009,15 +2023,7 @@ const ConfigWindow: React.FC = () => {
   // （MCP server 列表已随「外部连接」页迁走，由 ConnectionsPanel 自行加载）
   useEffect(() => {
     if (activeTab === 'tools') {
-      invoke<{ tools: Array<{
-        name: string;
-        description: string;
-        category: string;
-        is_custom: boolean;
-        scope: 'companion' | 'work' | 'both';
-        companion_locked: boolean;
-        work_locked: boolean;
-      }> }>('list_tools')
+      invoke<{ tools: SettingsTool[] }>('list_tools')
         .then((res) => setToolList(res?.tools ?? []))
         .catch(() => { /* 忽略 */ });
     }
@@ -2464,7 +2470,7 @@ const ConfigWindow: React.FC = () => {
   /** 连通性探测与用量归因的统一目标清单：先档位，再按任务覆盖。 */
   const routeTargets = () => [
     ...ROUTING_TIERS.map((tier) => ({
-      prefix: `routing_tiers.${tier.tierType}`, key: tier.tierType, labelKey: tier.labelKey,
+      prefix: `routing_tiers.${tier.tierType}`, key: `tier:${tier.tierType}`, labelKey: tier.labelKey,
     })),
     ...ROUTING_TASKS.map((task) => ({
       prefix: `routing_matrix.${task.taskType}`, key: task.taskType, labelKey: task.labelKey,
@@ -2508,7 +2514,7 @@ const ConfigWindow: React.FC = () => {
         sendTemperature: (get(`${prefix}.send_temperature`, get('ai.send_temperature', true)) ?? get('ai.send_temperature', true)) as boolean,
         sendMaxTokens: (get(`${prefix}.send_max_tokens`, get('ai.send_max_tokens', true)) ?? get('ai.send_max_tokens', true)) as boolean,
         key,
-        label: formatTaskLabel(t, key, labelKey),
+        label: key.startsWith('tier:') ? t(labelKey) : `${t('config.routing_override')} · ${formatTaskLabel(t, key, labelKey)}`,
         providerType: s(`${prefix}.provider_type`) || 'openai',
         model: s(`${prefix}.model`).trim(),
         apiKey: s(`${prefix}.api_key`).trim(),
@@ -2531,12 +2537,7 @@ const ConfigWindow: React.FC = () => {
       await runProbeBatch(targets, async (tg) => {
         const res = await invoke<{
           success: boolean; elapsed_ms: number; error: string | null; error_kind?: string; reply: string | null;
-        }>('test_llm_route', { params: {
-          provider_type: tg.providerType, model: tg.model, api_key: tg.apiKey,
-          reasoning: tg.reasoning, reasoning_overrides: tg.reasoningOverrides,
-          send_temperature: tg.sendTemperature, send_max_tokens: tg.sendMaxTokens,
-          endpoint: tg.endpoint, api_secret: tg.apiSecret, app_id: tg.appId,
-        } });
+        }>('test_llm_route', { params: probeParams(tg) });
         if (res.success) {
           return { state: 'ok', elapsedMs: res.elapsed_ms, reply: res.reply ?? undefined };
         }
@@ -3466,30 +3467,6 @@ const ConfigWindow: React.FC = () => {
         );
       case 'routing': {
         // 档位与任务覆盖共用同一张字段表：只有配置前缀不同。
-        const routeBadge = (modelText: string, status?: 'ok' | 'error', fallbackText?: string) => {
-          if (!modelText) {
-            return fallbackText
-              ? <span style={{ fontSize: 12, color: 'var(--panel-text-quaternary)' }}>{fallbackText}</span>
-              : undefined;
-          }
-          return (
-            <span
-              style={{
-                fontSize: 12,
-                fontWeight: 500,
-                color: status === 'error' ? '#F44336' : status === 'ok' ? '#4CAF50' : undefined,
-              }}
-              title={modelText}
-            >
-              {modelText}
-            </span>
-          );
-        };
-        const statusOf = (taskTypes: string[]) => {
-          if (taskTypes.some((key) => routeStatus[key] === 'error')) return 'error' as const;
-          if (taskTypes.some((key) => routeStatus[key] === 'ok')) return 'ok' as const;
-          return undefined;
-        };
         const routeFields = (prefix: string) => (
           <>
             <ProviderSelector pathPrefix={prefix} get={get} setNested={setNested} t={t} />
@@ -3512,6 +3489,13 @@ const ConfigWindow: React.FC = () => {
               onOverridesChange={v => setNested(`${prefix}.reasoning_overrides`, v as ConfigValue)} t={t}/>
           </>
         );
+        const probeTargets = collectLlmTestTargets();
+        const uniqueConnections = new Set<string>();
+        let skippedTargetCount = 0;
+        for (const tg of probeTargets) {
+          if (!tg.model || !tg.endpoint) skippedTargetCount += 1;
+          else uniqueConnections.add(probeIdentity(tg));
+        }
         return (
           <>
             <div style={{ ...sectionTitleStyle, marginTop: 28 }}>{t('config.section_routing')}</div>
@@ -3523,113 +3507,52 @@ const ConfigWindow: React.FC = () => {
               value={get('enable_routing_matrix', false)}
               onChange={(v) => setNested('enable_routing_matrix', v)}
             />
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '14px 0' }}>
+            <div className="llm-probe-toolbar">
+              <div className="llm-probe-toolbar-info">
+                <span className="llm-probe-toolbar-icon" aria-hidden="true">
+                  <Activity size={16} />
+                </span>
+                <div className="llm-probe-toolbar-copy">
+                  <strong>{t('config.llm_probe_toolbar_title')}</strong>
+                  <span>
+                    {t('config.llm_probe_ready_hint', {
+                      targets: probeTargets.length,
+                      connections: uniqueConnections.size,
+                      skipped: skippedTargetCount,
+                    })}
+                  </span>
+                </div>
+              </div>
               <button
+                type="button"
+                className="llm-probe-trigger"
                 onClick={handleTestLlmRoutes}
                 disabled={llmTesting}
-                style={{
-                  padding: '9px 18px',
-                  border: 'none',
-                  background: llmTesting ? 'var(--panel-toggle-off)' : 'var(--panel-accent)',
-                  color: 'var(--panel-selected-text)',
-                  borderRadius: 12,
-                  fontSize: 13,
-                  fontWeight: 600,
-                  fontFamily: 'inherit',
-                  cursor: llmTesting ? 'not-allowed' : 'pointer',
-                  opacity: llmTesting ? 0.7 : 1,
-                  whiteSpace: 'nowrap',
-                  transition: 'background 0.2s ease',
-                  boxShadow: llmTesting ? 'none' : 'var(--panel-shadow-subtle)',
-                }}
               >
-                {llmTesting ? t('config.llm_test_testing') : t('config.llm_test_btn')}
+                {llmTesting && (
+                  <Loader2 size={13} className="llm-probe-spin" aria-hidden="true" />
+                )}
+                <span>{llmTesting ? t('config.llm_test_testing') : t('config.llm_test_btn')}</span>
               </button>
             </div>
             {Object.keys(llmTestResults).length > 0 && (
-              <LlmProbeResults targets={collectLlmTestTargets()} results={llmTestResults} testing={llmTesting} />
+              <LlmProbeResults
+                targets={probeTargets}
+                results={llmTestResults}
+                testing={llmTesting}
+                onClear={() => setLlmTestResults({})}
+                onRerun={handleTestLlmRoutes}
+              />
             )}
-            <div style={{ ...subsectionTitleStyle, marginTop: 22 }}>{t('config.routing_tiers_title')}</div>
-            <div style={{ fontSize: 12, color: 'var(--panel-text-tertiary)', marginBottom: 10 }}>
-              {t('config.routing_tiers_description')}
-            </div>
-            {ROUTING_TIERS.map((tier) => {
-              const prefix = `routing_tiers.${tier.tierType}`;
-              const modelText = String(get(`${prefix}.model`, '') ?? '').trim();
-              return (
-                <CollapsibleSection
-                  key={tier.tierType}
-                  title={t(tier.labelKey)}
-                  subtitle={t(tier.helpKey)}
-                  defaultOpen={false}
-                  titleAccessory={routeBadge(
-                    modelText,
-                    statusOf(ROUTING_TASKS.filter((task) => task.tier === tier.tierType).map((task) => task.taskType)),
-                  )}
-                >
-                  {routeFields(prefix)}
-                </CollapsibleSection>
-              );
-            })}
-
-            <div style={{ ...subsectionTitleStyle, marginTop: 22 }}>{t('config.routing_tasks_title')}</div>
-            <div style={{ fontSize: 12, color: 'var(--panel-text-tertiary)', marginBottom: 10 }}>
-              {t('config.routing_tasks_description')}
-            </div>
-            {[...new Set(ROUTING_TASKS.map((task) => task.groupKey))].map((groupKey) => (
-              <details className="settings-routing-group" key={groupKey}>
-                <summary>
-                  <span>{t(groupKey)}</span>
-                  <span className="settings-routing-group-count">{ROUTING_TASKS.filter((task) => task.groupKey === groupKey).length}</span>
-                </summary>
-                <div className="settings-routing-group-body">
-                  {ROUTING_TASKS.filter((task) => task.groupKey === groupKey).map((task) => {
-                    const prefix = `routing_matrix.${task.taskType}`;
-                    const modelText = String(get(`${prefix}.model`, '') ?? '').trim();
-                    const tierLabel = ROUTING_TIERS.find((tier) => tier.tierType === task.tier);
-                    return (
-                      <CollapsibleSection
-                        key={task.taskType}
-                        title={formatTaskLabel(t, task.taskType, task.labelKey)}
-                        subtitle={t(task.helpKey)}
-                        defaultOpen={false}
-                        titleAccessory={routeBadge(
-                          modelText,
-                          routeStatus[task.taskType] as 'ok' | 'error' | undefined,
-                          tierLabel ? `${t('config.routing_inherits')} ${t(tierLabel.labelKey)}` : '',
-                        )}
-                      >
-                        {routeFields(prefix)}
-                      </CollapsibleSection>
-                    );
-                  })}
-                </div>
-              </details>
-            ))}
-
-            {NON_LLM_TASKS.map((task) => {
-              const prefix = `routing_matrix.${task.taskType}`;
-              const modelText = String(get(`${prefix}.model`, '') ?? '').trim();
-              return (
-                <details className="settings-routing-group" key={task.taskType}>
-                  <summary>
-                    <span>{t(task.labelKey)}</span>
-                    <span className="settings-routing-group-count">1</span>
-                  </summary>
-                  <div className="settings-routing-group-body">
-                <CollapsibleSection
-                  title={t(task.labelKey)}
-                  subtitle={t(task.helpKey)}
-                  defaultOpen={false}
-                  titleAccessory={routeBadge(modelText, routeStatus[task.taskType] as 'ok' | 'error' | undefined)}
-                >
-                  {routeFields(prefix)}
-                </CollapsibleSection>
-                  </div>
-                </details>
-              );
-            })}
-
+            <ModelCompatibility targets={probeTargets} testing={llmTesting} />
+            <RoutingMatrix
+              t={t}
+              enabled={get('enable_routing_matrix', false)}
+              read={(path) => String(get(path, '')).trim()}
+              activeWork={workModels.find(model => model.id === workModelsActiveId)}
+              status={routeStatus}
+              fields={routeFields}
+            />
           </>
         );
       }
@@ -3824,6 +3747,22 @@ const ConfigWindow: React.FC = () => {
               onChange={(v) => setNested('tools.enable_native_function_calling', v)}
             />
 
+            <div style={{ ...sectionTitleStyle, marginTop: 28 }}>{t('config.section_tools_permission')}</div>
+            <SelectField
+              label={t('config.field_tool_access_level')}
+              value={get('tools.access_level', 'fs-write')}
+              onChange={(v) => setNested('tools.access_level', v)}
+              options={[
+                { value: 'read-only', label: t('config.access_level_readonly') },
+                { value: 'fs-read', label: t('config.access_level_fsread') },
+                { value: 'fs-write', label: t('config.access_level_fswrite') },
+                { value: 'full-control', label: t('config.access_level_fullcontrol') },
+              ]}
+            />
+            <div style={{ fontSize: 11, color: 'var(--panel-text-tertiary)', marginTop: -10, marginBottom: 14, lineHeight: 1.5 }}>
+              {t('config.field_tool_access_level_help')}
+            </div>
+
             <div style={{ ...sectionTitleStyle, marginTop: 28 }}>{t('config.section_tools_switches')}</div>
             <div style={{ fontSize: 11, color: 'var(--panel-text-tertiary)', marginBottom: 12, lineHeight: 1.5 }}>
               {t('config.tools_switches_help')}
@@ -3843,14 +3782,25 @@ const ConfigWindow: React.FC = () => {
                 const disabledSet = new Set((get(`tools.disabled_tools.${side}`, []) as string[]));
                 const isLocked = (tl: { companion_locked: boolean; work_locked: boolean }) =>
                   side === 'companion' ? tl.companion_locked : tl.work_locked;
+                const access = get('tools.access_level', 'fs-write') as string;
+                const policy = (tl: SettingsTool) => side === 'work' ? 'session' : tl.companion_policy?.[access] ?? 'session';
+                const policyLabel = (tl: SettingsTool) => {
+                  const base = policy(tl);
+                  if (base === 'ask' && ['fs-write', 'full-control'].includes(access)
+                    && ['manage_todo', 'media_control', 'manage_scheduled'].includes(tl.name)) return 'mixed';
+                  return base;
+                };
+                const keys = (tl: SettingsTool) => [tl.name, ...(tl.disabled_keys?.[side] ?? [])];
+                const isEnabled = (tl: SettingsTool) => isLocked(tl) || !keys(tl).some(key => disabledSet.has(key));
+                const riskLabel = (tl: SettingsTool) => t(`config.tool_risk_${tl.risk}`, { defaultValue: tl.risk });
                 const kw = toolSearch.trim().toLowerCase();
-                const match = (tl: { name: string; description: string }) =>
-                  !kw ||
-                  tl.name.toLowerCase().includes(kw) ||
-                  (tl.description ?? '').toLowerCase().includes(kw);
-                const filtered = sideTools.filter(match);
-                // 锁定工具恒为启用，计入"已启用"分子
-                const enabledCount = filtered.filter((tl) => isLocked(tl) || !disabledSet.has(tl.name)).length;
+                const filtered = sideTools.filter(tl => {
+                  if (toolFilter === 'disabled' && isEnabled(tl)) return false;
+                  if (toolFilter === 'enabled' && !isEnabled(tl)) return false;
+                  if (['ask', 'deny'].includes(toolFilter) && (!isEnabled(tl) || policy(tl) !== toolFilter)) return false;
+                  return !kw || [tl.name, tl.description, riskLabel(tl)].some(text => text?.toLowerCase().includes(kw));
+                });
+                const enabledCount = filtered.filter(isEnabled).length;
 
                 // 工具按类型归类，固定顺序展示
                 const CATEGORY_ORDER = ['file', 'web', 'system', 'memory', 'media', 'pet', 'mcp'];
@@ -3862,13 +3812,15 @@ const ConfigWindow: React.FC = () => {
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                     {tools.map((tl) => {
                       const locked = isLocked(tl);
-                      const enabled = locked || !disabledSet.has(tl.name);
+                      const enabled = isEnabled(tl);
                       return (
                         <ToolSwitchCard
                           key={tl.name}
                           name={tl.name}
                           description={tl.description}
                           categoryLabel={t(`config.tool_cat_${tl.category}`)}
+                          permissionLabel={`${riskLabel(tl)} · ${t(`config.tool_policy_${enabled ? policyLabel(tl) : 'disabled'}`)}`}
+                          restricted={enabled && policy(tl) === 'deny'}
                           custom={!!tl.is_custom}
                           customBadge={t('config.tool_badge_custom')}
                           enabled={enabled}
@@ -3879,7 +3831,7 @@ const ConfigWindow: React.FC = () => {
                             // 分侧写入：仅改本侧集合，另一侧的开关不受影响
                             const next = new Set(disabledSet);
                             if (enabled) next.add(tl.name);
-                            else next.delete(tl.name);
+                            else keys(tl).forEach(key => next.delete(key));
                             setNested(`tools.disabled_tools.${side}`, Array.from(next));
                           }}
                         />
@@ -3894,7 +3846,7 @@ const ConfigWindow: React.FC = () => {
                     <SegmentedControl
                       fullWidth
                       value={side}
-                      onChange={(s) => setToolSideTab(s)}
+                      onChange={(s) => { setToolSideTab(s); setToolFilter('all'); }}
                       style={{ marginBottom: 12 }}
                       options={(['companion', 'work'] as const).map((s) => {
                         const count = toolList.filter((tl) =>
@@ -3914,6 +3866,12 @@ const ConfigWindow: React.FC = () => {
                         placeholder={t('config.tools_search_ph')}
                         style={{ ...inputStyle, flex: 1, padding: '7px 10px', fontSize: 12 }}
                       />
+                      <select aria-label={t('config.tool_policy_filter')} value={toolFilter}
+                        onChange={event => setToolFilter(event.target.value)}
+                        style={{ ...inputStyle, width: 'auto', maxWidth: '38%', padding: 7, fontSize: 12 }}>
+                        {['all', 'enabled', 'disabled', ...(side === 'companion' ? ['ask', 'deny'] : [])].map(key =>
+                          <option key={key} value={key}>{t(`config.tool_policy_${key}`)}</option>)}
+                      </select>
                       <span style={{ fontSize: 11, color: 'var(--panel-text-tertiary)', whiteSpace: 'nowrap' }}>
                         {t('config.tools_enabled_count', { enabled: enabledCount, total: filtered.length })}
                       </span>
@@ -3927,7 +3885,7 @@ const ConfigWindow: React.FC = () => {
                           key={g.cat}
                           defaultOpen={false}
                           title={`${t(`config.tool_cat_${g.cat}`)} (${
-                            g.tools.filter((tl) => isLocked(tl) || !disabledSet.has(tl.name)).length
+                            g.tools.filter(isEnabled).length
                           }/${g.tools.length})`}
                         >
                           {cardGrid(g.tools)}
@@ -4043,22 +4001,6 @@ const ConfigWindow: React.FC = () => {
             />
             <div style={{ fontSize: 11, color: 'var(--panel-text-tertiary)', marginTop: -10, marginBottom: 14, lineHeight: 1.5 }}>
               {t('config.field_tool_cache_max_size_help')}
-            </div>
-
-            <div style={{ ...sectionTitleStyle, marginTop: 28 }}>{t('config.section_tools_permission')}</div>
-            <SelectField
-              label={t('config.field_tool_access_level')}
-              value={get('tools.access_level', 'fs-write')}
-              onChange={(v) => setNested('tools.access_level', v)}
-              options={[
-                { value: 'read-only', label: t('config.access_level_readonly') },
-                { value: 'fs-read', label: t('config.access_level_fsread') },
-                { value: 'fs-write', label: t('config.access_level_fswrite') },
-                { value: 'full-control', label: t('config.access_level_fullcontrol') },
-              ]}
-            />
-            <div style={{ fontSize: 11, color: 'var(--panel-text-tertiary)', marginTop: -10, marginBottom: 14, lineHeight: 1.5 }}>
-              {t('config.field_tool_access_level_help')}
             </div>
 
           </>

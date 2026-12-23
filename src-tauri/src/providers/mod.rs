@@ -1,6 +1,7 @@
 pub mod anthropic;
 pub mod base;
 pub mod capabilities;
+pub mod compatibility;
 pub mod chat_completions;
 pub mod doubao;
 pub mod factory;

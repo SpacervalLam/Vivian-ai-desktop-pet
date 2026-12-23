@@ -66,6 +66,7 @@ mod executive {
 mod pipeline {pub mod prompt_modules {pub fn normalize_lang(lang:&str)->&str{lang}}}
 #[path="${source('mind/agenda.rs')}"] mod agenda;
 #[path="${source('mind/conversation.rs')}"] mod conversation;
+#[path="${source('mind/scratchpad.rs')}"] mod scratchpad;
 #[path="${source('mind/continuation.rs')}"] mod continuation;
 #[path="${source('brain/resident_tasks.rs')}"] mod resident_tasks;
 #[path="${source('mind/thought_threads.rs')}"] mod thought_threads;
@@ -254,11 +255,9 @@ mod companion_quiet {pub fn active()->bool{false}}
 #[cfg(test)] mod integration {
  use super::*;
  use triggers::ProactiveTrigger;
- #[test] fn meaningful_events_refresh_without_waiting_ninety_seconds_and_an_unchanged_scene_does_not_poll_each_tick() {
-  assert!(should_refresh_thought(0.0,true,true));
-  assert!(!should_refresh_thought(10.0,false,true));
-  assert!(should_refresh_thought(10.0,true,false), "a real peer event can wake thought while the user is away");
-  assert!(should_refresh_thought(900.0,false,true));
+ #[test] fn rich_events_refresh_thought_and_an_unchanged_scene_waits_for_an_actual_event() {
+  assert!(should_refresh_thought(true), "a real event wakes thought immediately");
+  assert!(!should_refresh_thought(false), "clock ticks alone never poll current_thought");
  }
  #[test] fn malformed_unknown_and_legacy_model_outputs_cannot_trigger_speech() {
   for raw in ["想安静待着", r#"{"thought":"想聊聊","social_urge":1.0}"#,

@@ -14,6 +14,9 @@ use crate::tools::types::{
 
 
 async fn native_action(args: Value, action: &str, ctx: &ToolUseContext) -> ToolResult {
+    if ctx.desktop_interrupted.load(std::sync::atomic::Ordering::Acquire) {
+        return super::desktop_runtime::takeover_result(ctx);
+    }
     let mut args=args;
     args["action"]=json!(action);
     let mut action=match serde_json::from_value::<crate::desktop_native::Action>(args) {
@@ -22,7 +25,9 @@ async fn native_action(args: Value, action: &str, ctx: &ToolUseContext) -> ToolR
     action.absolute_coordinates=true;
     if let Err(error)=action.validate() {return ToolResult::error(error);}
     match crate::desktop_native::request(format!("{}:{}",ctx.char_id,ctx.session_id),crate::desktop_native::Request::Perform(action),super::desktop_runtime::config()).await {
-        Ok(reply)=>ToolResult::success(reply.data),Err(error)=>ToolResult::error(error),
+        Ok(reply) => ToolResult::success(reply.data),
+        Err(e) if e == crate::desktop_native::TAKEOVER => super::desktop_runtime::takeover_result(ctx),
+        Err(error) => ToolResult::error(error),
     }
 }
 

@@ -40,6 +40,7 @@ pub struct ContactResult {
     velocity: [f64; 2],
     impact: f64,
     horizontal: bool,
+    bottom_impact: bool,
     supported_by_peer: bool,
     /// 本次（或上一帧传递下来的）最大冲量来自哪个同伴窗口。
     ///
@@ -49,10 +50,11 @@ pub struct ContactResult {
 }
 
 impl ContactResult {
-    fn record_impact(&mut self, speed: f64, axis: usize) {
+    fn record_impact(&mut self, speed: f64, axis: usize, bottom: bool) {
         if speed > self.impact {
             self.impact = speed;
             self.horizontal = axis == 0;
+            self.bottom_impact = axis == 1 && bottom;
         }
     }
 }
@@ -241,8 +243,8 @@ fn solve_contact(
         }
         b.velocity[axis] += impulse * b_normal[axis];
     }
-    a_result.record_impact(closing, axis);
-    b_result.record_impact(closing, axis);
+    a_result.record_impact(closing, axis, normal[1] > 0.0);
+    b_result.record_impact(closing, axis, normal[1] < 0.0);
     // Slow downward contact on a pinned body carries the upper pet's weight.
     if normal[1] >= 0.98
         && bounce == 0.0
@@ -295,7 +297,11 @@ impl PetContacts {
         }
         let mut result = ContactResult::default();
         if let Some(old) = bodies.remove(label).filter(|body| body.session == session) {
-            result.record_impact(old.resolved.impact, usize::from(!old.resolved.horizontal));
+            result.record_impact(
+                old.resolved.impact,
+                usize::from(!old.resolved.horizontal),
+                old.resolved.bottom_impact,
+            );
             // 冲量会跨帧传递一次，来源同伴也要跟着传递，否则碰撞的第二帧就丢了对象。
             result.peer = old.resolved.peer.clone();
             for axis in 0..2 {
@@ -517,6 +523,25 @@ mod tests {
     }
 
     #[test]
+    fn upward_strike_reaches_the_other_pets_feet_on_its_next_tick() {
+        let contacts = PetContacts::default();
+        let now = Instant::now();
+        let upper = [240.0, 200.0];
+        publish(&contacts, "upper", frame(upper, upper, [0.0; 2]), vec![], now);
+        let hit = publish(
+            &contacts,
+            "lower",
+            frame([240.0, 280.0], [240.0, 250.0], [0.0, -900.0]),
+            vec![peer("upper", upper)],
+            now,
+        );
+        assert!(hit.impact > 0.0 && !hit.bottom_impact);
+        let feet = publish(&contacts, "upper", frame(upper, upper, [0.0; 2]), vec![], now);
+        assert!(feet.bottom_impact && !feet.horizontal);
+        assert_eq!(feet.peer.as_deref(), Some("lower"));
+    }
+
+    #[test]
     fn falling_contact_precedes_the_floor_and_settles_on_the_peer() {
         let contacts = PetContacts::default();
         let now = Instant::now();
@@ -541,6 +566,9 @@ mod tests {
         near(hit.velocity[1], -100.0);
         near(hit.velocity[0], 0.0);
         assert!(!hit.horizontal);
+        assert!(hit.bottom_impact);
+        let head = publish(&contacts, "target", frame(target, target, [0.0; 2]), vec![], now);
+        assert!(head.impact > 0.0 && !head.bottom_impact);
         let next = frame(hit.position, [240.0, 484.16], [0.0, 260.0]);
         let rested = publish(
             &contacts,

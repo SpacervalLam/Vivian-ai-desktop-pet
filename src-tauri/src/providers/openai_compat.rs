@@ -888,6 +888,10 @@ impl BaseProvider for OpenAiCompatProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "openai"
+    }
+
     fn get_model(&self) -> &str {
         &self.base.model
     }

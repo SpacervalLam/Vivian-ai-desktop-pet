@@ -64,7 +64,7 @@ impl TrackSource {
 /// 一首候选曲目
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackCandidate {
-    /// 本次搜索结果内的序号（1-based，供 `music_play` 按编号引用）
+    /// 本次搜索结果内的序号（1-based，仅用于展示）
     pub index: usize,
     pub title: String,
     pub artist: String,

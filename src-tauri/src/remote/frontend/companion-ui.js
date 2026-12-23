@@ -118,7 +118,6 @@
   function statusLabel(session) {
     if(session.pending_question)return '等你回应';
     if(session.pending_approvals?.length)return '等你批准';
-    if(session.pending_effects?.some(effect=>!effect.active))return '待核验';
     if(session.status==='running')return '进行中';
     if(session.resume_available)return '可恢复';
     return ({completed:'已完成',partial:'部分完成',blocked:'有待处理',dropped:'已结算',cancelled:'已停止'})[session.task_result?.status]||({idle:'可继续',canceled:'已停止'})[session.status]||'可继续';
@@ -132,7 +131,9 @@
 
   /** 对话流只保留真正的对话消息；工具、思考、旁白都进「过程」。 */
   function conversationOf(data) {
-    return (data.messages||[]).filter(message => ['user','assistant','error','notice'].includes(message.role) && String(message.content||'').trim());
+    return (data.messages||[]).filter(message => ['user','assistant','error','notice'].includes(message.role)
+      && String(message.content||'').trim()
+      && !(message.role==='notice' && /^已达到单轮最大工具调用轮数.*自动续轮/.test(message.content)));
   }
   function processSummaryLine(process) {
     if(!process) return '';
@@ -315,12 +316,11 @@
   }
 
   function renderPendingActions(data) {
-    const disputed=(data.pending_effects||[]).filter(effect=>!effect.active);
     const approvals=data.pending_approvals||[];
     const rechecks=data.interrupted_approvals||[];
     const jobs=(data.jobs||[]).filter(item=>item.needs_you);
-    const signature=JSON.stringify([disputed,approvals,rechecks,jobs,data.resume_available]);
-    $('workAttention').hidden=!(disputed.length||approvals.length||rechecks.length||jobs.length||data.pending_question);
+    const signature=JSON.stringify([approvals,rechecks,jobs,data.resume_available]);
+    $('workAttention').hidden=!(approvals.length||rechecks.length||jobs.length||data.pending_question);
     if(state.work.attentionSignature===signature)return;
     state.work.attentionSignature=signature;
     const label=tool=>window.WorkProcess?.toolLabel(tool)||tool;
@@ -328,8 +328,7 @@
       open:item.open,note:item.querySelector('textarea')?.value,
     }]));
     $('workPendingActions').innerHTML=approvals.map(item=>`<div class="mobile-pending-row"><span>待批准 · ${escape(label(item.tool))}</span><button type="button" class="btn outline" data-mobile-action="review-work-approval" data-request-id="${escape(item.request_id)}">审阅操作</button></div>`).join('')
-      +rechecks.map(item=>`<div class="mobile-pending-row"><span>重启前未完成确认 · ${escape(label(item.tool))}</span>${data.resume_available&&!disputed.length&&!data.pending_question?'<button type="button" class="btn outline" data-mobile-action="resume-work">继续并重新确认</button>':''}</div>`).join('')
-      +disputed.map(item=>`<details class="mobile-pending-details"><summary>待核验 · ${escape(label(item.tool))}</summary><p>${escape(item.target)}</p><p>回执编号 <code>${escape(item.call_id)}</code>。在电脑核验结果后可继续。</p><button class="btn outline" type="button" data-mobile-action="open-process">查看过程</button></details>`).join('');
+      +rechecks.map(item=>`<div class="mobile-pending-row"><span>重启前未完成确认 · ${escape(label(item.tool))}</span>${data.resume_available&&!data.pending_question?'<button type="button" class="btn outline" data-mobile-action="resume-work">继续并重新确认</button>':''}</div>`).join('');
     $('workPendingActions').insertAdjacentHTML('beforeend',jobs.map(job=>{
       const button=(action,text)=>`<button type="button" class="btn outline" data-mobile-action="work-job" data-job-action="${action}" data-job-id="${escape(job.job_id)}" data-revision="${escape(job.result_revision)}">${text}</button>`;
       const controls=job.can_resume?button('resume','从中断处继续'):job.bucket==='needs_review'?button('accept','验收通过')+button('revise','打回修改'):job.bucket==='needs_input'?button('input','补充信息'):'';
@@ -386,8 +385,7 @@
       const data={...update,messages:update.reset||!previous?update.messages:[...previous.messages,...update.messages].slice(-300)};
       state.work.detail=data;$('workConnectionError').textContent='';
       $('workPageTitle').textContent=data.title||'工作会话';
-      const blocked=(data.pending_effects||[]).some(effect=>!effect.active);
-      const meta=`<span>${escape(charName(data.char_id))}</span><span class="mobile-work-status ${data.status==='running'?'is-running':''}">${statusLabel(data)}</span><span class="mobile-work-directory">${escape(data.working_directory||'未绑定工作目录')}</span>${data.resume_available&&data.status!=='running'&&!blocked?'<button type="button" class="btn outline" data-mobile-action="resume-work">继续任务</button>':''}`;
+      const meta=`<span>${escape(charName(data.char_id))}</span><span class="mobile-work-status ${data.status==='running'?'is-running':''}">${statusLabel(data)}</span><span class="mobile-work-directory">${escape(data.working_directory||'未绑定工作目录')}</span>${data.resume_available&&data.status!=='running'?'<button type="button" class="btn outline" data-mobile-action="resume-work">继续任务</button>':''}`;
       if($('workMeta').dataset.content!==meta){$('workMeta').dataset.content=meta;$('workMeta').innerHTML=meta;}
       updateWorkProcess(data);
       const signature=JSON.stringify([conversationOf(data),data.deliverables,data.artifacts,data.deliveries,data.work_todos,data.status]);

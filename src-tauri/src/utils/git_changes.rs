@@ -1,9 +1,14 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[path = "git_changes/actions.rs"]
+pub mod actions;
+#[path = "git_changes/history.rs"]
+pub mod history;
 
 const MAX_PATCH_BYTES: usize = 256 * 1024;
 const MAX_FILES: usize = 2000;
@@ -65,6 +70,15 @@ fn read_bounded(mut stream: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
 }
 
 fn git(dir: &str, args: &[&str], limit: usize) -> Result<GitOutput, String> {
+    git_input(dir, args, limit, None)
+}
+
+fn git_input(
+    dir: &str,
+    args: &[&str],
+    limit: usize,
+    input: Option<Vec<u8>>,
+) -> Result<GitOutput, String> {
     let mut command = Command::new("git");
     command
         .args([
@@ -80,7 +94,11 @@ fn git(dir: &str, args: &[&str], limit: usize) -> Result<GitOutput, String> {
         .args(args)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -93,6 +111,9 @@ fn git(dir: &str, args: &[&str], limit: usize) -> Result<GitOutput, String> {
     let stderr = child.stderr.take().ok_or("Git stderr unavailable")?;
     let output = std::thread::spawn(move || read_bounded(stdout, limit));
     let errors = std::thread::spawn(move || read_bounded(stderr, 8192));
+    let input = input
+        .zip(child.stdin.take())
+        .map(|(bytes, mut stream)| std::thread::spawn(move || stream.write_all(&bytes)));
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -118,8 +139,15 @@ fn git(dir: &str, args: &[&str], limit: usize) -> Result<GitOutput, String> {
         .join()
         .map_err(|_| "Git error reader failed")?
         .map_err(|e| e.to_string())?;
+    let ok = status?.success();
+    if let Some(writer) = input {
+        let result = writer.join().map_err(|_| "Git input writer failed")?;
+        if ok {
+            result.map_err(|e| e.to_string())?;
+        }
+    }
     Ok(GitOutput {
-        ok: status?.success(),
+        ok,
         bytes,
         truncated,
         error: String::from_utf8_lossy(&error).trim().into(),
@@ -164,27 +192,34 @@ fn parse_status(bytes: &[u8]) -> Result<Vec<ChangedFile>, String> {
     Ok(files)
 }
 
-pub fn changes(dir: &str, scope: &str) -> Result<ChangesSnapshot, String> {
-    if !matches!(scope, "all" | "staged" | "unstaged") {
-        return Err("Invalid diff scope".into());
-    }
+fn repository(dir: &str) -> Result<Option<String>, String> {
     if dir.is_empty() || !Path::new(dir).is_dir() {
         return Err("Workspace directory does not exist".into());
     }
     let probe = git(dir, &["rev-parse", "--show-toplevel"], 32768)?;
     if !probe.ok && probe.error.contains("not a git repository") {
-        return Ok(ChangesSnapshot {
-            is_repo: false,
-            root: String::new(),
-            files: Vec::new(),
-            truncated: false,
-        });
+        return Ok(None);
     }
     let probe = checked(probe)?;
     let root = String::from_utf8(probe.bytes)
         .map_err(|e| e.to_string())?
         .trim_end_matches(['\r', '\n'])
         .to_string();
+    Ok(Some(root))
+}
+
+pub fn changes(dir: &str, scope: &str) -> Result<ChangesSnapshot, String> {
+    if !matches!(scope, "all" | "staged" | "unstaged") {
+        return Err("Invalid diff scope".into());
+    }
+    let Some(root) = repository(dir)? else {
+        return Ok(ChangesSnapshot {
+            is_repo: false,
+            root: String::new(),
+            files: Vec::new(),
+            truncated: false,
+        });
+    };
     let output = checked(git(
         &root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -267,20 +302,25 @@ pub fn diff(dir: &str, path: &str, scope: &str) -> Result<FileDiff, String> {
         128,
     )?)
     .is_ok();
-    let (bytes, mut truncated) = if !has_head && scope == "all" && file.worktree_status == 'D' {
+    let (bytes, truncated) = if !has_head && scope == "all" && file.worktree_status == 'D' {
         (Vec::new(), false)
-    } else if file.untracked || (!has_head && scope == "all") {
+    } else if file.untracked || (!has_head && scope == "all" && file.worktree_status != ' ') {
         addition(&snapshot.root, path)?
     } else {
         let mut args = vec![
             "diff",
             "--no-ext-diff",
             "--no-textconv",
+            "--full-index",
             "--find-renames",
             "--no-color",
             "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-relative",
         ];
-        if scope == "staged" {
+        if scope == "staged" || (scope == "all" && !has_head) {
+            // A staged-only new file must have the same revision in All, even before HEAD exists.
             args.push("--cached");
         } else if scope == "all" {
             args.push("HEAD");
@@ -292,10 +332,15 @@ pub fn diff(dir: &str, path: &str, scope: &str) -> Result<FileDiff, String> {
         let output = checked(git(&snapshot.root, &args, MAX_PATCH_BYTES)?)?;
         (output.bytes, output.truncated)
     };
+    render_diff(bytes, truncated)
+}
+
+fn render_diff(bytes: Vec<u8>, mut truncated: bool) -> Result<FileDiff, String> {
     let revision = format!("{:x}", Sha256::digest(&bytes));
-    let binary = bytes
-        .split(|byte| *byte == b'\n')
-        .any(|line| line.starts_with(b"Binary files "));
+    let binary = (!truncated && std::str::from_utf8(&bytes).is_err())
+        || bytes
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"Binary files "));
     let text = String::from_utf8_lossy(&bytes);
     let mut patch = String::new();
     for (index, line) in text.split_inclusive('\n').enumerate() {
@@ -472,6 +517,180 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_initial_commit_branch_and_local_changes_separate() {
+        let repo = repo();
+        let root = repo.path();
+        let dir = root.to_str().unwrap();
+        std::fs::write(root.join("base.txt"), "base\n").unwrap();
+        commit(root);
+        command(root, &["branch", "baseline"]);
+        let initial = String::from_utf8(command(root, &["rev-parse", "HEAD"])).unwrap();
+        std::fs::write(root.join("topic.txt"), "committed\n").unwrap();
+        commit(root);
+        std::fs::write(root.join("topic.txt"), "uncommitted\n").unwrap();
+        std::fs::write(root.join("unrelated"), "local\n").unwrap();
+        for scope in ["commit", "base"] {
+            let target = if scope == "commit" {
+                "HEAD"
+            } else {
+                "baseline"
+            };
+            let listing = history::changes(dir, scope, target).unwrap();
+            assert_eq!(listing.files.len(), 1);
+            assert_eq!(listing.files[0].path, "topic.txt");
+            let patch = history::diff(dir, "topic.txt", scope, target)
+                .unwrap()
+                .patch;
+            assert!(patch.contains("+committed") && !patch.contains("uncommitted"));
+            assert!(history::diff(dir, "unrelated", scope, target).is_err());
+        }
+        assert!(history::diff(dir, "base.txt", "commit", initial.trim())
+            .unwrap()
+            .patch
+            .contains("+base"));
+        assert!(history::changes(dir, "commit", "--output=file").is_err());
+        assert!(history::changes(dir, "base", "baseline..HEAD").is_err());
+        assert!(history::changes(dir, "base", "missing").is_err());
+    }
+
+    #[test]
+    fn review_applies_just_the_selected_hunk_and_can_restore_a_discard() {
+        let repo = repo();
+        let root = repo.path();
+        let dir = root.to_str().unwrap();
+        let path = "[x] 报告.txt";
+        let original = (0..26).map(|i| format!("line {i}\n")).collect::<String>();
+        let edited = original
+            .replace("line 3\n", "first\nnew line\n")
+            .replace("line 20\n", "second\n");
+        std::fs::write(root.join(path), &original).unwrap();
+        commit(root);
+        std::fs::write(root.join(path), &edited).unwrap();
+        std::fs::write(root.join("other.txt"), "independent").unwrap();
+        let review = |scope: &str| diff(dir, path, scope).unwrap();
+        let apply = |scope, action, revision: &str, hunk, yes| {
+            actions::apply(dir, path, scope, action, revision, hunk, yes)
+        };
+        let rev = review("unstaged").revision;
+        assert!(apply("unstaged", "stage", &rev, Some(3), false).is_err());
+        assert!(apply("all", "discard", &rev, None, true).is_err());
+        assert!(apply("unstaged", "discard", &rev, Some(0), false).is_err());
+        assert!(apply("unstaged", "stage", &rev, Some(1), false).is_ok());
+        let staged = review("staged");
+        assert!(staged.patch.contains("+second") && !staged.patch.contains("+first"));
+        assert!(review("unstaged").patch.contains("+first"));
+        assert!(apply("unstaged", "stage", &rev, Some(0), false).is_err());
+        apply("staged", "unstage", &staged.revision, Some(0), false).unwrap();
+        assert!(changes(dir, "staged").unwrap().files.is_empty());
+        let token = apply("unstaged", "discard", &rev, Some(0), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            original.replace("line 20\n", "second\n")
+        );
+        apply("unstaged", "restore", &token, None, false).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), edited);
+        assert!(apply("unstaged", "restore", &token, None, false).is_err());
+        let token = apply("unstaged", "discard", &rev, None, true)
+            .unwrap()
+            .unwrap();
+        std::fs::write(root.join(path), "external").unwrap();
+        assert!(apply("unstaged", "restore", &token, None, false).is_err());
+        assert!(apply("unstaged", "discard", &rev, None, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "external"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("other.txt")).unwrap(),
+            "independent"
+        );
+    }
+
+    #[test]
+    fn windows_checkout_discard_preserves_staged_and_other_crlf_hunks() {
+        let temp = repo();
+        let root = temp.path();
+        let dir = root.to_str().unwrap();
+        let path = "mixed.txt";
+        let file = root.join(path);
+        std::fs::write(root.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+        let lines = (1..=40)
+            .map(|i| format!("line {i}\r\n"))
+            .collect::<String>();
+        std::fs::write(&file, &lines).unwrap();
+        commit(root);
+        let staged = lines.replace("line 3\r\n", "staged\r\n");
+        std::fs::write(&file, &staged).unwrap();
+        command(root, &["add", "--", path]);
+        let keep = staged.replace("line 11\r\n", "keep\r\n");
+        let edited = keep.replace("line 32\r\n", "discard\r\n");
+        std::fs::write(&file, &edited).unwrap();
+        let staged_before = diff(dir, path, "staged").unwrap().revision;
+        let current = diff(dir, path, "unstaged").unwrap();
+        let token = actions::apply(
+            dir,
+            path,
+            "unstaged",
+            "discard",
+            &current.revision,
+            Some(1),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), keep);
+        assert_eq!(diff(dir, path, "staged").unwrap().revision, staged_before);
+        actions::apply(dir, path, "unstaged", "restore", &token, None, false).unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), edited);
+        assert_eq!(diff(dir, path, "staged").unwrap().revision, staged_before);
+    }
+
+    #[test]
+    fn all_scope_revisions_allow_only_the_reviewed_index_or_worktree_state() {
+        let temp = repo();
+        let root = temp.path();
+        let dir = root.to_str().unwrap();
+        let path = "tracked.txt";
+        std::fs::write(root.join(path), "before\n").unwrap();
+        commit(root);
+        std::fs::write(root.join(path), "after\n").unwrap();
+        let all = || diff(dir, path, "all").unwrap().revision;
+        actions::apply(dir, path, "unstaged", "stage", &all(), None, false).unwrap();
+        assert!(changes(dir, "unstaged").unwrap().files.is_empty());
+        actions::apply(dir, path, "staged", "unstage", &all(), None, false).unwrap();
+        assert!(changes(dir, "staged").unwrap().files.is_empty());
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "after\n");
+    }
+
+    #[test]
+    fn untracked_staging_and_unstaging_preserve_the_file() {
+        let temp = repo();
+        let root = temp.path();
+        let dir = root.to_str().unwrap();
+        let path = "new note";
+        std::fs::write(root.join(path), "one\n").unwrap();
+        let rev = diff(dir, path, "unstaged").unwrap().revision;
+        assert!(actions::apply(dir, path, "unstaged", "discard", &rev, None, true).is_err());
+        actions::apply(dir, path, "unstaged", "stage", &rev, None, false).unwrap();
+        let staged = diff(dir, path, "all").unwrap();
+        assert_eq!(staged.revision, diff(dir, path, "staged").unwrap().revision);
+        actions::apply(
+            dir,
+            path,
+            "staged",
+            "unstage",
+            &staged.revision,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(changes(dir, "staged").unwrap().files.is_empty());
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "one\n");
+    }
+
+    #[test]
     fn large_unicode_content_is_bounded_and_external_diff_is_disabled() {
         let dir = repo();
         let root = dir.path();
@@ -485,12 +704,19 @@ mod tests {
                 "vivian-nonexistent-diff-executable",
             ],
         );
-        std::fs::write(root.join("tracked"), "after\nBinary files are logged as text\n").unwrap();
+        std::fs::write(
+            root.join("tracked"),
+            "after\nBinary files are logged as text\n",
+        )
+        .unwrap();
         std::fs::write(root.join("large"), "中\n".repeat(100_000)).unwrap();
         let cwd = root.to_str().unwrap();
         let tracked = diff(cwd, "tracked", "all").unwrap();
         assert!(tracked.patch.contains("+after"));
-        assert!(!tracked.binary, "ordinary text mentioning binary files is still text");
+        assert!(
+            !tracked.binary,
+            "ordinary text mentioning binary files is still text"
+        );
         let large = diff(cwd, "large", "all").unwrap();
         assert!(large.truncated);
         assert!(!large.binary);

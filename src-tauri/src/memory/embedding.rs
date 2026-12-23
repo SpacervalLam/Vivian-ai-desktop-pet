@@ -465,9 +465,27 @@ impl OpenAIEmbedding {
             tracing::debug!("[MemoryEmbedding] 请求完成 model={} attempt={} status={} elapsed_ms={}",
                 self.model, attempt, status.as_u16(), started.elapsed().as_millis());
             if status.is_success() {
+                if !self.is_ollama() {
+                    crate::providers::quota_alerts::clear_service_alert_global(
+                        &self.base_url,
+                        &self.model,
+                    );
+                }
                 return serde_json::from_str(&response_body).map_err(Into::into);
             }
-            let retryable = !quota_exhausted(&response_body)
+            let quota_kind = if self.is_ollama() {
+                None
+            } else {
+                crate::providers::quota_alerts::record_service_http_error_global(
+                    &self.base_url,
+                    &self.model,
+                    "embedding",
+                    status.as_u16(),
+                    &response_body,
+                )
+            };
+            let retryable = quota_kind.is_none()
+                && !quota_exhausted(&response_body)
                 && (status.as_u16() == 429 || status.is_server_error());
             if retryable && attempt < 3 {
                 tracing::warn!(
@@ -1294,6 +1312,34 @@ mod tests {
             Some(vec![1.0, 0.0])
         );
         assert_eq!(embedding_cache_get(text, "provider-b", "same-model", 2), None);
+    }
+
+    #[test]
+    fn embedding_quota_classifier_catches_balance_and_quota_errors() {
+        assert_eq!(
+            crate::providers::quota_alerts::classify_service_http_error(
+                "embedding",
+                429,
+                r#"{"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}"#,
+            ),
+            Some(crate::resilience::LlmErrorKind::InsufficientBalance)
+        );
+        assert_eq!(
+            crate::providers::quota_alerts::classify_service_http_error(
+                "embedding",
+                429,
+                r#"{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+            ),
+            Some(crate::resilience::LlmErrorKind::QuotaExceeded)
+        );
+        assert_eq!(
+            crate::providers::quota_alerts::classify_service_http_error(
+                "embedding",
+                429,
+                r#"{"error":{"code":"1302","message":"Rate limit reached"}}"#,
+            ),
+            None
+        );
     }
 
     fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {

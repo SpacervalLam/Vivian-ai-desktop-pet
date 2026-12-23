@@ -15,9 +15,7 @@ export interface ConfigObject {
 
 /** Shared with Rust defaults, routing semantics, and task-specific prompt contracts.
  *
- *  设置页的默认视图是 `ROUTING_TIERS`——用户真正要选的是"这段活要多贵的模型"，
- *  而不是二十几个任务各配一遍。`ROUTING_TASKS` 作为高级覆盖留在下面，未配置时
- *  自动继承所属档位。
+ *  设置页按档位收纳任务覆盖。只有一个任务的档位默认只显示一个编辑入口。
  *
  *  catalog 里标了 `hidden` 的路由不出现在这里：它们不放进通用设置页的路由矩阵，
  *  由各自的专属界面提供配置入口（如聊天专属角色的模型面板）。后端仍完整支持
@@ -30,6 +28,7 @@ type CatalogTask = {
   tier?: string | null;
   kind?: string;
   hidden?: boolean;
+  fallback?: string | null;
   groupKey: string;
   labelKey: string;
   helpKey: string;
@@ -42,6 +41,7 @@ const CATALOG = taskCatalog as unknown as {
 
 export const ROUTING_TIERS = CATALOG.tiers.map(({ id, labelKey, helpKey }) => ({
   tierType: id, labelKey, helpKey,
+  singleTask: CATALOG.tasks.filter(task => task.tier === id).length === 1,
 }));
 
 /** 角色专属回复路由（companion_<id>）统一排在组内末尾：先看通用任务，再逐个角色覆盖。 */
@@ -52,19 +52,20 @@ function characterRoutesLast<T extends { taskType: string }>(tasks: T[]): T[] {
   ];
 }
 
-export const ROUTING_TASKS = characterRoutesLast(CATALOG.tasks
-  .filter((task) => !task.hidden && (task.kind ?? 'llm') === 'llm')
-  .map(({ groupKey, labelKey, id, helpKey, tier }) => ({
-    groupKey, labelKey, taskType: id, helpKey, tier: tier ?? '',
-  })));
+function visibleTasks(tasks: CatalogTask[]) {
+  return characterRoutesLast(tasks
+    .filter(task => !task.hidden && (task.kind ?? 'llm') === 'llm')
+    .map(({ groupKey, labelKey, id, helpKey, tier, fallback }) => ({
+      groupKey, labelKey, taskType: id, helpKey, tier: tier ?? '',
+      fallback: id.startsWith('companion_') ? 'dialogue' : fallback,
+    })));
+}
+
+export const ROUTING_TASKS = visibleTasks(CATALOG.tasks);
 
 // Keep the shared settings window open, including its unsaved form values.
 if (typeof window !== 'undefined') window.addEventListener('character-packages:changed', () => {
-  const tasks = characterRoutesLast((characterTaskCatalog().tasks as CatalogTask[])
-    .filter(task => !task.hidden && (task.kind ?? 'llm') === 'llm')
-    .map(({ groupKey, labelKey, id, helpKey, tier }) => ({
-      groupKey, labelKey, taskType: id, helpKey, tier: tier ?? '',
-    })));
+  const tasks = visibleTasks(characterTaskCatalog().tasks as CatalogTask[]);
   ROUTING_TASKS.splice(0, ROUTING_TASKS.length, ...tasks);
 });
 

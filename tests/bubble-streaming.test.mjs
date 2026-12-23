@@ -25,6 +25,22 @@ assert.equal(computeDuration('中'.repeat(1000)), 18000);
 
 const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
 const pet = { x: 600, y: 500, width: 200, height: 240 };
+const above = { x: 530, y: 420, width: 340, height: 80 };
+const below = { ...above, y: 740 };
+assert.equal(placeBubble(pet, monitor, 340, 80, [above]).position, 'bottom');
+assert.equal(placeBubble(pet, monitor, 340, 80, [above, below]).y, 332);
+const shifted = placeBubble(pet, monitor, 340, 80, [{ ...above, x: 850 }]);
+assert.equal(shifted.x, 502);
+assert.equal(shifted.anchorX + shifted.x, 700);
+const crowded = { x: 526, y: 416, width: 348, height: 408 };
+assert.equal(placeBubble(pet, crowded, 340, 80, [above, { ...below, width: 120 }]).position,
+  'bottom', 'prefer the smaller overlap when neither side is free');
+const stacks = [];
+for (const height of [80, 160, 220, 90, 110]) {
+  const { x, y } = placeBubble(pet, monitor, 340, height, stacks);
+  assert.ok(stacks.every(r => x + 340 <= r.x || r.x + r.width <= x || y + height <= r.y || r.y + r.height <= y));
+  stacks.push({ x, y, width: 340, height });
+}
 assert.deepEqual(placeBubble(pet, monitor, 340, 80), { x: 530, y: 420, position: 'top', anchorX: 170 });
 assert.equal(placeBubble(pet, monitor, 340, 220).y, 280, 'movement uses actual stacked height');
 assert.deepEqual(placeBubble({ ...pet, x: 700, y: 550 }, monitor, 340, 220), { x: 630, y: 330, position: 'top', anchorX: 170 });

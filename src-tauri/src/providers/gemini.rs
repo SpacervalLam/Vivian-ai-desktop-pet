@@ -14,6 +14,21 @@ use crate::utils::messages_cache_key;
 
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
+pub(super) fn function_declarations(tools: &[ToolDefinition]) -> Value {
+    let mut declarations: Vec<_> = tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            })
+        })
+        .collect();
+    super::compatibility::filter_declarations(&mut declarations);
+    json!([{"function_declarations": declarations}])
+}
+
 pub struct GeminiProvider {
     model: String,
     pub(super) base: ProviderBase,
@@ -75,19 +90,6 @@ impl GeminiProvider {
         crate::providers::message_format::gemini_contents(messages)
     }
 
-    /// Gemini 3.x / Gemini 4 / Gemma 4 系列模型不支持 `presencePenalty` / `frequencyPenalty`，
-    /// 传入会直接返回 HTTP 400 `Penalty is not enabled for this model`。
-    fn supports_sampling_penalties(&self) -> bool {
-        let model = self
-            .model
-            .trim()
-            .trim_start_matches("models/")
-            .to_ascii_lowercase();
-        !(model.starts_with("gemini-4")
-            || model.starts_with("gemini-3")
-            || model.starts_with("gemma-4"))
-    }
-
     fn build_body(
         &self,
         messages: &[ChatMessage],
@@ -106,13 +108,8 @@ impl GeminiProvider {
             generation_config["responseSchema"] = sanitized;
         }
         // Thinking fields belong to the request adapter.
-        // 采样惩罚：仅对支持的 Gemini 模型注入 presencePenalty / frequencyPenalty，
-        // 避免 Gemini 3.x / 4 系列返回 HTTP 400 `Penalty is not enabled for this model`。
-        if self.supports_sampling_penalties() {
-            if let Some(cfg) = generation_config.as_object_mut() {
-                self.base
-                    .apply_sampling_penalties_to(cfg, PENALTY_KEYS_CAMEL);
-            }
+        if let Some(cfg) = generation_config.as_object_mut() {
+            self.base.apply_sampling_penalties_to(cfg, PENALTY_KEYS_CAMEL);
         }
         let mut contents = Self::build_contents_from_chat(messages);
         let (leading_system, _) = crate::providers::message_format::split_leading_system(messages);
@@ -244,18 +241,7 @@ impl GeminiProvider {
         if self.tools.is_empty() {
             return None;
         }
-        let arr: Vec<Value> = self
-            .tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                })
-            })
-            .collect();
-        Some(json!([{"function_declarations": arr}]))
+        Some(function_declarations(&self.tools))
     }
 
     /// 从 Gemini 响应中提取 content + tool_calls，构造结构化 ChatResponse
@@ -542,6 +528,10 @@ impl BaseProvider for GeminiProvider {
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 
+    fn compatibility_protocol(&self) -> &str {
+        "gemini"
+    }
+
     fn get_model(&self) -> &str {
         &self.model
     }
@@ -643,11 +633,9 @@ impl BaseProvider for GeminiProvider {
         let schema = crate::providers::base::ProviderCallOptions::current_json_schema();
         let mut body = self.build_body_with_search(&messages, self.base.is_enable_search(), &schema);
 
-        // 注入 Gemini function calling 工具声明（复用 build_tools_field）
+        // Streaming callers supply tools directly without binding a clone first.
         if !tools.is_empty() {
-            if let Some(tools_field) = self.build_tools_field() {
-                crate::providers::web_citations::append_tools(&mut body, &tools_field);
-            }
+            crate::providers::web_citations::append_tools(&mut body, &function_declarations(&tools));
         }
 
         // 流式端点（不在 URL 中携带 key，改用 x-goog-api-key header）
@@ -785,6 +773,35 @@ mod routing_protocol_tests {
     use crate::providers::reasoning::{ReasoningMode, ReasoningPreference};
     use axum::{extract::OriginalUri, response::IntoResponse, routing::post, Json, Router};
 
+    #[test]
+    fn gemini_tool_schema_preserves_argument_names_and_original_constraints() {
+        let tool = ToolDefinition {
+            name: "example".into(),
+            description: "Example tool".into(),
+            parameters: json!({
+                "type": "object", "additionalProperties": false,
+                "required": ["additionalProperties"],
+                "properties": {
+                    "additionalProperties": {"type": "string"},
+                    "rows": {"type": "array", "items": {"anyOf": [
+                        {"type": "object", "additionalProperties": {"type": "string"}},
+                        {"type": "string"}
+                    ]}}
+                }
+            }),
+        };
+        let body = function_declarations(std::slice::from_ref(&tool));
+        let params = &body[0]["function_declarations"][0]["parameters"];
+        assert!(params.get("additionalProperties").is_none());
+        assert_eq!(params["required"], json!(["additionalProperties"]));
+        assert_eq!(params["properties"]["additionalProperties"]["type"], "string");
+        assert_eq!(
+            params["properties"]["rows"]["items"]["anyOf"],
+            json!([{"type": "object"}, {"type": "string"}])
+        );
+        assert_eq!(tool.parameters["additionalProperties"], false);
+    }
+
     #[tokio::test]
     async fn system_instructions_are_sent_outside_contents_on_all_request_paths() {
         let (sent, mut requests) = mpsc::channel(6);
@@ -823,7 +840,7 @@ mod routing_protocol_tests {
         let tool = ToolDefinition {
             name: "example".into(),
             description: "Example tool".into(),
-            parameters: json!({"type":"object"}),
+            parameters: json!({"type":"object","additionalProperties":false}),
         };
         let with_tools = provider.bind_tools(vec![tool.clone()]).unwrap();
 
@@ -833,7 +850,7 @@ mod routing_protocol_tests {
         assert_eq!(with_tools.invoke(greeting_with_history.clone()).await.unwrap().content, "Hello");
         let mut stream = provider.call_stream_chat(host, None).await.unwrap();
         assert!(matches!(stream.recv().await, Some(StreamEvent::Text { content }) if content == "Hello"));
-        let mut stream = with_tools.stream_with_tools(greeting_with_history, vec![tool]).await.unwrap();
+        let mut stream = provider.stream_with_tools(greeting_with_history, vec![tool]).await.unwrap();
         assert!(matches!(stream.recv().await, Some(StreamEvent::Text { content }) if content == "Hello"));
 
         for index in 0..6 {
@@ -862,6 +879,7 @@ mod routing_protocol_tests {
             assert_eq!(body["contents"], expected_contents);
             if matches!(index, 3 | 5) {
                 assert_eq!(body["tools"][0]["function_declarations"][0]["name"], "example");
+                assert_eq!(body["tools"][0]["function_declarations"][0]["parameters"], json!({"type":"object"}));
             }
         }
         server.abort();
@@ -906,6 +924,32 @@ mod routing_protocol_tests {
             assert!(!provider.base.native.as_ref().unwrap().url(&provider.model, false).contains("secret-test-key"));
             assert!(!provider.base.native.as_ref().unwrap().url(&provider.model, true).contains("secret-test-key"));
         }
+    }
+
+    #[tokio::test]
+    async fn gemini_helium_omits_sampling_penalties() {
+        use crate::providers::base::{scope_provider_call, ProviderCallOptions};
+
+        let options = ProviderCallOptions {
+            presence_penalty: Some(0.3),
+            frequency_penalty: Some(0.2),
+            ..Default::default()
+        };
+        scope_provider_call(options, async {
+            for model in ["gemini-helium", "models/Gemini-Helium", "gemini-2.5-flash"] {
+                let provider = GeminiProvider::new("local-test", model, "", 1.0, 2048, None, None);
+                let body = provider.base.finalize_body(provider.build_body(&[], &None));
+                let config = body["generationConfig"].as_object().unwrap();
+                if model == "gemini-2.5-flash" {
+                    assert_eq!(config["presencePenalty"], json!(0.3));
+                    assert_eq!(config["frequencyPenalty"], json!(0.2));
+                } else {
+                    assert!(!config.contains_key("presencePenalty"), "{model}");
+                    assert!(!config.contains_key("frequencyPenalty"), "{model}");
+                }
+            }
+        })
+        .await;
     }
 
     #[test]

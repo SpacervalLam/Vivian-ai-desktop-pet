@@ -54,11 +54,6 @@ pub fn resume_worker(app: AppHandle, state: &AppState, session_id: &str, job_id:
                 return Err(format!("工作区已变更或权限已收紧：{path}"));
             }
         }
-        if crate::brain::work_effects::pending(session_id)?.iter().any(|effect| {
-            effect.agent_id.as_deref() == Some(job_id) && effect.phase == crate::brain::work_effects::Phase::Dispatched
-        }) {
-            return Err("有操作结果尚未核对。请先在会话中核对后继续。".into());
-        }
         Ok(())
     })?;
     spawn_worker(app, Arc::new(router), state.tool_system.clone(), request, job_id.into());

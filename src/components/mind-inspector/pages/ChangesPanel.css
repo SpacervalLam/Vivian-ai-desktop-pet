@@ -8,8 +8,8 @@
 .change-review-heading, .change-review-path, .change-review-comments article > div { display: flex; align-items: center; gap: 7px; }
 .change-review-heading strong, .change-review-path > span, .change-review-comments article > div > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .change-review-heading button { display: flex; }
-.change-review-scopes { display: flex; gap: 5px; }
-.change-review-scopes button { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.change-review-scopes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.change-review-scopes button { min-width: 0; padding: 5px 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .change-review input, .change-review textarea { box-sizing: border-box; width: 100%; color: var(--codex-ink); background: var(--codex-paper); border: 1px solid var(--codex-line); border-radius: 5px; padding: 7px; font: inherit; }
 .change-review p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .change-review-hint { color: var(--codex-ink-faint); }
@@ -20,9 +20,10 @@
 .change-review-file-count { color: var(--codex-ink-faint); font-variant-numeric: tabular-nums; }
 .change-review-diff-toolbar { display: flex; flex-wrap: wrap; gap: 4px; }
 .change-review-diff-toolbar button:last-child { margin-left: auto; }
-.change-review-code-region { min-width: 0; overflow: hidden; border: 1px solid var(--codex-line); border-radius: 6px; }
+.change-review-code-region { flex-shrink: 0; min-width: 0; overflow: hidden; border: 1px solid var(--codex-line); border-radius: 6px; }
 .change-review-code-view {
   height: 440px;
+  max-height: max(144px, 100dvh - 244px);
   overflow: auto;
   overscroll-behavior: contain;
   min-width: 0;
@@ -80,6 +81,8 @@
   justify-content: center;
   padding: 20px;
 }
+/* Both overlays share the portal. Keep a nested confirmation above the wide review. */
+.change-review-wide-backdrop ~ .mind-confirm-backdrop { z-index: 10050; }
 .change-review-wide-dialog {
   width: min(1240px, 94vw);
   height: min(860px, 90vh);
@@ -103,7 +106,7 @@
   gap: 16px;
 }
 .change-review.is-wide .change-review-tree-col {
-  width: 260px;
+  width: clamp(142px, 24vw, 260px);
   flex-shrink: 0;
   overflow-y: auto;
   padding-right: 10px;
@@ -113,4 +116,54 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
+}
+
+.change-review-scopes button[aria-pressed="true"] { color: var(--codex-accent-deep); font-weight: 600; }
+.change-review .review-target, .review-actions, .review-receipt { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.review-actions { flex-wrap: wrap; }
+.change-review .review-target input { flex: 1; width: auto; min-width: 0; font-family: var(--codex-mono); }
+.change-review select {
+  max-width: 100%;
+  padding: 5px;
+  border: 1px solid var(--codex-line);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--codex-ink);
+  background-color: var(--codex-paper);
+}
+.review-actions [data-operation="discard"] { color: var(--codex-danger); }
+.review-receipt { padding: 7px; background: var(--codex-accent-soft); border-radius: 6px; }
+.review-receipt span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.change-review .change-review-revert-btn { color: var(--codex-ink-soft) !important; }
+.change-review .change-review-path { flex-wrap: wrap; }
+.change-review .change-review-path > span:not(.change-review-file-nav) { font-family: var(--codex-mono); flex: 1 1 110px; }
+.change-review .change-review-path > .change-review-file-nav { flex: 0 0 auto; }
+.change-review :is(.change-review-stats,.change-review-metadata,.change-review-hunk-count,.change-review-editor pre) {
+  font-family: var(--codex-mono);
+}
+.change-review:not(.is-wide) .change-review-tree-col .work-file-tree { max-height: min(24vh, 215px); overflow: auto; }
+.change-review .change-review-code-view { --diffs-font-size: 12px; }
+
+.change-review.is-wide .change-review-scopes { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 720px), (max-height: 540px) {
+  .change-review-wide-backdrop { padding: 10px; }
+  .change-review-wide-dialog { width: min(1240px, 100%); height: min(860px, 100%); }
+  .change-review.is-wide { padding: 10px; gap: 7px; }
+  .change-review.is-wide .change-review-body { gap: 10px; }
+  .change-review.is-wide .change-review-tree-col { padding-right: 7px; }
+  .change-review.is-wide .change-review-detail { gap: 5px; }
+  .change-review.is-wide .change-review-path { padding: 4px 0; }
+}
+@media (max-width: 720px) {
+  .change-review.is-wide .change-review-scopes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .change-review.is-wide .change-review-body { flex-direction: column; overflow-y: auto; }
+  .change-review.is-wide .change-review-tree-col {
+    width: auto;
+    padding-right: 0;
+    border-right: 0;
+    max-height: 120px;
+  }
+  .change-review.is-wide .change-review-diff-col { flex: none; overflow: visible; }
 }
