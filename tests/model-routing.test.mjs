@@ -22,10 +22,14 @@ assert.ok(bundle.outputFiles[0].text.includes('characterTaskCatalog'));
 assert.ok(bundle.outputFiles[0].text.includes('query_rewrite'));
 
 // 每一个会给用户看的键都必须在三种语言里各出现一次。
-const translations = readFileSync('src/i18n/index.ts', 'utf8');
+const translations = ['zh-CN', 'en', 'ja'].map(language => [
+  language, readFileSync(`src/i18n/locales/${language}.ts`, 'utf8'),
+]);
 const expectInAllLanguages = (key, label) => {
   const bare = key.replace('config.', '');
-  assert.equal([...translations.matchAll(new RegExp(`\\b${bare}:`, 'g'))].length, 3, `${label}: in all languages`);
+  for (const [language, source] of translations) {
+    assert.equal([...source.matchAll(new RegExp(`\\b${bare}:`, 'g'))].length, 1, `${label}: ${language}`);
+  }
 };
 for (const tier of tiers) {
   expectInAllLanguages(tier.labelKey, tier.id);

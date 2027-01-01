@@ -139,20 +139,15 @@ impl BehaviorContent {
     /// 转换为 ProactiveAction（保留所有扩展字段）
     pub fn into_action(self, trigger: ProactiveTrigger, now: f64) -> ProactiveAction {
         ProactiveAction {
-            topic_event_id: None,
-            attention_evidence_at: None,
-            work_notice_id: None,
-            wakeup_id: None,
-            trigger: trigger.as_str().to_string(),
-            content: self.text,
-            timestamp: now,
-            priority: trigger.priority(),
+            expression: promptable_expression_names().split(", ")
+                .find(|name| !name.is_empty() && name.eq_ignore_ascii_case(self.expression.trim()))
+                .unwrap_or_default().to_owned(),
             delivery_channel: self.delivery_channel,
             content_type: self.content_type,
             importance: self.importance,
             value_score: self.value_score,
             listener: self.listener,
-            peer_social_spark: false,
+            ..ProactiveAction::from_trigger(trigger, self.text, now)
         }
     }
 }
@@ -473,7 +468,7 @@ fn build_proactive_directive(
         }
         ProactiveTrigger::TopicExtension => {
             let packaged = serde_json::from_str::<serde_json::Value>(
-                crate::character_packages::text(char_id, "topic_interests.json"),
+                &crate::character_packages::text(char_id, "topic_interests.json"),
             )
             .ok();
             let interest = packaged
@@ -700,6 +695,28 @@ fn proactive_channel_instruction(channel: &str) -> String {
     format!("[Locked conversation channel: {}] {} Include delivery_channel matching this channel (direct=bubble, wechat=chat_window). Do not switch transport within this topic. If nothing is worth saying, keep DONT_NOTIFY.", channel, crate::pipeline::prompt_modules::build_channel_style_guide(channel))
 }
 
+/// Fit a spontaneous bubble without reading half of the next sentence aloud.
+pub(super) fn bubble_text(text: &str) -> String {
+    let text = text.trim();
+    let Some((end, _)) = text.char_indices().nth(60) else {
+        return text.to_owned();
+    };
+    let prefix = &text[..end];
+    for (index, ch) in prefix.char_indices().rev() {
+        let after = &text[index + ch.len_utf8()..];
+        if matches!(ch, '。' | '！' | '？' | '!' | '?') || (ch == '.' && after.starts_with(char::is_whitespace)) {
+            let tail = &prefix[index + ch.len_utf8()..];
+            let closes = tail.trim_start_matches(['”', '’', '」', '』', '"']);
+            return prefix[..prefix.len() - closes.len()].to_owned();
+        }
+    }
+    let (last, _) = prefix.char_indices().next_back().unwrap();
+    let fragment = &prefix[..last];
+    let cut = fragment.rfind(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '、' | '；'));
+    let phrase = cut.filter(|&at| at > 0).map_or(fragment, |at| &fragment[..at]);
+    format!("{}…", phrase.trim_end())
+}
+
 /// 主动消息可用的表情名，取自与前端渲染器同源的动作词表。
 ///
 /// 只取 `promptable` 的神态条目；动作名不在这里——主动消息一次只说一句，
@@ -733,7 +750,9 @@ static PROMPTABLE_EXPRESSIONS: once_cell::sync::Lazy<String> = once_cell::sync::
             continue;
         }
         if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
-            if !names.contains(&name) {
+            // A conversational expression must not put the pet to sleep,
+            // wake it up, or start an unrelated care transition.
+            if !matches!(name, "sleep" | "wake" | "tend" | "tend-out") && !names.contains(&name) {
                 names.push(name);
             }
         }
@@ -765,9 +784,9 @@ fn proactive_output_format(lang_norm: &str, expression_names: &str) -> String {
         }
     };
     match lang_norm {
-        "en" => format!(r#"Output JSON: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}. Optional content_type (share/greeting/info/reminder) and value_score (0.0-1.0 for share). Plain text only — no Markdown, HTML, or inline <e>/<m> tags; expression goes in its own field. {expression_hint} Decide whether there is something concrete worth saying: a real memory, observation, mood change, or specific question. If not, choose DONT_NOTIFY with empty text. A trigger grants permission to speak; it does not require speech. Respect the user's focus and quiet preferences. Include delivery_channel (bubble/chat_window) based on meaning, not punctuation."#),
-        "ja" => format!(r#"JSON を出力: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}。任意: content_type (share/greeting/info/reminder)、share の value_score (0.0-1.0)。text はプレーンテキストのみ — Markdown、HTML、インラインの <e>/<m> タグは禁止。表情は expression フィールドに書く。{expression_hint} 実際の記憶、観察、気分の変化、具体的な質問など、今言う価値がある場合だけ NOTIFY。なければ DONT_NOTIFY、text は空にする。トリガーは発言の許可であり義務ではない。ユーザーの集中と静かにしてほしい意向を尊重する。文の意味に基づいて delivery_channel (bubble/chat_window) を選ぶ。"#),
-        _ => format!(r#"输出 JSON：{{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}。可选 content_type（share/greeting/info/reminder）及 share 的 value_score（0.0-1.0）。text 只能是纯文本，不含 Markdown、HTML 或内联 <e>/<m> 标签；神态写进 expression 字段。{expression_hint}先判断有没有具体、值得此刻说的内容：真实记忆、观察、心情变化或想问的具体问题。没有就输出 DONT_NOTIFY 且 text 为空。触发条件只是允许开口，不要求硬凑寒暄。尊重用户的专注和安静偏好。按语义选择 delivery_channel（bubble/chat_window），不按问号或固定频率选。"#),
+        "en" => format!(r#"Output JSON: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}. Optional content_type (share/greeting/info/reminder) and value_score (0.0-1.0 for share). Keep a bubble to one complete thought within 60 characters. Plain text only — no Markdown, HTML, or inline <e>/<m> tags; expression goes in its own field. {expression_hint} Decide whether there is something concrete worth saying: a real memory, observation, mood change, or specific question. If not, choose DONT_NOTIFY with empty text. A trigger grants permission to speak; it does not require speech. Respect the user's focus and quiet preferences. Include delivery_channel (bubble/chat_window) based on meaning, not punctuation."#),
+        "ja" => format!(r#"JSON を出力: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}。任意: content_type (share/greeting/info/reminder)、share の value_score (0.0-1.0)。吹き出しは60文字以内で一つの話を言い切る。text はプレーンテキストのみ — Markdown、HTML、インラインの <e>/<m> タグは禁止。表情は expression フィールドに書く。{expression_hint} 実際の記憶、観察、気分の変化、具体的な質問など、今言う価値がある場合だけ NOTIFY。なければ DONT_NOTIFY、text は空にする。トリガーは発言の許可であり義務ではない。ユーザーの集中と静かにしてほしい意向を尊重する。文の意味に基づいて delivery_channel (bubble/chat_window) を選ぶ。"#),
+        _ => format!(r#"输出 JSON：{{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}。可选 content_type（share/greeting/info/reminder）及 share 的 value_score（0.0-1.0）。气泡只说一件事，60 字内说完整。text 只能是纯文本，不含 Markdown、HTML 或内联 <e>/<m> 标签；神态写进 expression 字段。{expression_hint}先判断有没有具体、值得此刻说的内容：真实记忆、观察、心情变化或想问的具体问题。没有就输出 DONT_NOTIFY 且 text 为空。触发条件只是允许开口，不要求硬凑寒暄。尊重用户的专注和安静偏好。按语义选择 delivery_channel（bubble/chat_window），不按问号或固定频率选。"#),
     }
 }
 
@@ -847,17 +866,16 @@ mod non_response_prompt_tests {
         let step = PromptBuildingStep::new();
         {
             let messages = BehaviorDecider::build_messages(
-                ProactiveTrigger::CrossCharacterReply, &ctx, "zh", "vivian",
+                ProactiveTrigger::CrossCharacterReply, &ctx, "zh", "custom-pet",
                 &step, "", "", &[], "", 0,
             ).unwrap();
             let system = messages.iter().filter(|m| m.role == "system")
                 .map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
             assert!(system.contains("[CROSS_CHARACTER_VOICE]"), "{system}");
-            assert!(system.contains("Keep Vivian"), "{system}");
-            assert!(!system.contains("Keep Nana"), "{system}");
+            assert!(system.contains("[/CROSS_CHARACTER_VOICE]"), "{system}");
         }
         let plain = BehaviorDecider::build_messages(
-            ProactiveTrigger::HourlyGreeting, &ctx, "zh", "vivian", &PromptBuildingStep::new(),
+            ProactiveTrigger::HourlyGreeting, &ctx, "zh", "custom-pet", &PromptBuildingStep::new(),
             "", "", &[], "", 0,
         ).unwrap();
         assert!(!plain[0].content.contains("[CROSS_CHARACTER_VOICE]"));
@@ -900,6 +918,31 @@ mod delivery_channel_tests {
         let content = super::super::ProactiveOrchestrator::parse_proactive_json(&raw).unwrap();
         assert!(content.text.ends_with('。'), "气泡文案不应停在半句: {}", content.text);
         assert_eq!(content.text, serde_json::from_str::<serde_json::Value>(&raw).unwrap()["text"].as_str().unwrap());
+    }
+
+    #[test]
+    fn overlong_bubbles_end_at_a_sentence_or_phrase_boundary() {
+        assert_eq!(bubble_text(&format!("听到一句「慢慢来。」{}", "很长".repeat(32))), "听到一句「慢慢来。」");
+        assert_eq!(bubble_text(&format!("It's 3.14 today. {}", "more ".repeat(12))), "It's 3.14 today.");
+        assert_eq!(bubble_text(&format!("我想起一件事，{}", "很长".repeat(32))), "我想起一件事…");
+        assert_eq!(bubble_text(&"哈".repeat(60)), "哈".repeat(60));
+        assert_eq!(bubble_text(&"哈".repeat(61)), format!("{}…", "哈".repeat(59)));
+    }
+
+    #[test]
+    fn spontaneous_actions_keep_only_conversational_expressions_and_expire_observations() {
+        let action = |name: &str, trigger| BehaviorContent {
+            text: "这首歌的前奏真可爱".into(),
+            expression: name.into(),
+            ..Default::default()
+        }.into_action(trigger, 10.0);
+        let music = action(" Happy ", ProactiveTrigger::MusicChanged);
+        assert_eq!(music.expression, "happy");
+        assert_eq!(music.expires_at, Some(130.0));
+        assert_eq!(action("sleep", ProactiveTrigger::WindowTrigger).expression, "");
+        assert_eq!(action("missing", ProactiveTrigger::WelcomeBack).expression, "");
+        assert_eq!(action("", ProactiveTrigger::WindowTrigger).expires_at, Some(70.0));
+        assert_eq!(action("", ProactiveTrigger::WorkNotice).expires_at, None);
     }
 
     #[test]

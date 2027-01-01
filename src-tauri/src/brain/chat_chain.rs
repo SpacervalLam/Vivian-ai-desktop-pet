@@ -99,6 +99,13 @@ where
 /// Consolidator 触发间隔：每 N 次对话后执行一次过期清理
 const CONSOLIDATOR_INTERVAL: u64 = 10;
 
+/// Request-local input facts. A failed or suppressed turn has no write target.
+pub struct SubmittedMessage<'a> {
+    pub queued_at: chrono::DateTime<chrono::Local>,
+    pub attachment: Option<&'a serde_json::Value>,
+}
+
+
 /// 批量累积器：将每轮对话消息累积到缓冲区，达到阈值时一次性处理。
 ///
 /// 用于降低 AutoExtractor 和 Psychology Insight 等辅助 LLM 调用的频率：
@@ -134,6 +141,8 @@ pub struct BrainChatChain {
     pub enable_expiration: bool,
     /// 巩固流水线（Stage 1/2/3：ShortTerm→MidTerm→LongTerm→Insight）
     pub pipeline: Arc<ConsolidationPipeline>,
+    /// 后台语义话题整理器（按多轮完整对话上下文归并/切分话题并提炼主题名）
+    pub topic_organizer: Arc<crate::memory::topic_organizer::TopicOrganizer>,
     /// 时间戳记忆容器（40 阈值摘要，保留最近 8 条）
     pub time_stamped: Arc<RwLock<TimeStampedMemory>>,
     /// 多级对话存档（压缩后的经历伪常驻于上下文，持久化跨重启）
@@ -241,6 +250,10 @@ impl BrainChatChain {
         let pipeline = Arc::new(ConsolidationPipeline::new(
             router.clone(),
             config.memory.consolidation.clone(),
+            dialogue.clone(),
+        ));
+        let topic_organizer = Arc::new(crate::memory::topic_organizer::TopicOrganizer::new(
+            router.clone(),
             dialogue.clone(),
         ));
         let time_stamped = Arc::new(RwLock::new(TimeStampedMemory::new()));
@@ -379,7 +392,7 @@ impl BrainChatChain {
             Box::new(CompanionContextGather::new(rewrite, semantic, retrieval,
                 Box::new(TimingMiddleware::new("web_context",
                     Box::new(WebContextRunnable::with_router(router.clone())))), prompt_step)
-                .with_turn_resolution(router.clone(), char_id.into(), task_tracker.clone())),
+                .with_task_tracking(char_id.into(), task_tracker.clone())),
         )));
         // AI 响应生成（智能路由 + 故障降级 + JSON 提取 + 工具调用执行）
         // 工具调用管理器：max_iterations / feedback_history_chars 从 config.tools 读取
@@ -476,6 +489,7 @@ impl BrainChatChain {
             consolidator,
             enable_expiration,
             pipeline,
+            topic_organizer,
             time_stamped,
             conversation_archive,
             psychology,
@@ -1000,8 +1014,11 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
     }
 
     fn schedule_reflection(&self, state: PipelineState) {
-        if let Err(error) = self.psychology.record_interaction("neutral", 0.0) {
-            tracing::warn!("[Reflection] 记录交互失败: {}", error);
+        let is_peer_turn = state.current_channel == "cross_character";
+        if !is_peer_turn {
+            let ctrl = crate::brain::interruption_controller::global_interruption_controller();
+            ctrl.record_user_activity();
+            ctrl.record_user_response_for(&self.char_id);
         }
         let reflection = self.reflection.clone();
         let gate = self.reflection_gate.clone();
@@ -1013,7 +1030,12 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
         spawn_latest_reflection(gate, revision.clone(), move |turn| async move {
             let reflection = reflection.for_turn(revision.clone(), turn);
             let result = reflection.ainvoke(state.to_json(), None).await;
-            if revision.load(Ordering::SeqCst) != turn { return; }
+            if revision.load(Ordering::SeqCst) != turn {
+                if !is_peer_turn {
+                    let _ = psychology.record_interaction("neutral", 0.0);
+                }
+                return;
+            }
             match result {
                 Ok(value) => {
                     let reflected = PipelineState::from_json(value);
@@ -1035,11 +1057,17 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                     if let Some((exec,appraisal))=executive.as_ref().zip(reflected.appraisal.as_ref()) {
                         exec.appraise_exchange(appraisal,chrono::Utc::now().timestamp());
                     }
-                    let sentiment_value = match sentiment {
+                    // 传入未缩放的基线 sentiment（apply_relationship_update 内部会乘以 intensity，避免二次平方衰减）
+                    let base_sentiment = match sentiment {
                         "happy" => 0.8, "sad" => -0.5, "angry" => -0.7,
                         "anxious" => -0.4, "frustrated" => -0.6, _ => 0.0,
-                    } * intensity;
-                    psychology.apply_relationship_update(sentiment_value, intensity);
+                    };
+                    if !is_peer_turn {
+                        psychology.apply_relationship_update(base_sentiment, intensity);
+                        if let Err(error) = psychology.record_interaction(sentiment, intensity) {
+                            tracing::warn!("[Reflection] 记录交互失败: {}", error);
+                        }
+                    }
                     if revision.load(Ordering::SeqCst) == turn {
                         if let Some(executor) = executor {
                             let mut actions = reflected.control_actions.clone();
@@ -1055,7 +1083,12 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                         }
                     }
                 }
-                Err(error) => tracing::warn!("[Reflection] 后台反思失败: {}", error),
+                Err(error) => {
+                    tracing::warn!("[Reflection] 后台反思失败: {}", error);
+                    if !is_peer_turn {
+                        let _ = psychology.record_interaction("neutral", 0.0);
+                    }
+                }
             }
         });
     }
@@ -1158,13 +1191,14 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
         stream: bool,
         skip_dialogue_write: bool,
     ) -> VivianResult<AiResponse> {
-        self.ainvoke_with_visual_evidence(user_input, stream, skip_dialogue_write, None).await
+        self.ainvoke_with_visual_evidence(user_input, stream, skip_dialogue_write, None, None).await
     }
 
     pub async fn ainvoke_with_visual_evidence(
         &self, user_input: &str, stream: bool, skip_dialogue_write: bool, visual_evidence: Option<&str>,
+        submitted: Option<SubmittedMessage<'_>>,
     ) -> VivianResult<AiResponse> {
-        let run = self.ainvoke_turn(user_input, stream, skip_dialogue_write, visual_evidence);
+        let run = self.ainvoke_turn(user_input, stream, skip_dialogue_write, visual_evidence, submitted);
         if let Some(manager) = &self.tool_call_manager {
             manager.execution_control.lease().scope(run).await
         } else { run.await }
@@ -1172,20 +1206,24 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
 
     async fn ainvoke_turn(
         &self, user_input: &str, stream: bool, skip_dialogue_write: bool, visual_evidence: Option<&str>,
+        submitted: Option<SubmittedMessage<'_>>,
     ) -> VivianResult<AiResponse> {
         let mut state = self.prepare_pipeline_state(user_input).await?;
         if !skip_dialogue_write && !state.is_command && !user_input.trim().is_empty() && state.current_channel != "cross_character"
             && !state.is_system_directive() && !state.is_proactive_greeting() {
-            state.metadata["resolve_contextual_intent"] = serde_json::json!(true);
+            state.metadata["track_user_turn"] = serde_json::json!(true);
         }
 
         if let Some(evidence) = visual_evidence {
             state.metadata["visual_evidence"] = serde_json::json!(evidence);
         }
 
-        let (final_state, response) = self
+        let (final_state, mut response) = self
             .execute_pipeline_and_build_response(state, stream, user_input)
             .await?;
+        if crate::generation::cancelled() {
+            return Err(crate::error::VivianError::Other("本轮生成已停止".into()));
+        }
         let is_peer_turn = final_state.current_channel == "cross_character";
 
         self.learn_tool_habits(user_input, &final_state, skip_dialogue_write);
@@ -1193,7 +1231,7 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
             let receipts = final_state.metadata.get("verified_tool_receipts").and_then(serde_json::Value::as_array)
                 .map(Vec::as_slice).unwrap_or(&[]);
             let mut tracker = self.task_tracker.for_channel(&final_state.current_channel).lock();
-            tracker.observe(revision, user_input,
+            tracker.observe(revision, final_state.metadata["dialogue_goal"].as_str().unwrap_or(user_input),
                 AIResponseGenerationRunnable::requests_execution(&final_state),
                 &MemorySavingRunnable::strip_json_if_any(&response.text), receipts,
                 crate::memory::types::current_timestamp());
@@ -1392,6 +1430,18 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
             user_msg.meta = Some(
                 crate::messages::MessageMeta::user().with_channel(&channel),
             );
+            if let Some(submission) = submitted {
+                user_msg.timestamp = Some(submission.queued_at);
+                if let Some(fields) = submission.attachment.and_then(|m| m.as_object()) {
+                    for (key, value) in fields {
+                        // Never let an attachment forge the message identity or routing.
+                        if !matches!(key.as_str(), "utterance_id" | "speaker" | "listener" | "perspective"
+                            | "channel" | "venue" | "knowledge_source" | "session_id") {
+                            user_metadata[key.as_str()] = value.clone();
+                        }
+                    }
+                }
+            }
             if is_broadcast && speaker == "user" {
                 user_msg.timestamp = crate::spoken_turn::input_timestamp_ms()
                     .and_then(chrono::DateTime::from_timestamp_millis)
@@ -1444,25 +1494,30 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                     session_id: self.dialogue.get_session_id(), metadata: metadata.clone(),
                 });
             }
+            let mut recorded_topic = false;
             if !is_cross_character_input && matches!(channel.as_str(), "direct" | "broadcast")
                 && final_state.metadata["skip_memory_save"] != true && final_state.metadata["execution_interrupted"] != true
                 && !final_state.is_command && !final_state.is_system_directive()
                 && !final_state.is_proactive_greeting() && !clean_ai.trim().is_empty()
             {
-                if let Err(error) = self.memory.topics.record(
-                    &final_state.conversation_id, &raw_input,
+                match self.memory.topics.record_exchange(
+                    &final_state.conversation_id, &raw_input, &clean_ai,
                     &extraction_sources[0].id, &extraction_sources[1].id,
                     final_state.metadata["growth_source_memory_id"].as_str(),
                     chrono::Utc::now().timestamp(),
                 ) {
-                    tracing::warn!(%error, "Could not index dialogue topic");
+                    Ok(()) => recorded_topic = true,
+                    Err(error) => tracing::warn!(%error, "Could not index dialogue topic"),
                 }
             }
             if let Some(preview) = final_state.metadata.get("recall_preview") {
                 ai_metadata["recall_preview"] = preview.clone();
             }
-            self.dialogue.add_message_with_metadata(user_msg, user_metadata);
-            self.dialogue.add_message_with_metadata(ai_msg, ai_metadata);
+            response.user_entry = self.dialogue.record_message(user_msg, user_metadata);
+            response.assistant_entry = self.dialogue.record_message(ai_msg, ai_metadata);
+            if recorded_topic {
+                self.topic_organizer.schedule_after_record(self.memory.clone());
+            }
             if !clean_ai.trim().is_empty() && !is_cross_character_input
                 && crate::types::channel::is_private(&channel)
             {
@@ -1484,7 +1539,7 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
                 .and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
             let wallpaper_evidence: Vec<_> = verified.iter()
                 .filter(|c| c.get("tool_name").or_else(|| c.get("tool")).and_then(serde_json::Value::as_str)
-                    .is_some_and(|name| matches!(name, "wallpaper_list" | "wallpaper_set")))
+                    .is_some_and(|name| matches!(name, "wallpaper_control" | "wallpaper_list" | "wallpaper_set")))
                 .cloned().collect();
             if !wallpaper_evidence.is_empty() && !is_cross_character_input {
                 let compact = compact_wallpaper_evidence(&wallpaper_evidence);
@@ -1546,6 +1601,26 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
     }
 
 
+    /// Generate an optional bystander chime-in without committing to dialogue yet.
+    /// The caller checks final delivery gates (no new user turn, no typing, topic
+    /// not muted) before emitting the bubble and atomically recording/mirroring it,
+    /// so aborted interjections never leave ghost messages in conversation history.
+    pub async fn ainvoke_bystander_interjection(&self, directive: &str) -> VivianResult<AiResponse> {
+        let mut state = self.prepare_pipeline_state(directive).await?;
+        state.set_skip_memory_save(true);
+        state.mark_system_directive();
+        state.mark_proactive_greeting();
+        let (_, mut response) = self
+            .execute_pipeline_and_build_response(state, false, directive)
+            .await?;
+        if response.response_mode == "ignore" {
+            response.text.clear();
+        } else {
+            response.text = MemorySavingRunnable::strip_json_if_any(&response.text);
+        }
+        Ok(response)
+    }
+
     /// Internal directive with an optional overheard exchange.
     ///
     /// The observation is persisted after successful generation as a system
@@ -1561,7 +1636,7 @@ Choose the appropriate expression and motion. Leave empty if nothing fits.",
         state.mark_system_directive();
         state.mark_proactive_greeting();
         let (_, response) = self.execute_pipeline_and_build_response(state, false, directive).await?;
-        if !response.text.trim().is_empty() {
+        if response.response_mode != "ignore" && !response.text.trim().is_empty() {
             if let Some(exchange) = observation.filter(|value| !value.trim().is_empty()) {
                 let observed_at = crate::utils::prompt_time::format_prompt_time(
                     chrono::Local::now().timestamp() as f64);

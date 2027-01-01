@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUP_CHARACTERS = ('vivian', 'nana', 'chatgpt', 'claude', 'deepseek')
+import re
 RELEASE_DIRECTORY = ROOT / 'release' / 'characters'
 
 
@@ -87,29 +87,60 @@ def build(character: str, destination: Path) -> dict:
             'filename': filename, 'bytes': size, 'sha256': checksum}
 
 
+def installer_macros(rows):
+    """Use numeric NSIS symbols so package IDs never become variable names."""
+    groups = {key: [] for key in ('StarterDeclarations', 'StarterPages', 'StarterSwitches',
+              'StarterChecks', 'StarterCopies', 'RequireStarterCharacter')}
+    require = groups['RequireStarterCharacter']
+    for i, row in enumerate(rows):
+        cid, archive = row['id'], row['filename']
+        if not re.fullmatch(r'[a-z0-9-]+', cid) or not re.fullmatch(r'[A-Za-z0-9_.+-]+\.zip', archive):
+            raise ValueError('Unsafe installer character ID or filename')
+        var = f'Pack{i}'
+        page, slot = divmod(i, 6)
+        if not slot:
+            groups['StarterPages'].append(f'!insertmacro StarterPage {page}')
+            groups[f'StarterRows{page}'] = []
+            groups[f'StarterStates{page}'] = []
+        declarations = groups['StarterDeclarations']
+        declarations.extend(f'Var {var}{field}' for field in ('Choice', 'Checkbox', 'ArchivePath'))
+        declarations.append(f'!insertmacro StarterBrowse {var} "{archive}"')
+        groups[f'StarterRows{page}'].append(f'!insertmacro StarterRow {var} "{archive}" {39+17*slot} "{cid}"')
+        groups[f'StarterStates{page}'].append(f'${{NSD_GetState}} ${var}Checkbox ${var}Choice')
+        groups['StarterSwitches'].append(f'!insertmacro StarterSwitch {var} {cid.upper()} "{archive}"')
+        groups['StarterChecks'].append(f'!insertmacro RequireSelectedArchive {var} "{archive}"')
+        groups['StarterCopies'].append(f'!insertmacro CopyStarterCharacter {var} {cid} "{archive}"')
+        require.append(('${If}' if not i else '${AndIf}') + f' ${var}Choice != ${{BST_CHECKED}}')
+    if rows:
+        require.extend(['MessageBox MB_OK|MB_ICONEXCLAMATION "请至少选择一个桌宠。" /SD IDOK',
+                        'Abort', '${EndIf}'])
+        groups[f'StarterStates{page}'].append('!insertmacro RequireStarterCharacter')
+    return ''.join(f'!macro {key}\n' + ''.join(f'  {line}\n' for line in lines) + '!macroend\n'
+                   for key, lines in groups.items())
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('characters', nargs='*')
     parser.add_argument('--output', type=Path, default=RELEASE_DIRECTORY)
     args = parser.parse_args()
     characters = args.characters or sorted(
-        set(SETUP_CHARACTERS) | {p.parent.name for p in (ROOT / 'character-packs').glob('*/character.json')}
+        {p.parent.name for p in (ROOT / 'character-packs').glob('*/character.json')}
     )
-    subprocess.run(['node', str(ROOT / 'scripts' / 'prepare-character-release.mjs'), *characters], cwd=ROOT, check=True)
+    if characters:
+        subprocess.run(['node', str(ROOT / 'scripts' / 'prepare-character-release.mjs'), *characters], cwd=ROOT, check=True)
     rows = [build(character, args.output) for character in characters]
     if args.characters and (args.output / 'catalog.json').exists():
         previous = json.loads((args.output / 'catalog.json').read_text(encoding='utf-8'))
         rows += [row for row in previous if row['id'] not in characters and (args.output / row['filename']).exists()]
     rows.sort(key=lambda row: row['id'])
+    args.output.mkdir(parents=True, exist_ok=True)
     with atomic_output(args.output / 'catalog.json') as catalog:
         catalog.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if not args.characters and args.output.resolve() == RELEASE_DIRECTORY:
         setup = ROOT / 'tmp' / 'setup-character-packages.nsh'
-        by_id = {row['id']: row for row in rows}
+        setup.parent.mkdir(parents=True, exist_ok=True)
         with atomic_output(setup) as temporary:
-            temporary.write_text(''.join(
-                f'!define SETUP_{id.upper()}_ZIP "{by_id[id]["filename"]}"\n'
-                for id in SETUP_CHARACTERS
-            ), encoding='utf-8')
+            temporary.write_text(installer_macros(rows), encoding='utf-8')
     for row in rows:
         print(f'{row["name"]}: {row["filename"]} ({row["bytes"] / 1048576:.1f} MiB)')

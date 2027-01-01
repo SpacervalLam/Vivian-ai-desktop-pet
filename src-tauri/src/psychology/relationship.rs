@@ -910,6 +910,10 @@ impl RelationshipEvent {
         self
     }
 
+    pub fn with_duration(mut self, duration_hours: f64) -> Self {
+        self.duration_hours = duration_hours;
+        self
+    }
 
     pub fn with_sentiment(mut self, sentiment: &str) -> Self {
         self.sentiment = sentiment.to_string();

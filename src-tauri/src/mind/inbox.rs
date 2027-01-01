@@ -32,6 +32,15 @@ pub enum MessageState {
     Completed,
     Interrupted,
 }
+// Keep the original IDs and UTF-8 byte ranges even after the combined turn
+// has completed. A retry must match its own payload, not the combined text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PeerPart {
+    id: String,
+    start: usize,
+    end: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxMessage {
     pub id: String,
@@ -44,6 +53,8 @@ pub struct InboxMessage {
     pub concern_id: Option<String>,
     pub kind: MessageKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    peer_parts: Vec<PeerPart>,
     pub received_at: i64,
     pub state: MessageState,
     pub attempts: u8,
@@ -51,6 +62,37 @@ pub struct InboxMessage {
     pub error: Option<String>,
 }
 impl InboxMessage {
+    fn same_route(&self, other: &Self) -> bool {
+        self.sender == other.sender
+            && self.recipient == other.recipient
+            && self.channel == other.channel
+            && self.thread_id == other.thread_id
+            && self.kind == other.kind
+            && self.in_reply_to == other.in_reply_to
+            && self.concern_id == other.concern_id
+    }
+
+    fn original_text(&self, id: &str) -> Result<Option<&str>, String> {
+        if self.peer_parts.is_empty() {
+            return Ok((self.id == id).then_some(self.text.as_str()));
+        }
+        let Some(part) = self.peer_parts.iter().find(|part| part.id == id) else {
+            return Ok(None);
+        };
+        self.text.get(part.start..part.end).map(Some)
+            .ok_or_else(|| "合并消息的原文范围无效".to_string())
+    }
+
+    fn append_peer(&mut self, next: &Self) {
+        if self.peer_parts.is_empty() {
+            self.peer_parts.push(PeerPart { id: self.id.clone(), start: 0, end: self.text.len() });
+        }
+        self.text.push_str("\n\n");
+        let start = self.text.len();
+        self.text.push_str(&next.text);
+        self.peer_parts.push(PeerPart { id: next.id.clone(), start, end: self.text.len() });
+    }
+
     pub fn new(
         id: String,
         sender: String,
@@ -69,6 +111,7 @@ impl InboxMessage {
             thread_id,
             kind,
             text,
+            peer_parts: Vec::new(),
             received_at: now,
             in_reply_to: None,
             concern_id: None,
@@ -142,23 +185,45 @@ impl Inbox {
     }
     /// Idempotent by identity and envelope: a retry cannot change an accepted input.
     pub fn receive(&self, message: InboxMessage) -> Result<bool, String> {
+        self.receive_inner(message, false).map(|(_, inserted)| inserted)
+    }
+
+    /// Returns the canonical turn ID and whether a new queued turn was created.
+    /// A replay and a distinct follow-up in the same burst both reuse the turn.
+    pub(crate) fn receive_peer_request(&self, message: InboxMessage) -> Result<(String, bool), String> {
+        if message.kind != MessageKind::PeerRequest {
+            return Err("仅同伴请求可以合并".into());
+        }
+        self.receive_inner(message, true)
+    }
+
+    fn receive_inner(&self, message: InboxMessage, merge_peer: bool) -> Result<(String, bool), String> {
         if message.id.is_empty() || message.recipient.is_empty() || message.text.trim().is_empty() {
             return Err("无效的收件消息".into());
         }
         self.update(|state| {
-            if let Some(old) = state.messages.iter().find(|old| old.id == message.id) {
-                if old.sender != message.sender
-                    || old.recipient != message.recipient
-                    || old.channel != message.channel
-                    || old.thread_id != message.thread_id
-                    || old.kind != message.kind
-                    || old.text != message.text
-                    || old.in_reply_to != message.in_reply_to
-                    || old.concern_id != message.concern_id
-                {
-                    return Err("消息 ID 已用于另一份内容".into());
+            // Identity must be checked under the same lock, before any merge.
+            for old in &state.messages {
+                if let Some(original) = old.original_text(&message.id)? {
+                    if !old.same_route(&message) || original != message.text {
+                        return Err("消息 ID 已用于另一份内容".into());
+                    }
+                    return Ok((old.id.clone(), false));
                 }
-                return Ok(false);
+            }
+            if merge_peer && !message.thread_id.is_empty() {
+                if let Some(target) = state.messages.iter_mut().rev().find(|old| {
+                    old.same_route(&message) && old.state == MessageState::Queued
+                        && old.attempts == 0 && old.error.is_none()
+                        && (0..=1).contains(&message.received_at.saturating_sub(old.received_at))
+                }) {
+                    if target.peer_parts.len() < 64
+                        && target.text.chars().count() + 2 + message.text.chars().count() <= 4000
+                    {
+                        target.append_peer(&message);
+                        return Ok((target.id.clone(), false));
+                    }
+                }
             }
             if state
                 .messages
@@ -185,48 +250,9 @@ impl Inbox {
                 };
                 state.messages.remove(index);
             }
+            let id = message.id.clone();
             state.messages.push(message);
-            Ok(true)
-        })
-    }
-    /// 把同一线程短时间内连续到达的自治事件折叠进仍在排队的上一条。
-    ///
-    /// 只合并「尚未领取、尚未重试」的 Queued 消息：已被处理的消息不能追改，
-    /// 避免改变一次 run 的输入。返回被合并到的消息 ID。
-    pub fn merge_into_pending(
-        &self,
-        kind: MessageKind,
-        sender: &str,
-        recipient: &str,
-        channel: &str,
-        thread_id: &str,
-        window_secs: i64,
-        text: &str,
-    ) -> Result<Option<String>, String> {
-        let text = text.trim();
-        if text.is_empty() || thread_id.is_empty() {
-            return Ok(None);
-        }
-        self.update(|state| {
-            let now = chrono::Utc::now().timestamp();
-            let Some(target) = state.messages.iter_mut().rev().find(|message| {
-                message.kind == kind
-                    && message.sender == sender
-                    && message.recipient == recipient
-                    && message.channel == channel
-                    && message.thread_id == thread_id
-                    && message.state == MessageState::Queued
-                    && message.attempts == 0
-                    && now - message.received_at <= window_secs
-            }) else {
-                return Ok(None);
-            };
-            if target.text.chars().count() + text.chars().count() > 4000 {
-                return Ok(None);
-            }
-            target.text.push_str("\n\n");
-            target.text.push_str(text);
-            Ok(Some(target.id.clone()))
+            Ok((id, true))
         })
     }
 
@@ -248,16 +274,21 @@ impl Inbox {
             .collect()
     }
     pub fn claim(&self, id: &str, now: i64) -> Result<bool, String> {
+        self.claim_message(id, now).map(|claimed| claimed.is_some())
+    }
+
+    /// A peer may have appended a sentence since pending() returned its snapshot.
+    pub(crate) fn claim_message(&self, id: &str, now: i64) -> Result<Option<InboxMessage>, String> {
         self.update(|state| {
             let Some(message) = state.messages.iter_mut().find(|message| message.id == id) else {
-                return Ok(false);
+                return Ok(None);
             };
             if message.state != MessageState::Queued || message.not_before > now {
-                return Ok(false);
+                return Ok(None);
             }
             message.state = MessageState::Processing;
             message.attempts = message.attempts.saturating_add(1);
-            Ok(true)
+            Ok(Some(message.clone()))
         })
     }
     pub fn settle(
@@ -418,43 +449,53 @@ mod tests {
     #[test]
     fn bursts_merge_only_into_the_same_senders_queued_receipt() {
         let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.json");
+        let inbox = Inbox::load(path.clone());
+        let mut first = message("burst", MessageKind::PeerRequest);
+        first.text = "第一句".into();
+        let mut second = message("follow-up", MessageKind::PeerRequest);
+        second.text = "第二句".into();
+        second.received_at += 1;
+        assert_eq!(inbox.receive_peer_request(first.clone()).unwrap(), ("burst".into(), true));
+        let candidate = inbox.pending(MessageKind::PeerRequest).remove(0);
+        assert_eq!(inbox.receive_peer_request(second.clone()).unwrap(), ("burst".into(), false));
+        let mut other = message("other", MessageKind::PeerRequest);
+        other.sender = "other".into();
+        assert!(inbox.receive_peer_request(other).unwrap().1);
+        let claimed = inbox.claim_message(&candidate.id, 101).unwrap().unwrap();
+        assert_eq!(claimed.text, "第一句\n\n第二句");
+        assert!(inbox.receive_peer_request(message("third", MessageKind::PeerRequest)).unwrap().1);
+        inbox.settle("burst", MessageState::Completed, None).unwrap();
+        drop(inbox);
+
+        let restored = Inbox::load(path);
+        for original in [first, second] {
+            assert_eq!(restored.receive_peer_request(original.clone()).unwrap(), ("burst".into(), false));
+            let mut conflict = original;
+            conflict.text += "变更";
+            assert!(restored.receive_peer_request(conflict).is_err());
+        }
+        assert_eq!(restored.get("burst").unwrap().text, claimed.text);
+        assert_eq!(restored.pending(MessageKind::PeerRequest).len(), 2);
+    }
+
+    #[test]
+    fn concurrent_retries_deduplicate_by_id_even_when_distinct_messages_have_identical_text() {
+        let dir = tempfile::tempdir().unwrap();
         let inbox = Inbox::load(dir.path().join("inbox.json"));
-        let now = chrono::Utc::now().timestamp();
-        inbox
-            .receive(InboxMessage::new(
-                "burst".into(),
-                "nana".into(),
-                "vivian".into(),
-                "cross_character".into(),
-                "peer:vivian:nana".into(),
-                MessageKind::PeerRequest,
-                "第一句".into(),
-                now,
-            ))
-            .unwrap();
-        let merged = inbox
-            .merge_into_pending(
-                MessageKind::PeerRequest, "nana", "vivian", "cross_character",
-                "peer:vivian:nana", 1, "第二句",
-            )
-            .unwrap();
-        assert_eq!(merged.as_deref(), Some("burst"));
-        assert!(inbox.get("burst").unwrap().text.contains("第二句"));
-        let other_sender = inbox
-            .merge_into_pending(
-                MessageKind::PeerRequest, "vivian", "vivian", "cross_character",
-                "peer:vivian:nana", 1, "别的来源",
-            )
-            .unwrap();
-        assert!(other_sender.is_none());
-        inbox.claim("burst", now).unwrap();
-        let after_claim = inbox
-            .merge_into_pending(
-                MessageKind::PeerRequest, "nana", "vivian", "cross_character",
-                "peer:vivian:nana", 1, "第三句",
-            )
-            .unwrap();
-        assert!(after_claim.is_none());
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for id in ["a", "b", "a", "b"] {
+                let (inbox, barrier) = (&inbox, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    inbox.receive_peer_request(message(id, MessageKind::PeerRequest)).unwrap();
+                });
+            }
+        });
+        let pending = inbox.pending(MessageKind::PeerRequest);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].text, "有一个真实的问题\n\n有一个真实的问题");
     }
 
     #[test]

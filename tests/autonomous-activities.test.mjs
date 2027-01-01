@@ -32,13 +32,13 @@ const background = await readFile(source('presence/background_tasks.rs'), 'utf8'
 const guard = background.slice(background.indexOf('/// Owns task completion'), background.indexOf('/// 启动 Busy 知识采集任务'));
 if (!guard.includes('struct PresenceTaskGuard')) throw new Error('Missing production completion guard');
 const agent = await readFile(source('brain/coding_agent.rs'), 'utf8');
-const guidance = agent.slice(agent.indexOf('    pub fn has_running_work_for'), agent.indexOf('    /// 发送用户消息并驱动 agent loop'));
+const guidance = agent.match(/^    pub fn (?:has_running_work_for|queue_companion_guidance)\([\s\S]*?\n    \}/gm)?.join('\n') ?? '';
 if (!guidance.includes('queue_companion_guidance')) throw new Error('Missing production guidance handler');
 const bridge = await readFile(source('tools/builtin/work_agent_tools.rs'), 'utf8');
-const bridgeHelpers = bridge.slice(bridge.indexOf('fn latest_work_summary('), bridge.indexOf('// ===== delegate_to_work_agent'));
+const bridgeHelpers = bridge.match(/^fn (?:latest_work_summary|full_work_summary|continuation_session)\([\s\S]*?\n\}/gm)?.join('\n') ?? '';
 const proactive = await readFile(source('proactive/mod.rs'), 'utf8');
 const delivery = proactive.slice(proactive.indexOf('    fn push_action(&self,'), proactive.indexOf('    /// 推进触发器冷却时间'));
-const actionHelpers = proactive.match(/    fn (?:is_solicited|is_unprompted)\([\s\S]*?\n    \}/g);
+const actionHelpers = proactive.match(/    (?:pub\(crate\) )?fn (?:is_solicited|is_unprompted)\([\s\S]*?\n    \}/g);
 const contactAllows = proactive.match(/    fn contact_allows\([\s\S]*?\n    \}/)?.[0];
 const actionAdmission = proactive.match(/    fn allows_contact\([\s\S]*?\n    \}/)?.[0];
 const attention = await readFile(source('world/attention.rs'), 'utf8');
@@ -87,7 +87,7 @@ pub mod psychology {
   fn default()->Self {Self{autonomy:0.35,security:0.25,novelty:0.45,belonging:0.40,expression:0.35}}
  }
 }
-pub mod commands { pub mod inspector { pub fn is_viewing_work_page(_:&crate::AppHandle)->bool { false } } }
+pub mod inspector_attention { pub fn is_viewing_work_page(_:&crate::AppHandle)->bool { false } }
 #[path="${source('presence/activity_budget.rs')}"] pub mod activity_budget;
 #[path="${source('proactive/wakeup.rs')}"] pub mod wakeup;
 pub mod presence;
@@ -184,7 +184,7 @@ pub mod delivery_fixture {
  use crate::world::attention::ContactWindow;
  use parking_lot::RwLock;
  #[derive(Debug,Copy,Clone,PartialEq)] enum DeliveryChannel { Bubble }
- #[derive(Clone)] struct ProactiveAction {work_notice_id:Option<String>,wakeup_id:Option<String>,content:String,delivery_channel:DeliveryChannel,trigger:String,attention_evidence_at:Option<f64>}
+ #[derive(Clone)] struct ProactiveAction {topic_event_id:Option<String>,work_notice_id:Option<String>,wakeup_id:Option<String>,content:String,delivery_channel:DeliveryChannel,trigger:String,attention_evidence_at:Option<f64>}
  impl ProactiveAction { ${actionHelpers.join(' ')} ${actionAdmission} }
  struct OutboxRecord { action: ProactiveAction, state: String, attempts: u32, not_before: f64, error: Option<String> }
  fn outbox_pending_state()->String{"pending".into()}
@@ -194,15 +194,18 @@ pub mod delivery_fixture {
   fn all()-> &'static [Self] { &[Self::Spontaneous,Self::WelcomeBack,Self::HourlyGreeting,Self::IdleGreeting,Self::Icebreaker] }
   fn as_str(&self)-> &'static str { match self { Self::Spontaneous=>"spontaneous",Self::WelcomeBack=>"welcome_back",Self::HourlyGreeting=>"hourly_greeting",Self::IdleGreeting=>"idle_greeting",Self::Icebreaker=>"icebreaker",Self::SystemPressure=>"system_pressure",Self::CrossCharacterReply=>"cross_character_reply" } }
  }
- #[derive(Default)] struct ProactiveState {consecutive_interruptions:u32,last_interruption_at:f64,pending_proactive_at:f64,
+ #[derive(Default)] struct ProactiveState {last_proactive_speech_time:f64,consecutive_interruptions:u32,last_interruption_at:f64,pending_proactive_at:f64,
   attention_day:String,attention_count_today:u32,attention_window_start:f64,attention_delivered_window:u32,attention_responded_window:u32}
  #[derive(Clone)] struct ProactiveConfig {backoff_max_level:u32,attention_budget_enabled:bool,attention_daily_min:u32,attention_daily_max:u32}
  #[derive(Default)] struct Learner(std::sync::atomic::AtomicUsize);
  impl Learner {fn delivered_in(&self,_:ProactiveTrigger,_:&str){self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}}
  struct Personal; impl Personal {fn contact_allowed(&self,_:&str)->bool{true}}
  struct Mind {personal:Personal}
- struct Orchestrator {last_app_category:RwLock<String>,mind:RwLock<Option<Mind>>,pending_messages:RwLock<Vec<OutboxRecord>>,recent_sent_contents:RwLock<Vec<(String,DeliveryChannel)>>,config:RwLock<ProactiveConfig>,state:RwLock<ProactiveState>,preference_learner:Learner,speech_desire:RwLock<f64>,char_id:String,contact:RwLock<ContactWindow>,drained_attempts:RwLock<std::collections::HashMap<String,u32>>}
- impl Default for Orchestrator {fn default()->Self {Self{last_app_category:Default::default(),mind:RwLock::new(None),pending_messages:RwLock::new(vec![]),recent_sent_contents:RwLock::new(vec![]),
+ struct Memory {topics:Topics}
+ struct Topics;
+ impl Topics { fn delivered(&self,_:&str,_:Option<&str>,_:i64)->Result<(),String>{Ok(())} }
+ struct Orchestrator {memory:RwLock<Option<Memory>>,last_app_category:RwLock<String>,mind:RwLock<Option<Mind>>,pending_messages:RwLock<Vec<OutboxRecord>>,recent_sent_contents:RwLock<Vec<(String,DeliveryChannel)>>,config:RwLock<ProactiveConfig>,state:RwLock<ProactiveState>,preference_learner:Learner,speech_desire:RwLock<f64>,char_id:String,contact:RwLock<ContactWindow>,drained_attempts:RwLock<std::collections::HashMap<String,u32>>}
+ impl Default for Orchestrator {fn default()->Self {Self{memory:Default::default(),last_app_category:Default::default(),mind:RwLock::new(None),pending_messages:RwLock::new(vec![]),recent_sent_contents:RwLock::new(vec![]),
   config:RwLock::new(ProactiveConfig{backoff_max_level:5,attention_budget_enabled:false,attention_daily_min:2,attention_daily_max:5}),
   state:Default::default(),preference_learner:Learner::default(),speech_desire:RwLock::new(0.9),char_id:"test".into(),
   contact:RwLock::new(ContactWindow::Open),drained_attempts:Default::default()}}}
@@ -212,12 +215,13 @@ pub mod delivery_fixture {
   ${contactAllows}
   // This adapter has no DialogueManager; owned history is empty, as in production without one.
   fn recent_own_utterances(&self,_:f64)->Vec<String>{Vec::new()}
+  fn topic_allows(&self,_:&ProactiveAction)->bool{true}
   fn contact_window(&self)->ContactWindow{*self.contact.read()}
   fn persist_outbox(&self){}
   fn save_to(&self)->std::io::Result<()>{Ok(())}
   ${delivery}
  }
- fn action()->ProactiveAction {ProactiveAction{work_notice_id:None,wakeup_id:None,content:"下午好".into(),delivery_channel:DeliveryChannel::Bubble,trigger:"hourly_greeting".into(),attention_evidence_at:None}}
+ fn action()->ProactiveAction {ProactiveAction{topic_event_id:None,work_notice_id:None,wakeup_id:None,content:"下午好".into(),delivery_channel:DeliveryChannel::Bubble,trigger:"hourly_greeting".into(),attention_evidence_at:None}}
  #[test] fn quiet_focus_and_pause_gate_user_messages_before_queueing() {
   let orch=Orchestrator::default();
   let mut draft=action();
@@ -258,7 +262,9 @@ pub mod delivery_fixture {
   assert_eq!(orch.state.read().consecutive_interruptions,0);assert_eq!(*orch.speech_desire.read(),0.9);
   orch.pending_messages.write().clear();
   orch.push_action(action.clone(),ProactiveTrigger::HourlyGreeting);assert_eq!(orch.pending_messages.read().len(),1);
+  assert_eq!(orch.state.read().last_proactive_speech_time,0.0);
   orch.pending_messages.write().clear();orch.record_delivered(&action,100.0,true);
+  assert_eq!(orch.state.read().last_proactive_speech_time,100.0);
   assert_eq!(orch.state.read().consecutive_interruptions,1);assert_eq!(orch.state.read().pending_proactive_at,100.0);assert_eq!(*orch.speech_desire.read(),0.2);
   orch.push_action(action,ProactiveTrigger::HourlyGreeting);assert!(orch.pending_messages.read().is_empty());
  }

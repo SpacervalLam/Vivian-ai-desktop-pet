@@ -99,8 +99,9 @@ impl Runnable for WebContextRunnable {
             return Ok(state.to_json());
         }
 
-        // 跨角色消息跳过（不影响角色间对话）
-        if state.current_channel == "cross_character" {
+        // Dialogue owns its optional web_search. Avoid a second, speculative
+        // lookup before the companion has seen the user's constraints.
+        if state.current_channel == "cross_character" || state.metadata["dialogue_turn"] == true {
             return Ok(state.to_json());
         }
 

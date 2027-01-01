@@ -2,7 +2,7 @@
 use crate::network::web::WebSearchSource;
 
 pub fn primary_platform(char_id: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "platforms.json"))
+    serde_json::from_str::<serde_json::Value>(&crate::character_packages::text(char_id, "platforms.json"))
         .ok()
         .and_then(|v| v.as_array()?.first()?.get("name")?.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty())
@@ -62,9 +62,8 @@ mod tests {
     }
     #[test]
     fn characters_have_distinct_primary_sources() {
-        assert_eq!(primary_platform("vivian"), "bilibili");
-        assert_eq!(primary_platform("Nana"), "xiaohongshu");
-        assert!(source_guidance("nana").contains("小红书"));
+        assert_eq!(primary_platform("custom-pet"), "bilibili");
+        assert!(source_guidance("custom-pet").contains("B站"));
     }
     #[test]
     fn actual_reading_wins_over_snippets_and_primary_wins_ties() {

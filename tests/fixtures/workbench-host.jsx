@@ -53,6 +53,20 @@ if (params.has('jobs')) {
     { role: 'assistant', content: '答复 ' + i, timestamp: now + i * 1000 + 500 },
   );
 }
+if (params.has('delivery')) {
+  sessions.A.messages.splice(1, 0,
+    {
+      role: 'tool_result', tool_name: 'run_command', content: 'app.py syntax OK',
+      tool_call_id: 'call_verify_1', tool_success: true,
+      tool_arguments: { command: 'python -m py_compile app.py' }, timestamp: now - 1200,
+    },
+    {
+      role: 'tool_result', tool_name: 'read_file', content: 'print("ok")',
+      tool_call_id: 'call_read_1', tool_success: true,
+      tool_arguments: { path: root + 'alpha/app.py' }, timestamp: now - 1100,
+    },
+  );
+}
 
 const cursor = { A: 0, B: 0, C: 0, D: 0 };
 const queue = { revision: 0, paused: false, items: [], recent_ids: [] };
@@ -105,9 +119,22 @@ async function reply(command, args) {
     case 'coding_isolation_preview': return { revision: 'isorev', diff: '', truncated: false, files: [] };
     case 'coding_session_update': {
       const reset = args.cursor !== cursor[args.sessionId];
+      const deliveries = params.has('delivery') && args.sessionId === 'A' ? [{
+        id: '3978b561abcdef01',
+        artifact_ids: [],
+        revision: 1,
+        changes: [{ path: root + 'alpha/app.py', diff: '--- app.py\n+++ app.py\n@@ -1 +1 @@\n-old\n+new' }],
+        result: {
+          summary: 'UNIQUE_SUMMARY_NOT_IN_OVERVIEW',
+          remaining_work: ['补跑集成测试'],
+          verification: [{ tool_call_id: 'call_verify_1', tool: 'run_command', success: true }],
+          evidence: [{ tool_call_id: 'call_read_1', tool: 'read_file', success: true }],
+          artifacts: [{ path: root + 'alpha/app.py', exists: true }, { path: root + 'alpha/summary.md', exists: true }],
+        },
+      }] : [];
       return { messages: reset ? s.messages : [], cursor: cursor[args.sessionId], reset, status: s.status,
         resume_available: false, stats: null, pending_question: null, deliverables: [], artifacts: [],
-        deliveries: [], pending_effects: [], pending_approvals: params.has('approval') && args.sessionId === 'A' ? [approval] : [] };
+        deliveries, pending_effects: [], pending_approvals: params.has('approval') && args.sessionId === 'A' ? [approval] : [] };
     }
     case 'coding_send_message':
       if (params.has('fail')) { await gate('failSend'); throw '模拟发送失败'; }
@@ -158,7 +185,6 @@ async function reply(command, args) {
     case 'get_user_facts': return { basic_facts: [], custom_facts: [], recent_state: {} };
     case 'get_discovery_profile': return { interests: [], probes: [], disliked_topics: [] };
     case 'get_discovery_duty': return null;
-    case 'apartment_plugin_status': return { enabled: false };
     default: return [];
   }
 }

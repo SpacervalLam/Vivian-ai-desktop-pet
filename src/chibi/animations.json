@@ -798,6 +798,26 @@
       ]
     },
     {
+      "name": "corner-phone-left",
+      "label": "左下角刷手机",
+      "category": "state",
+      "promptable": false,
+      "characters": [],
+      "frames": 1,
+      "loop": true,
+      "durations": [4000]
+    },
+    {
+      "name": "corner-phone-right",
+      "label": "右下角刷手机",
+      "category": "state",
+      "promptable": false,
+      "characters": [],
+      "frames": 1,
+      "loop": true,
+      "durations": [4000]
+    },
+    {
       "name": "edge-bottom",
       "label": "下沿扒边",
       "category": "state",

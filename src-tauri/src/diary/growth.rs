@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn corpus_review_rotates_and_sees_actual_dialogue_without_treating_it_as_new_facts() {
-        let mut ctx = DailyContext {char_id:"vivian".into(), ..Default::default()};
+        let mut ctx = DailyContext {char_id:"fixture-a".into(), ..Default::default()};
         ctx.interactions = vec![record("user", "今天累死了，不想讲经过了", "user", 1.0),
             record("assistant", "那就先休息一会儿。", "assistant", 2.0)];
         let mut evolution = PersonaEvolution::empty();

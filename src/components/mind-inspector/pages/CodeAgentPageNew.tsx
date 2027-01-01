@@ -32,6 +32,7 @@ import {
   Goal, ClipboardList, Copy, ThumbsUp, ThumbsDown, GitFork, Mic, Brain,
   HelpCircle, FileDiff, Settings, File as FileIcon, Info, StickyNote, Maximize2, Minimize2,
   ArrowUp, GitBranch, RotateCcw,
+  Monitor, ListChecks, MousePointerClick, Keyboard, Camera, AppWindow,
 } from 'lucide-react';
 import './CodeAgentPage.css';
 import './workbenchStrings';
@@ -55,9 +56,18 @@ import SessionSidebar from './SessionSidebar';
 import { mergeSidebarSessions } from './sessionSidebarModel';
 import WebEvidenceCard from './WebEvidenceCard';
 import { parseWebEvidence } from './webEvidence';
+import DesktopToolCard from './DesktopToolCard';
+import {
+  formatDesktopArgSummary,
+  formatDesktopResultSummary,
+  isDesktopTool,
+} from '../../../utils/desktopToolFormat';
+import { workSessionEvents, refreshCompletedTurn, updateSubagents, type SubagentRun } from './workSessionEvents';
 import { workbenchLayout, revealWorkbenchTab, groupWorkMessages as groupChatMessages, stripToolCallAnnotations, WORKBENCH_READING_WIDTH } from './workbenchLayout';
 import TurnRail, { buildTurns } from './TurnRail';
 import ComposerEditor, { type ComposerEditorHandle } from './ComposerEditor';
+import { ComposerSnow, Snowfall } from './ComposerSnow';
+import { useComposerLanding } from './useComposerLanding';
 import PinnedSummary from './PinnedSummary';
 import { MarkdownFileContext, MarkdownText, renderMarkdownBlocks } from './codeMarkdown';
 import { StreamFadeContext, StreamFadeText } from './StreamFadeText';
@@ -65,7 +75,7 @@ import { readWorkbenchSnapshot, WORKBENCH_SNAPSHOT_KEY, SNAPSHOT_SCROLL_SELECTOR
   DRAFT_VIEW_KEY, draftViewKey, type DraftSettings, type SavedContent, type WorkbenchSnapshot } from './workbenchSnapshot';
 import { imageKey, loadDraftImages, saveDraftImages } from './workbenchImages';
 import ConfirmToast, { type ConfirmRiskLevel, type AllowAlwaysScope } from '../../ConfirmToast';
-import { WorkDeliveryCard, deliveryReply, type WorkArtifact, type WorkDelivery } from './WorkDeliveryCard';
+import { WorkDeliveryCard, type WorkArtifact, type WorkDelivery } from './WorkDeliveryCard';
 import { WorkIsolationReview } from './WorkIsolationReview';
 import { SourceFileView, type PreviewDraft } from './SourceFileView';
 import OfficePreview from './OfficePreview';
@@ -372,6 +382,13 @@ const TOOL_META: Record<string, { icon: React.ReactNode }> = {
   glob: { icon: <Search size={14} /> },
   list_dir: { icon: <FolderTree size={14} /> },
   compose_program: { icon: <Braces size={14} /> },
+  computer_state: { icon: <Monitor size={14} /> },
+  computer_plan: { icon: <ListChecks size={14} /> },
+  computer_action: { icon: <MousePointerClick size={14} /> },
+  global_input: { icon: <Keyboard size={14} /> },
+  take_screenshot: { icon: <Camera size={14} /> },
+  open_application: { icon: <AppWindow size={14} /> },
+  close_application: { icon: <AppWindow size={14} /> },
 };
 
 function toolMeta(name: string): { icon: React.ReactNode } {
@@ -927,7 +944,7 @@ function toolResultSummary(name: string, result: string | undefined, success: bo
     if (name === 'run_command') {
       const code = typeof d.exit_code === 'number' ? d.exit_code : null;
       const err = typeof d.stderr === 'string' ? d.stderr.trim() : '';
-      const out = typeof d.stdout === 'string' ? d.stdout.trim() : '';
+      const out = typeof d.output === 'string' ? d.output.trim() : typeof d.stdout === 'string' ? d.stdout.trim() : '';
       const head = (err || out).split('\n')[0] || '';
       const status = code !== null
         ? (code === 0
@@ -1084,8 +1101,12 @@ const ToolCallRow = React.memo(function ToolCallRow({ name, argumentsJson, resul
       ? 'var(--codex-danger)'
       : 'var(--codex-ink-soft)';
 
-  const argSum = toolArgSummary(argumentsJson, tr, cwd);
-  const resSum = toolResultSummary(name, result, success, tr);
+  const argSum = isDesktopTool(name)
+    ? (formatDesktopArgSummary(name, argumentsJson, tr) || toolArgSummary(argumentsJson, tr, cwd))
+    : toolArgSummary(argumentsJson, tr, cwd);
+  const resSum = isDesktopTool(name)
+    ? (formatDesktopResultSummary(name, result, tr) || toolResultSummary(name, result, success, tr))
+    : toolResultSummary(name, result, success, tr);
 
   return (
     <div className={`codex-tool-row${expanded ? ' expanded' : ''}${success === false ? ' failed' : ''}`}>
@@ -1114,6 +1135,17 @@ const ToolCallRow = React.memo(function ToolCallRow({ name, argumentsJson, resul
         expanded && <FileToolBody path={filePathFromArgs(argumentsJson)} result={result} name={name} />
       ) : ((name === 'web_search' || name === 'read_content' || name === 'web_fetch') && parseWebEvidence(result)) ? (
         expanded && <WebEvidenceCard result={result} />
+      ) : isDesktopTool(name) ? (
+        <>
+          {!expanded && resSum && (
+            <div className="codex-tool-summary" title={resSum}>
+              <span className={`codex-tool-summary-res${success === false ? ' codex-tool-summary-err' : ''}`}>
+                {resSum}
+              </span>
+            </div>
+          )}
+          {expanded && <DesktopToolCard name={name} argumentsJson={argumentsJson} result={result} />}
+        </>
       ) : (
         <>
           {/* Errors remain visible even when their details are collapsed. */}
@@ -2616,8 +2648,15 @@ function effectEvidence(messages: CodingMessage[], callId: string) {
       args ??= message.tool_arguments.find(call => call?.id === callId)?.arguments;
     }
   }
-  const command = args && typeof args === 'object' && 'command' in args && typeof args.command === 'string' ? args.command : undefined;
-  const source = args && typeof args === 'object' && 'url' in args && typeof args.url === 'string' ? args.url : undefined;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { /* ignore */ }
+  }
+  const obj = args && typeof args === 'object' ? args as Record<string, unknown> : undefined;
+  const command = typeof obj?.command === 'string' ? obj.command : undefined;
+  const source = typeof obj?.url === 'string' ? obj.url
+    : typeof obj?.path === 'string' ? obj.path
+    : typeof obj?.file_path === 'string' ? obj.file_path
+    : undefined;
   return { command, source, images: images ?? [], receipt: receipt?.slice(0, 4000) };
 }
 interface WorkSessionUpdate {
@@ -2636,7 +2675,7 @@ interface WorkSessionUpdate {
   next_step_suggestion?: string | null;
 }
 
-const DeliverablesCard: React.FC<{ cwd: string; deliverables: string[]; onOpen?: (path: string) => void; onShowDelivery?: () => void }> = ({ cwd, deliverables, onOpen, onShowDelivery }) => {
+const DeliverablesCard: React.FC<{ cwd: string; deliverables: string[]; onOpen?: (path: string) => void }> = ({ cwd, deliverables, onOpen }) => {
   const { t } = useTranslation();
   const rel = (p: string) => {
     const norm = p.replace(/\\/g, '/');
@@ -2648,7 +2687,6 @@ const DeliverablesCard: React.FC<{ cwd: string; deliverables: string[]; onOpen?:
       <div className="codex-info-title">
         <FileText size={13} /> {t('workbench.workspaceFiles')} <span className="codex-deliverable-count">{deliverables.length}</span>
       </div>
-      {onShowDelivery && <button type="button" className="codex-goalplan-btn ghost" onClick={onShowDelivery}>{t('workbench.viewDelivery')}</button>}
       {deliverables.length === 0 ? (
         <div className="codex-empty-note">{t('mind_inspector.code_no_deliverables')}</div>
       ) : (
@@ -2699,7 +2737,6 @@ type WorkTodoItem = { content: string; status: 'pending' | 'in_progress' | 'comp
 type WorkQuestionOption = { label: string; description?: string | null };
 
 /** 后端广播的子 agent 运行状态（`coding:subagent`）。 */
-type SubagentRun = { sessionId: string; depth: number; task: string };
 
 function delegatedTask(msg: CodingMessage) {
   return msg.role === 'tool_result' && msg.tool_name === 'work_delegate'
@@ -3974,6 +4011,7 @@ const CodeAgentPage: React.FC = () => {
   const composerDraftRef = useRef<ComposerDraft>({ text: initialSnapshot.input, images: [], refs: [] });
   const pendingAttachments = useRef(new Map<string, number>());
   const submitting = useRef(new Set<string>());
+  const pendingFirstMessages = useRef(new Set<string>());
   const queuing = useRef(new Set<string>());
   const [failedDrafts, setFailedDrafts] = useState<Record<string, ComposerDraft>>({});
   const permissionChangeQueue = useRef(new Map<string, Promise<unknown>>());
@@ -4036,7 +4074,6 @@ const CodeAgentPage: React.FC = () => {
   const [workDeliveries, setWorkDeliveries] = useState<WorkDelivery[]>([]);
   const [workViewSessionId, setWorkViewSessionId] = useState<string | null>(null);
   const [artifactCodeCopied, setArtifactCodeCopied] = useState<string | null>(null);
-  const deliveryRef = useRef<HTMLElement>(null);
   const [pendingApprovals, setPendingApprovals] = useState<WorkSessionUpdate['pending_approvals']>([]);
   const [approvalRechecks, setApprovalRechecks] = useState<NonNullable<WorkSessionUpdate['interrupted_approvals']>>([]);
   const [approvalReview, setApprovalReview] = useState<WorkApproval | null>(null);
@@ -4282,6 +4319,45 @@ const CodeAgentPage: React.FC = () => {
   const [deleteSessionId, setDeleteSessionId] = useState<string | null>(null);
   const [pinnedSessions, setPinnedSessions] = useSessionFlags('vivian.workbench.pinned.v1');
   const [unreadSessions, setUnreadSessions] = useSessionFlags('vivian.workbench.unread.v1');
+  const [projectControllers, setProjectControllers] = useState<Record<string, string[]>>({});
+  const refreshProjectPermissions = useCallback(async () => {
+    try {
+      const entries = await invoke<Array<{ workspace_key: string; controllers: Record<string, unknown> }>>('coding_list_project_permissions');
+      const next: Record<string, string[]> = {};
+      for (const entry of entries ?? []) {
+        if (entry?.workspace_key) {
+          next[entry.workspace_key] = Object.keys(entry.controllers ?? {}).sort();
+        }
+      }
+      setProjectControllers(next);
+    } catch {
+      // ignore if backend not ready
+    }
+  }, []);
+  const toggleProjectCompanion = useCallback(async (workspacePath: string, charId: string, allowed: boolean) => {
+    try {
+      const controllers = await invoke<string[]>('coding_set_project_companion_access', {
+        workspacePath,
+        charId,
+        allowed,
+      });
+      const key = workspacePath.trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+      setProjectControllers(prev => ({ ...prev, [key]: controllers }));
+    } catch (error) {
+      notifyError(String(error));
+    }
+  }, [notifyError]);
+  useEffect(() => {
+    void refreshProjectPermissions();
+    let disposed = false;
+    const unsubs: Array<() => void> = [];
+    for (const event of ['work:project_permissions_changed', 'work:delegated']) {
+      void listen(event, () => { void refreshProjectPermissions(); }).then(u => {
+        if (disposed) u(); else unsubs.push(u);
+      }).catch(() => {});
+    }
+    return () => { disposed = true; unsubs.forEach(u => u()); };
+  }, [refreshProjectPermissions]);
   useEffect(() => {
     if (activeId) setUnreadSessions(current => {
       if (!current.has(activeId)) return current;
@@ -4429,6 +4505,9 @@ const CodeAgentPage: React.FC = () => {
   const asrBaseLenRef = useRef(0);
 
   const activeSession = sessions.find((s) => s.session_id === activeId) ?? null;
+  const { shelf, cardRef, prepareLanding, resetSnow, landing } = useComposerLanding(activeId, workPageActive);
+  // Session creation and the first message can arrive in separate updates.
+  const isEmptyChat = !activeSession || (!landing && messages.length === 0);
   /**
    * 草稿态的目标目录，直接供展示用：指定了目录就用它，用默认工作区（''）就回落到
    * 配置里的默认目录。没有草稿时是空串——调用方据此保留"未选择工作区"的原义。
@@ -4965,6 +5044,10 @@ const CodeAgentPage: React.FC = () => {
     const detail = s;
     setSessions(previous => previous.some(item => item.session_id === detail.session_id)
       ? previous.map(item => item.session_id === detail.session_id ? detail : item) : [...previous, detail]);
+    if (created) {
+      pendingFirstMessages.current.add(s.session_id);
+      prepareLanding(s.session_id);
+    } else if (activeIdRef.current !== s.session_id) resetSnow();
     setActiveId(s.session_id);
     // 输入框跟着视图走：先把预备会话（或上一个会话）的草稿存好，再装这个会话的
     switchComposerDraft(s.session_id);
@@ -4979,7 +5062,7 @@ const CodeAgentPage: React.FC = () => {
     setReasoningLevel(s.reasoning_level ?? 'high');
     setModelName(modelId ?? '');
     return true;
-  }, [hydrateSession, loadActiveModelId, notifyError, switchComposerDraft, switchPreview]);
+  }, [hydrateSession, loadActiveModelId, notifyError, switchComposerDraft, switchPreview, prepareLanding, resetSnow]);
 
   useEffect(() => {
     if (!requestedSession) return;
@@ -5087,6 +5170,7 @@ const CodeAgentPage: React.FC = () => {
     setDraftReasoning(target.reasoning);
     setReasoningLevel(target.reasoning);
     if (activeIdRef.current) {
+      resetSnow();
       setModelName('');
       const selection = sessionSelection.current;
       void loadActiveModelId().then(id => {
@@ -5103,7 +5187,7 @@ const CodeAgentPage: React.FC = () => {
     switchPreview(key);
     inputRef.current?.focus();
   }, [creating, switchComposerDraft, loadActiveModelId, draftWorkspace, draftReasoning, switchPreview,
-    defaultWorkspace, draftKey, projectSettings, composerSettings, draftIsolated, draftPermission]);
+    defaultWorkspace, draftKey, projectSettings, composerSettings, draftIsolated, draftPermission, resetSnow]);
 
   // Resolve the exact target shown above the editor. Never retry a failed creation in another folder.
   const ensureSession = useCallback(async (): Promise<CodingSession | null> => {
@@ -5156,6 +5240,7 @@ const CodeAgentPage: React.FC = () => {
       previewViews.current.delete(id);
       setTermTabs(tabs => tabs.filter(tab => tab.ownerSessionId !== id));
       autoOpenedApprovals.current.delete(id);
+      setSubagents(runs => new Map([...runs].filter(([, run]) => run.sessionId !== id)));
       setPinnedSessions(current => { const next = new Set(current); next.delete(id); return next; });
       if (activeIdRef.current === id) {
         const next = sessions.find(session => !deletedSessionIds.current.has(session.session_id));
@@ -5315,6 +5400,10 @@ const CodeAgentPage: React.FC = () => {
         timestamp: Date.now(),
       };
       if (viewKeyRef.current === sid) {
+        if (activeId && isEmptyChat) {
+          pendingFirstMessages.current.add(sid);
+          prepareLanding(sid);
+        }
         setBudgetStopped(false);
         setBudgetHint(false);
         setRunning(true);
@@ -5339,6 +5428,8 @@ const CodeAgentPage: React.FC = () => {
             { role: 'error', content: String(error), timestamp: Date.now() }]);
           setRunning(false);
         }
+      } finally {
+        pendingFirstMessages.current.delete(sid);
       }
     } catch (error) {
       if (viewKeyRef.current === owner) notifyError(String(error));
@@ -5346,7 +5437,8 @@ const CodeAgentPage: React.FC = () => {
       submitting.current.delete(owner);
     }
   }, [input, running, draftImages, draftRefs, ensureSession, loadActiveModelId, notifyError, pendingInputs.enqueue,
-    activeId, draftKey, composerSettings, projectSettings, draftDirectory, modelName, modelSettingsBusy, restoring, updateComposer, t]);
+    activeId, draftKey, composerSettings, projectSettings, draftDirectory, modelName, modelSettingsBusy, restoring, updateComposer, t,
+    isEmptyChat, prepareLanding]);
 
   useEffect(() => {
     if (running) {
@@ -5442,9 +5534,14 @@ const CodeAgentPage: React.FC = () => {
     try {
       do {
         view.again = false;
+        const awaitingFirst = pendingFirstMessages.current.has(id);
         const update = await invoke<WorkSessionUpdate>('coding_session_update', { sessionId: id, cursor: view.cursor });
         if (activeIdRef.current !== id || sessionSelection.current !== selection || view !== workView.current) return;
-        if (update.reset || update.messages.length) {
+        // An initial empty poll can race the first send. Keep the optimistic
+        // message and running state until the send resolves or history arrives.
+        const staleEmpty = !view.messages.length && !update.messages.length
+          && (awaitingFirst || pendingFirstMessages.current.has(id));
+        if (!staleEmpty && (update.reset || update.messages.length)) {
           const received = update.messages.map(message => {
             const duration = message.tool_call_id && resultDurations.current.get(message.tool_call_id);
             return message.role === 'tool_result' && typeof duration === 'number' ? { ...message, tool_duration_ms: duration } : message;
@@ -5453,7 +5550,7 @@ const CodeAgentPage: React.FC = () => {
           setMessages(view.messages);
         }
         view.cursor = update.cursor;
-        if (!view.again) setRunning(update.status === 'running');
+        if (!staleEmpty && !view.again) setRunning(update.status === 'running');
         setAsk(update.pending_question);
         setStats(update.stats);
         setDeliverables(update.deliverables);
@@ -5536,240 +5633,196 @@ const CodeAgentPage: React.FC = () => {
   }, [workPageActive, activeId, openingApproval, notifyError, syncWorkView]);
 
   useEffect(() => {
-    const unlistens: UnlistenFn[] = [];
-    let cancelled = false;
-    let inputEpoch = 0;
-    void (async () => {
-      const add = async (name: string, handler: (payload: unknown) => void) => {
-        const un = await listen(name, (e) => handler(e.payload));
-        if (cancelled) { un(); return; }
-        unlistens.push(un);
-      };
-      const guard = (p: unknown): p is { session_id: string } =>
-        !!p && typeof (p as { session_id?: unknown }).session_id === 'string';
-      const isMine = (p: unknown) => guard(p) && p.session_id === activeIdRef.current;
-      const append = (msg: CodingMessage) => setMessages((prev) => [...prev, msg]);
+    const events = workSessionEvents(
+      (name, handler) => listen(name, e => handler(e.payload)),
+      {
+        active: () => activeIdRef.current,
+        selection: () => sessionSelection.current,
+        deleted: id => deletedSessionIds.current.has(id),
+      },
+      notifyError,
+    );
+    const append = (msg: CodingMessage) => setMessages((prev) => [...prev, msg]);
 
-      await add('coding:permission_changed', p => {
-        if (!guard(p)) return;
-        const event = p as { session_id: string; permission: string };
-        setSessions(prev => prev.map(s => s.session_id === event.session_id ? { ...s, permission: event.permission } : s));
-        if (isMine(p)) setPermission(event.permission);
+    events.session('coding:permission_changed', ({ session_id, permission }, current) => {
+      if (typeof permission !== 'string') return;
+      setSessions(prev => prev.map(s => s.session_id === session_id ? { ...s, permission } : s));
+      if (current()) setPermission(permission);
+    });
+    events.on('config:saved', () => {
+      void refreshDefaultWorkspace().then(path => { if (events.live()) setDefaultWorkspace(path); });
+    });
+    events.active('coding:question', () => { void syncWorkView(); });
+    events.on('coding:question_resolved', () => { void syncWorkView(); });
+    events.active('coding:job', () => { void syncWorkView(); });
+    events.session('coding:subagent', event => setSubagents(current => updateSubagents(current, event)));
+    events.active('coding:thinking', () => {
+      setThinking(true);
+      setThinkingText('');
+    });
+    events.active('coding:stream_reset', () => {
+      setStreamingText('');
+      setThinkingText('');
+      setThinking(true);
+    });
+    // 自动压缩上下文：开始/结束是宿主状态，不是错误。
+    // 全程保持 thinking 指示器，避免压缩结束到主请求首 token 之间出现空档。
+    events.active('coding:compact_start', () => {
+      setThinking(true);
+      setThinkingText('');
+      setCompacting(true);
+    });
+    events.active('coding:compact_end', () => {
+      setCompacting(false);
+    });
+    // 宿主中性提示（压缩完成等）：落成 notice 消息，不走错误通道
+    events.active('coding:notice', (p) => {
+      const { kind, message } = p;
+      if (typeof message !== 'string') return;
+      if (kind === 'compact') {
+        setCompacting(false);
+        return;
+      }
+      append({ role: 'notice', content: message, timestamp: Date.now() });
+    });
+    const countOutput = (content: string) => {
+      // Streaming providers usually report usage only at the end of a request.
+      // Until then, label a mixed CJK/Latin character estimate explicitly.
+      streamedEstimateRef.current += Array.from(content).reduce((sum, char) => sum + (/[^\u0000-\u007f]/.test(char) ? 1 : 0.25), 0);
+      setTurnOutput({ tokens: confirmedOutputRef.current + Math.ceil(streamedEstimateRef.current), estimated: true });
+    };
+    events.active('coding:turn_tokens', (p) => {
+      const tokens = p.output_tokens;
+      if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return;
+      confirmedOutputRef.current = tokens;
+      streamedEstimateRef.current = 0;
+      setTurnOutput({ tokens, estimated: p.estimated === true });
+    });
+    events.active('coding:thinking_chunk', (p) => {
+      const { content } = p;
+      if (typeof content !== 'string') return;
+      setThinking(true);
+      countOutput(content);
+      setThinkingText((prev) => prev + content);
+    });
+    events.active('coding:chunk', (p) => {
+      const { content } = p;
+      if (typeof content !== 'string') return;
+      setThinking(false);
+      countOutput(content);
+      setStreamingText((prev) => prev + content);
+    });
+    events.active('coding:work_text', (p) => {
+      const { role } = p;
+      if (role !== 'thinking' && role !== 'commentary') return;
+      if (role === 'thinking') {
+        setThinking(false);
+        setThinkingText('');
+      } else {
+        setStreamingText('');
+      }
+      void syncWorkView();
+    });
+    events.active('coding:summary_started', () => {
+      setSummarizing(true);
+      setThinking(true);
+      setThinkingText('');
+      setStreamingText('');
+      setBudgetStopped(false);
+    });
+    events.session('coding:user_message', (p, current) => {
+      const sid = p.session_id;
+      dismissedSuggestionsRef.current.delete(sid);
+      setNextStepSuggestions((prev) => {
+        if (!(sid in prev)) return prev;
+        const next = { ...prev };
+        delete next[sid];
+        return next;
       });
-
-      // 设置窗口保存后同步默认工作区，改完设置无需重启/重开工作页即可生效
-      await add('config:saved', () => {
-        void refreshDefaultWorkspace().then(setDefaultWorkspace);
-      });
-      await add('coding:question', (p) => {
-        if (!isMine(p)) return;
-        void syncWorkView();
-      });
-      await add('coding:question_resolved', () => { void syncWorkView(); });
-      await add('coding:job', p => { if (isMine(p)) void syncWorkView(); });
-      await add('coding:subagent', p => {
-        if (!guard(p) || deletedSessionIds.current.has(p.session_id)) return;
-        const ev = p as typeof p & { run_id?: string; phase: string; depth?: number; task?: string };
-        const key = ev.session_id + ':' + (ev.run_id ?? ev.depth ?? 1);
-        setSubagents(current => {
-          const next = new Map(current);
-          if (ev.phase === 'started') next.set(key, { sessionId: ev.session_id, depth: ev.depth ?? 1, task: ev.task ?? '' });
-          else next.delete(key);
+      if (!current()) return;
+      setRunning(true);
+      const { command_state } = p as { command_state?: CommandState };
+      if (command_state) setSessions(previous => previous.map(session => session.session_id === sid
+        ? { ...session, ...command_state } : session));
+      void syncWorkView();
+    });
+    events.session('coding:next_step_suggestion', (p) => {
+      const ev = p as { session_id: string; suggestion?: string | null };
+      const text = typeof ev.suggestion === 'string' ? ev.suggestion.trim() : '';
+      dismissedSuggestionsRef.current.delete(ev.session_id);
+      setNextStepSuggestions((prev) => {
+        if (!text) {
+          if (!(ev.session_id in prev)) return prev;
+          const next = { ...prev };
+          delete next[ev.session_id];
           return next;
-        });
-      });
-      await add('coding:thinking', (p) => {
-        if (!isMine(p)) return;
-        inputEpoch += 1;
-        setThinking(true);
-        setThinkingText('');
-      });
-      await add('coding:stream_reset', (p) => {
-        if (!isMine(p)) return;
-        setStreamingText('');
-        setThinkingText('');
-        setThinking(true);
-      });
-      // 自动压缩上下文：开始/结束是宿主状态，不是错误。
-      // 全程保持 thinking 指示器，避免压缩结束到主请求首 token 之间出现空档。
-      await add('coding:compact_start', (p) => {
-        if (!isMine(p)) return;
-        setThinking(true);
-        setThinkingText('');
-        setCompacting(true);
-      });
-      await add('coding:compact_end', (p) => {
-        if (!isMine(p)) return;
-        setCompacting(false);
-      });
-      // 宿主中性提示（压缩完成等）：落成 notice 消息，不走错误通道
-      await add('coding:notice', (p) => {
-        if (!isMine(p)) return;
-        const { kind, message } = p as { kind?: string; message: string };
-        if (kind === 'compact') {
-          setCompacting(false);
-          return;
         }
-        append({ role: 'notice', content: message, timestamp: Date.now() });
+        if (prev[ev.session_id] === text) return prev;
+        return { ...prev, [ev.session_id]: text };
       });
-      const countOutput = (content: string) => {
-        // Streaming providers usually report usage only at the end of a request.
-        // Until then, label a mixed CJK/Latin character estimate explicitly.
-        streamedEstimateRef.current += Array.from(content).reduce((sum, char) => sum + (/[^\u0000-\u007f]/.test(char) ? 1 : 0.25), 0);
-        setTurnOutput({ tokens: confirmedOutputRef.current + Math.ceil(streamedEstimateRef.current), estimated: true });
+    });
+    events.active('coding:companion_instruction', () => { void syncWorkView(); });
+    events.active('coding:assistant_message', () => {
+      setThinking(false);
+      setThinkingText('');
+      setStreamingText('');
+      void syncWorkView();
+    });
+    events.active('coding:tool_call', () => {
+      setThinking(false);
+      setThinkingText('');
+      setStreamingText('');
+      void syncWorkView();
+    });
+    events.active('coding:tool_result', (p) => {
+      const { id, duration_ms } = p;
+      if (typeof id !== 'string') return;
+      if (typeof duration_ms === 'number') resultDurations.current.set(id, duration_ms);
+      void syncWorkView();
+    });
+    events.active('coding:error', (p) => {
+      if (typeof p.message !== 'string') return;
+      const payload = { message: p.message, kind: p.kind as CodingErrorKind | undefined };
+      setThinking(false);
+      setThinkingText('');
+      setStreamingText('');
+      append({ role: 'error', content: payload.message, timestamp: Date.now() });
+      // 工具轮次预算耗尽硬停止 → 弹出去向选择条。
+      // 只认后端给的结构化 kind（见 CodingErrorKind）：message 是给人看的展示值，
+      // 拿它做 includes 匹配，后端改一次措辞前端就会静默失效。
+      // 自动续轮是 budget_extended，任务仍在推进，不弹这条。
+      if (payload.kind === 'budget_exhausted') {
+        setBudgetStopped(true);
+        setBudgetHint(false);
+      }
+    });
+    events.active('coding:turn_done', (p, current) => {
+      const id = p.session_id;
+      setThinking(false);
+      setThinkingText('');
+      setCompacting(false);
+      setStreamingText('');
+      setRunning(false);
+      const { stats: turnStats, resume_available, status, command_state } = p as {
+        stats?: CodingStats | null; resume_available?: boolean; status?: CodingSession['status']; command_state?: CommandState;
       };
-      await add('coding:turn_tokens', (p) => {
-        if (!isMine(p)) return;
-        const tokens = (p as { output_tokens: number }).output_tokens;
-        if (!Number.isFinite(tokens) || tokens < 0) return;
-        confirmedOutputRef.current = tokens;
-        streamedEstimateRef.current = 0;
-        setTurnOutput({ tokens, estimated: (p as { estimated?: boolean }).estimated === true });
-      });
-      await add('coding:thinking_chunk', (p) => {
-        if (!isMine(p)) return;
-        setThinking(true);
-        countOutput((p as { content: string }).content);
-        setThinkingText((prev) => prev + (p as { content: string }).content);
-      });
-      await add('coding:chunk', (p) => {
-        if (!isMine(p)) return;
-        setThinking(false);
-        countOutput((p as { content: string }).content);
-        setStreamingText((prev) => prev + (p as { content: string }).content);
-      });
-      await add('coding:work_text', (p) => {
-        if (!isMine(p)) return;
-        const { role } = p as { role: 'commentary' | 'thinking' };
-        if (role === 'thinking') {
-          setThinking(false);
-          setThinkingText('');
-        } else {
-          setStreamingText('');
-        }
-        void syncWorkView();
-      });
-      await add('coding:summary_started', (p) => {
-        if (!isMine(p)) return;
-        setSummarizing(true);
-        setThinking(true);
-        setThinkingText('');
-        setStreamingText('');
-        setBudgetStopped(false);
-      });
-      await add('coding:user_message', (p) => {
-        if (guard(p)) {
-          const sid = p.session_id;
-          dismissedSuggestionsRef.current.delete(sid);
-          setNextStepSuggestions((prev) => {
-            if (!(sid in prev)) return prev;
-            const next = { ...prev };
-            delete next[sid];
-            return next;
-          });
-        }
-        if (!isMine(p)) return;
-        inputEpoch += 1;
-        setRunning(true);
-        const { command_state } = p as { command_state?: CommandState };
-        if (command_state) setSessions(previous => previous.map(session => session.session_id === activeIdRef.current
-          ? { ...session, ...command_state } : session));
-        void syncWorkView();
-      });
-      await add('coding:next_step_suggestion', (p) => {
-        if (!guard(p)) return;
-        const ev = p as { session_id: string; suggestion?: string | null };
-        const text = typeof ev.suggestion === 'string' ? ev.suggestion.trim() : '';
-        dismissedSuggestionsRef.current.delete(ev.session_id);
-        setNextStepSuggestions((prev) => {
-          if (!text) {
-            if (!(ev.session_id in prev)) return prev;
-            const next = { ...prev };
-            delete next[ev.session_id];
-            return next;
-          }
-          if (prev[ev.session_id] === text) return prev;
-          return { ...prev, [ev.session_id]: text };
-        });
-      });
-      await add('coding:companion_instruction', (p) => {
-        if (!isMine(p)) return;
-        const instruction = p as { content?: unknown };
-        if (typeof instruction.content !== 'string' || !instruction.content.trim()) return;
-        void syncWorkView();
-      });
-      await add('coding:assistant_message', (p) => {
-        if (!isMine(p)) return;
-        setThinking(false);
-        setThinkingText('');
-        setStreamingText('');
-        void syncWorkView();
-      });
-      await add('coding:tool_call', (p) => {
-        if (!isMine(p)) return;
-        setThinking(false);
-        setThinkingText('');
-        setStreamingText('');
-        void syncWorkView();
-      });
-      await add('coding:tool_result', (p) => {
-        if (!isMine(p)) return;
-        const { id, duration_ms } = p as { id: string; duration_ms?: number };
-        if (typeof duration_ms === 'number') resultDurations.current.set(id, duration_ms);
-        void syncWorkView();
-      });
-      await add('coding:error', (p) => {
-        if (!isMine(p)) return;
-        const payload = p as { message: string; kind?: CodingErrorKind };
-        setThinking(false);
-        setThinkingText('');
-        setStreamingText('');
-        append({ role: 'error', content: payload.message, timestamp: Date.now() });
-        // 工具轮次预算耗尽硬停止 → 弹出去向选择条。
-        // 只认后端给的结构化 kind（见 CodingErrorKind）：message 是给人看的展示值，
-        // 拿它做 includes 匹配，后端改一次措辞前端就会静默失效。
-        // 自动续轮是 budget_extended，任务仍在推进，不弹这条。
-        if (payload.kind === 'budget_exhausted') {
-          setBudgetStopped(true);
-          setBudgetHint(false);
-        }
-      });
-      await add('coding:turn_done', (p) => {
-        if (!isMine(p)) return;
-        const inputEpochAtEnd = inputEpoch;
-        setThinking(false);
-        setThinkingText('');
-        setCompacting(false);
-        setStreamingText('');
-        setRunning(false);
-        const { stats: turnStats, resume_available, status, command_state } = p as {
-          stats?: CodingStats | null; resume_available?: boolean; status?: CodingSession['status']; command_state?: CommandState;
-        };
-        setSessions(previous => previous.map(session => session.session_id === activeIdRef.current
-          ? { ...session, ...command_state, status: status ?? 'idle', resume_available: resume_available ?? false } : session));
-        if (turnStats) setStats(turnStats);
-        void (async () => {
-          const id = activeIdRef.current;
-          const selection = sessionSelection.current;
-          await refreshSessions();
-          if (!id) return;
-          const cur = (await invoke<CodingSession[]>('coding_list_sessions', { sessionId: id }))[0];
-          if (cur && activeIdRef.current === id && selection === sessionSelection.current && inputEpochAtEnd === inputEpoch) {
-            setSessions(previous => previous.map(s => s.session_id === id ? cur : s));
-            setRunning(cur.status === 'running');
-            setStats(cur.stats ?? turnStats ?? null);
-            setDeliverables(cur.deliverables ?? []);
-          }
-        })().catch(error => notifyError(String(error)));
-        void syncWorkView();
-      });
-      // 运行中写入文件成功 → 增量追加到产物面板
-      await add('coding:deliverable', (p) => {
-        if (!isMine(p)) return;
-        void syncWorkView();
-      });
-    })();
-    return () => { cancelled = true; unlistens.forEach((fn) => fn()); };
+      setSessions(previous => previous.map(session => session.session_id === id
+        ? { ...session, ...command_state, status: status ?? 'idle', resume_available: resume_available ?? false } : session));
+      if (turnStats) setStats(turnStats);
+      void refreshCompletedTurn(
+        id, current, refreshSessions,
+        sessionId => invoke<CodingSession[]>('coding_list_sessions', { sessionId }),
+        cur => {
+          setSessions(previous => previous.map(s => s.session_id === id ? cur : s));
+          setRunning(cur.status === 'running');
+          setStats(cur.stats ?? turnStats ?? null);
+          setDeliverables(cur.deliverables ?? []);
+        },
+      ).catch(error => { if (current()) notifyError(String(error)); });
+      void syncWorkView();
+    });
+    events.active('coding:deliverable', () => { void syncWorkView(); });
+    return events.dispose;
   }, [refreshSessions, refreshDefaultWorkspace, notifyError, syncWorkView]);
 
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -5839,9 +5892,6 @@ const CodeAgentPage: React.FC = () => {
   const currentWorkView = workViewSessionId === activeId;
   const visibleApprovals = currentWorkView ? pendingApprovals : [];
   const canResume = !running && !canSend && (stoppedSeconds !== undefined || activeSession?.resume_available === true || activeSession?.status === 'canceled');
-  const isEmptyChat = !activeSession || messages.length === 0;
-  const deliveryIndex = useMemo(() => currentWorkView && !workDeliveries.length ? deliveryReply(messages, artifactVersions) : -1,
-    [currentWorkView, messages, artifactVersions, workDeliveries.length]);
 
   // 左侧对话定位轨：一轮对话一根横杠（锚点由消息列表按轮首下标投放）
   const turns = useMemo(() => buildTurns(messages, running), [messages, running]);
@@ -6315,11 +6365,9 @@ const CodeAgentPage: React.FC = () => {
     </div>)}
     {workQuestion && <WorkQuestionCard key={workQuestion.question_id} question={workQuestion} onDone={() => { setAsk(null); void syncWorkView(); }} />}
   </section>;
-  const deliveryCard = currentWorkView && activeId && <>
-    <WorkDeliveryCard artifacts={artifactVersions} deliveries={workDeliveries} evidenceDetails={id => effectEvidence(messages, id)} copied={artifactCodeCopied === activeId}
-      onSave={artifact => void saveArtifact(artifact)} onShare={() => void copyArtifactCode()} cardRef={deliveryRef} />
-    {activeSession?.isolation && <WorkIsolationReview key={`isolation:${activeId}`} sessionId={activeId} source={activeSession.isolation.source} running={running} />}
-  </>;
+  const isolationReview = currentWorkView && activeId && activeSession?.isolation
+    ? <WorkIsolationReview key={`isolation:${activeId}`} sessionId={activeId} source={activeSession.isolation.source} running={running} />
+    : null;
 
   const goalPlanBar = (
     <GoalPlanBar
@@ -6334,8 +6382,9 @@ const CodeAgentPage: React.FC = () => {
     />
   );
 
+  const snowy = workPageActive && !restoring;
   const composer = (
-    <div className="codex-composer" aria-busy={creating || restoring} {...(restoring || (!activeId && creating) ? { inert: '' } : {})}>
+    <div ref={cardRef} className="codex-composer" aria-busy={creating || restoring} {...(restoring || (!activeId && creating) ? { inert: '' } : {})}>
       {draftImages.length > 0 && (
         <AttachmentRail
           items={draftImages}
@@ -6684,7 +6733,7 @@ const CodeAgentPage: React.FC = () => {
             onSelect={switchSession} onContextMenu={(session, event) => setSessionMenu({ id: session.session_id, x: event.clientX, y: event.clientY })}
             onSearch={() => { setLeftDrawerOpen(false); setSessionSearchOpen(true); }} workspaceName={workspaceDisplayName}
             onOpenProject={path => { void invoke('coding_reveal_in_explorer', { path }).catch(error => notifyError(String(error))); }}
-            onNewProjectSession={path => openDraftSession(path)} onRenameProject={startRenameWorkspace} onDeleteProject={path => { void confirmDialog(t('mind_inspector.code_delete_workspace_confirm', { name: workspaceDisplayName(path) }), { title: t('mind_inspector.code_delete_confirm_title'), kind: 'warning' }).then(confirmed => { if (confirmed) void deleteWorkspace(path); }); }} onHoverStart={cancelLeftPeekClose} onHoverEnd={() => { if (leftPeekAvailable) closeLeftPeekLater(); }} />
+            onNewProjectSession={path => openDraftSession(path)} onRenameProject={startRenameWorkspace} onDeleteProject={path => { void confirmDialog(t('mind_inspector.code_delete_workspace_confirm', { name: workspaceDisplayName(path) }), { title: t('mind_inspector.code_delete_confirm_title'), kind: 'warning' }).then(confirmed => { if (confirmed) void deleteWorkspace(path); }); }} projectControllers={projectControllers} onToggleProjectCompanion={(path, cid, allowed) => { void toggleProjectCompanion(path, cid, allowed); }} onHoverStart={cancelLeftPeekClose} onHoverEnd={() => { if (leftPeekAvailable) closeLeftPeekLater(); }} />
 
         </div>
         {typeof document !== 'undefined' && createPortal(<>
@@ -6896,6 +6945,7 @@ const CodeAgentPage: React.FC = () => {
             } as React.CSSProperties}
           >
             <div className="codex-chat-area">
+              {snowy && !input && !draftImages.length && !draftRefs.length && <Snowfall local={!isEmptyChat} />}
               <div ref={scrollRef} onScroll={onScroll} className="codex-chat">
                 {!activeSession ? (
                   <div className="codex-empty">
@@ -6912,6 +6962,7 @@ const CodeAgentPage: React.FC = () => {
                     </div>
                     <div className="codex-composer-inner" style={{ width: '100%' }}>
                       {pendingActions}
+                      {snowy && <ComposerSnow shelf={shelf} dock />}
                       <ComposerEnvDock
                         key={draftDirectory}
                         disabled={creating || restoring || !workPageActive}
@@ -6937,7 +6988,7 @@ const CodeAgentPage: React.FC = () => {
                     </div>
                     {quickStarts}
                   </div>
-                ) : messages.length === 0 ? (
+                ) : isEmptyChat ? (
                   <div className="codex-empty">
                     <div className="codex-hero">
                       <div className="codex-hero-title">
@@ -6948,8 +6999,12 @@ const CodeAgentPage: React.FC = () => {
                         {activeSession.working_directory || t('mind_inspector.code_no_workspace')}
                       </div>
                     </div>
-                    {deliveryCard}
-                    <div className="codex-composer-inner" style={{ width: '100%' }}>{pendingActions}{goalPlanBar}{composer}</div>
+                    {isolationReview}
+                    <div className="codex-composer-inner" style={{ width: '100%' }}>
+                      {pendingActions}{goalPlanBar}
+                      {snowy && <ComposerSnow shelf={shelf} />}
+                      {composer}
+                    </div>
                     {quickStarts}
                   </div>
                 ) : (
@@ -7046,11 +7101,10 @@ const CodeAgentPage: React.FC = () => {
                               onRetry={() => sendContinuation(t('mind_inspector.code_continue_task'), true)}
                               retryDisabled={running || !activeId}
                             />
-                            {i === deliveryIndex && deliveryCard}
                           </React.Fragment>
                         );
                       })}
-                      {deliveryIndex < 0 && deliveryCard}
+                      {isolationReview}
                       {stripToolCallAnnotations(streamingText) && (
                         <div className="codex-msg-assistant">
                           <MarkdownText text={stripToolCallAnnotations(streamingText)} keyPrefix="stream" animate />
@@ -7092,13 +7146,13 @@ const CodeAgentPage: React.FC = () => {
 
               {/* 左侧对话定位轨：滚动驱动的状态全在组件内部，不引起消息列表重渲染 */}
               <TurnRail scrollRef={scrollRef} turns={turns} />
-            </div>
 
-            {!atBottom && (
-              <button type="button" title={t('mind_inspector.code_scroll_bottom')} onClick={scrollToBottom} className="codex-to-bottom">
-                <ChevronDown size={15} />
-              </button>
-            )}
+              {!atBottom && (
+                <button type="button" title={t('mind_inspector.code_scroll_bottom')} onClick={scrollToBottom} className="codex-to-bottom">
+                  <ChevronDown size={15} />
+                </button>
+              )}
+            </div>
 
             {!isEmptyChat && (
               <div className="codex-composer-wrap">
@@ -7142,7 +7196,13 @@ const CodeAgentPage: React.FC = () => {
                     <ChevronRight size={12} className="codex-subagent-arrow" />
                   </button>
                 ) : null}
-                <div className="codex-composer-inner">{goalPlanBar}{composer}</div>
+                <div className="codex-composer-inner">
+                  {goalPlanBar}
+                  <div className="composer-landing">
+                    {snowy && <ComposerSnow shelf={shelf} />}
+                    {composer}
+                  </div>
+                </div>
               </div>
             )}
             <StatsLine stats={stats} />
@@ -7220,8 +7280,19 @@ const CodeAgentPage: React.FC = () => {
               {/* 任务轨：后台任务四态看板，只在概览页内展示，不占右栏顶部。 */}
               <WorkTaskRail key={`rail:${activeId ?? 'none'}`} tasks={workTasks} />
 
-              <DeliverablesCard cwd={activeSession?.working_directory ?? ''} deliverables={deliverables} onOpen={openPreview}
-                onShowDelivery={currentWorkView && (artifactVersions.length > 0 || workDeliveries.length > 0) ? () => { deliveryRef.current?.scrollIntoView({ block: 'center' }); deliveryRef.current?.focus({ preventScroll: true }); } : undefined} />
+              <DeliverablesCard cwd={activeSession?.working_directory ?? ''} deliverables={deliverables} onOpen={openPreview} />
+              {currentWorkView && activeId && (
+                <WorkDeliveryCard
+                  artifacts={artifactVersions}
+                  deliveries={workDeliveries}
+                  evidenceDetails={id => effectEvidence(messages, id)}
+                  copied={artifactCodeCopied === activeId}
+                  onSave={artifact => void saveArtifact(artifact)}
+                  onShare={() => void copyArtifactCode()}
+                  cwd={activeSession?.working_directory ?? ''}
+                  onOpen={openPreview}
+                />
+              )}
               <details className="codex-overview-details">
                 <summary>{t('workbench.details')}</summary>
                 <ContextSpaceCard session={activeSession} />

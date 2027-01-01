@@ -125,7 +125,7 @@ const strings = {
     awaitApproval: '等待操作批准…', saveArtifact: '保存交付版本', artifactShareCode: '复制手机下载码', artifactCodeCopied: '已复制下载码，请在手机上的同一工作会话中填写。',
     actionNeeded: '需要你处理', approvalFor: '待批准 · {{tool}}', reviewAction: '审阅操作', approvalExpired: '该操作已处理或确认已过期。',
     approvalRecheck: '重启前未完成确认 · {{tool}}', resumeConfirm: '继续并重新确认',
-    deliveryFiles: '交付文件', artifactHistory: '历史版本（{{count}}）', artifactSaveShort: '保存', workspaceFiles: '工作区文件', viewDelivery: '查看交付文件', isolatedWorkspace: '在隔离工作区执行',
+    deliveryFiles: '交付文件', artifactHistory: '历史版本（{{count}}）', artifactSaveShort: '保存', workspaceFiles: '工作区文件', isolatedWorkspace: '在隔离工作区执行',
     searchTitle: '搜索会话', searchShortcut: '搜索会话 (Ctrl+K)', searchPlaceholder: '搜索标题、消息或工作区…', searchRecent: '最近会话', searchResults: '搜索结果（{{count}}）', searchNoResults: '没有找到匹配的会话，试试其他关键词', searchNoSessions: '还没有会话', searchKeyboard: '↑ ↓ 选择 · Enter 打开 · Alt+1–9 快速打开',
     errorInfo: '错误信息', retry: '重试',
     attachFiles: '添加文件或图片', dropFiles: '松开以添加文件', dropFilesHint: '文件加入输入区，发送后再阅读；图片可预览',
@@ -260,7 +260,7 @@ const strings = {
     awaitApproval: 'Waiting for approval…', saveArtifact: 'Save delivered version', artifactShareCode: 'Copy mobile download code', artifactCodeCopied: 'Download code copied. Enter it in this work session on your phone.',
     actionNeeded: 'Needs your attention', approvalFor: 'Approval requested · {{tool}}', reviewAction: 'Review action', approvalExpired: 'This request has expired or has already been handled.',
     approvalRecheck: 'Approval interrupted · {{tool}}', resumeConfirm: 'Resume and review again',
-    deliveryFiles: 'Delivered files', artifactHistory: 'Previous versions ({{count}})', artifactSaveShort: 'Save', workspaceFiles: 'Workspace files', viewDelivery: 'View delivered files', isolatedWorkspace: 'Run in an isolated workspace',
+    deliveryFiles: 'Delivered files', artifactHistory: 'Previous versions ({{count}})', artifactSaveShort: 'Save', workspaceFiles: 'Workspace files', isolatedWorkspace: 'Run in an isolated workspace',
     searchTitle: 'Search chats', searchShortcut: 'Search chats (Ctrl+K)', searchPlaceholder: 'Search titles, messages or workspaces…', searchRecent: 'Recent chats', searchResults: 'Results ({{count}})', searchNoResults: 'No matching chats. Try another keyword.', searchNoSessions: 'No chats yet', searchKeyboard: '↑ ↓ Select · Enter Open · Alt+1–9 Quick open',
     errorInfo: 'Error details', retry: 'Retry',
     attachFiles: 'Attach files or images', dropFiles: 'Drop to attach files', dropFilesHint: 'Files are added to the composer; images can be previewed',
@@ -395,7 +395,7 @@ const strings = {
     awaitApproval: '承認を待っています…', saveArtifact: '納品版を保存', artifactShareCode: 'モバイル用ダウンロードコードをコピー', artifactCodeCopied: 'コードをコピーしました。スマートフォンの同じ作業セッションで入力してください。',
     actionNeeded: '対応が必要です', approvalFor: '承認待ち · {{tool}}', reviewAction: '操作を確認', approvalExpired: 'この承認は期限切れか、すでに処理されています。',
     approvalRecheck: '再起動前の未完了の確認 · {{tool}}', resumeConfirm: '再開して確認する',
-    deliveryFiles: '納品ファイル', artifactHistory: '過去の版（{{count}}）', artifactSaveShort: '保存', workspaceFiles: '作業領域のファイル', viewDelivery: '納品ファイルを表示', isolatedWorkspace: '分離ワークスペースで実行',
+    deliveryFiles: '納品ファイル', artifactHistory: '過去の版（{{count}}）', artifactSaveShort: '保存', workspaceFiles: '作業領域のファイル', isolatedWorkspace: '分離ワークスペースで実行',
     searchTitle: '会話を検索', searchShortcut: '会話を検索 (Ctrl+K)', searchPlaceholder: 'タイトル・メッセージ・作業領域を検索…', searchRecent: '最近の会話', searchResults: '検索結果（{{count}}）', searchNoResults: '一致する会話がありません。別のキーワードをお試しください。', searchNoSessions: '会話はまだありません', searchKeyboard: '↑ ↓ 選択 · Enter 開く · Alt+1–9 クイック選択',
     errorInfo: 'エラー情報', retry: '再試行',
     attachFiles: 'ファイルや画像を添付', dropFiles: 'ドロップしてファイルを添付', dropFilesHint: '入力欄に添付します。画像はプレビューできます',
@@ -409,5 +409,5 @@ const strings = {
 };
 
 for (const [language, values] of Object.entries(strings)) {
-  i18n.addResourceBundle(language, 'translation', { workbench: values }, true, false);
+  i18n.addResourceBundle(language, 'workbench', { workbench: values }, true, false);
 }

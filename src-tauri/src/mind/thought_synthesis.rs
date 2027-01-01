@@ -78,7 +78,7 @@ fn thought_output_schema(context: &serde_json::Value, private: bool) -> serde_js
                 "maximum": 1.0,
                 "description": "Current desire for contact; this score alone never authorizes speech. conversation_intent decides whether to speak."
             },
-            "conversation_intent": { "type": "string", "enum": ["silent", "greet", "follow_up", "share", "ask_user", "ask_peer", "share_peer"] },
+            "conversation_intent": { "type": "string", "enum": ["silent", "greet", "follow_up", "offer_help", "share", "ask_user", "ask_peer", "share_peer"] },
             "conversation_source": { "type": "string", "enum": ["none", "user_message", "world_observation", "scene_event", "thought_thread"] },
             "conversation_topic": { "type": "string", "description": "A specific topic worth sharing now, or empty string" },
             "conversation_reason": { "type": "string", "description": "Short communicative purpose explaining why this point fits now; time elapsed alone is insufficient" },
@@ -512,7 +512,7 @@ pub async fn synthesize_with_llm(
         crate::pipeline::prompt_modules::tone_rule(language, "current_thought")
     );
     let messages = vec![
-        ChatMessage::system(format!("{system_prompt}\n{}\n{personal_rules}\nChoose your own primary_intention. Default conversation_intent=silent, conversation_source=none, unused strings empty. {continuity} Only engage with a grounded topic and available listener. Use exact evidence (at least 3 characters) and supplied event IDs, respect closures and already evaluated meanings. A private review requires the supplied material. Only update an agenda or thread when something changed. Empty updates are fine. Return the requested JSON schema only.", super::COGNITIVE_EVIDENCE_RULES)),
+        ChatMessage::system(format!("{system_prompt}\n{}\n{personal_rules}\nChoose your own primary_intention. Default conversation_intent=silent, conversation_source=none, unused strings empty. {continuity} When willing and the user is available, notice a fresh detail worth sharing or a loose end with a genuinely new angle. Let willingness_to_initiate guide how readily you take an opening. Prefer one small observation to repeated check-ins. Inactivity alone says nothing about the user. Use offer_help only for a concrete unresolved difficulty in the latest actual user turn. Set conversation_source=user_message, quote the difficulty exactly (at least 4 substantive characters), leave event ID empty and name one specific optional next step in conversation_reason. Skip if help was already given, offered or declined, a task is underway, or the user just wanted to vent. Never infer a need from an app or window. Only engage with a grounded topic and available listener. Use exact evidence (at least 3 characters) and supplied event IDs, respect closures and already evaluated meanings. A private review requires the supplied material. Only update an agenda or thread when something changed. Empty updates are fine. Return the requested JSON schema only.", super::COGNITIVE_EVIDENCE_RULES)),
         ChatMessage::user(format!("{}\n{user_prompt}\n{}{}",
             serde_json::json!({"character_perspective":ctx.persona_context}),
             ctx.scratchpad_context.filter(|s| !s.trim().is_empty()).map(|s| format!("{s}\n")).unwrap_or_default(),
@@ -792,6 +792,7 @@ pub async fn refresh_current_thought(
     };
 
     let started = std::time::Instant::now();
+    let mut continuation_reflections: Vec<String> = Vec::new();
     let result = if let Some((cont, thread)) = compact_target {
         let newer_dialogue: Vec<serde_json::Value> = conversation_data["recent_actual_dialogue"]
             .as_array()
@@ -801,6 +802,23 @@ pub async fn refresh_current_thought(
             .cloned()
             .collect();
         let previous = mind.current_thought_snapshot();
+        if let Some(pad) = scratchpad_context.as_deref().filter(|s| !s.trim().is_empty()) {
+            continuation_reflections.push(pad.to_string());
+        }
+        if let Some(prev) = previous.as_deref().filter(|s| !s.trim().is_empty()) {
+            continuation_reflections.push(prev.to_string());
+        }
+        for part in [
+            thread.topic.as_str(),
+            thread.personal_relevance.as_str(),
+            thread.stance.as_str(),
+            thread.open_question.as_str(),
+            cont.purpose.as_str(),
+        ] {
+            if !part.trim().is_empty() {
+                continuation_reflections.push(part.to_string());
+            }
+        }
         synthesize_continuation_with_llm(
             router,
             &mind.char_id,
@@ -817,7 +835,7 @@ pub async fn refresh_current_thought(
         synthesize_with_llm(router, &ctx, language).await
     };
     match result {
-        Ok(output) => {
+        Ok(mut output) => {
             // A reply, reset, reconfiguration or disable event invalidates this decision.
             if crate::companion_quiet::active() || crate::character_registry::get_brain(&mind.char_id)
                 .is_some_and(|current| !Arc::ptr_eq(&current.mind,mind)) {
@@ -826,6 +844,13 @@ pub async fn refresh_current_thought(
             }
             if mind.thought_context_version.load(std::sync::atomic::Ordering::SeqCst) != context_version {
                 return;
+            }
+            // Memory and peer dialogue can support a reflection, but an offer
+            // requires a recent direct user turn in this conversation.
+            if output.conversation_intent == ConversationIntent::OfferHelp
+                && !offer_matches_user_turn(&conversation_data, &output.conversation_evidence, snapshot_at)
+            {
+                output.conversation_intent = ConversationIntent::Silent;
             }
             let mut user_quotes: Vec<(&str, i64)> = top_entries.iter()
                 .filter(|(source, text, _)| {
@@ -855,8 +880,12 @@ pub async fn refresh_current_thought(
                 serde_json::from_value(conversation_data["observed_conversation_events"].clone()).unwrap_or_default();
             events.extend(serde_json::from_value::<Vec<super::conversation::ConversationEvent>>(
                 conversation_data["personal_thought_opportunities"].clone()).unwrap_or_default());
-            let reflections: Vec<&str> = top_entries.iter().filter(|(source, _, _)| *source == WorkingMemorySource::InnerMonologue)
+            let mut reflections: Vec<&str> = top_entries.iter().filter(|(source, _, _)| *source == WorkingMemorySource::InnerMonologue)
                 .map(|(_, text, _)| text.as_str()).collect();
+            if let Some(pad) = scratchpad_context.as_deref().filter(|s| !s.trim().is_empty()) {
+                reflections.push(pad);
+            }
+            reflections.extend(continuation_reflections.iter().map(String::as_str));
             let grounding = super::thought_threads::ThoughtGrounding { persona: persona_context,
                 user_quotes: &user_quotes, world: &world_observations, scene: &events, reflections: &reflections };
             let intent = output.conversation_intent;
@@ -879,6 +908,18 @@ pub async fn refresh_current_thought(
             tracing::debug!("[thought_synthesis] LLM 合成失败: {}", e);
         }
     }
+}
+
+fn offer_matches_user_turn(data: &serde_json::Value, evidence: &str, now: f64) -> bool {
+    if data["running_work"] == true || evidence.trim().is_empty() { return false; }
+    data["recent_actual_dialogue"].as_array()
+        .and_then(|dialogue| dialogue.iter().rev().find(|row| row["user_evidence"] == true))
+        .is_some_and(|row| {
+            row["text"].as_str().is_some_and(|text| text.contains(evidence.trim()))
+                && row["timestamp"].as_i64().is_some_and(|at| {
+                    (0.0..=super::conversation::HELP_CONTEXT_SECS).contains(&(now - at as f64))
+                })
+        })
 }
 
 fn already_in_dialogue(data: &serde_json::Value, source: WorkingMemorySource, text: &str) -> bool {
@@ -1076,6 +1117,21 @@ mod layered_tests {
             assert!(rich["properties"][key].is_object());
         }
         assert!(thought_output_schema(&json!({"observed_conversation_events":[{}]}),false)["properties"]["thread_updates"].is_object());
+    }
+
+    #[test]
+    fn help_requires_the_users_latest_direct_statement() {
+        let dialogue = serde_json::json!({"recent_actual_dialogue": [
+            {"user_evidence":true,"text":"导出表格总是报错", "timestamp":1000},
+            {"user_evidence":false,"text":"上次导入也报错", "timestamp":1010}
+        ]});
+        assert!(offer_matches_user_turn(&dialogue, "导出表格总是报错", 1030.0));
+        assert!(!offer_matches_user_turn(&dialogue, "导入也报错", 1030.0));
+        assert!(!offer_matches_user_turn(&dialogue, "导出表格总是报错", 3000.0));
+        assert!(!offer_matches_user_turn(&serde_json::json!({}), "表格报错", 1030.0));
+        let mut busy = dialogue;
+        busy["running_work"] = json!(true);
+        assert!(!offer_matches_user_turn(&busy, "表格总是报错", 1030.0));
     }
 
     #[test]

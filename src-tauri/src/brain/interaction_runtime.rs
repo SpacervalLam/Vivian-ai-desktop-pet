@@ -94,26 +94,6 @@ pub(crate) fn receive_peer(
     participants.sort();
     let thread_id = format!("peer:{}:{}", participants[0], participants[1]);
     let now = chrono::Utc::now().timestamp();
-    // 同一对角色 1 秒内的连续发言折叠成一次收件，避免两轮回复互相打断。
-    if let Some(merged_into) = target.brain.mind.inbox.merge_into_pending(
-        MessageKind::PeerRequest,
-        &req.source_id,
-        &req.target_id,
-        "cross_character",
-        &thread_id,
-        1,
-        &req.message,
-    )? {
-        target.brain.mind.receive_peer_statement(
-            &req.source_id,
-            &format!("{id}:{merged_into}"),
-            &req.message,
-            None,
-            now,
-        );
-        target.brain.mind.cognition_wake.notify_one();
-        return Ok(merged_into);
-    }
     let mut message = InboxMessage::new(
         id.clone(),
         req.source_id.clone(),
@@ -125,7 +105,7 @@ pub(crate) fn receive_peer(
         now,
     );
     message.concern_id = source.brain.mind.prepared_personal_event(&req.message);
-    let received = target.brain.mind.inbox.receive(message)?;
+    let (turn_id, received) = target.brain.mind.inbox.receive_peer_request(message)?;
     // Acceptance is a real text delivery, even when the recipient cannot reply yet.
     // Replayed receipts are harmless: peer learning deduplicates by utterance ID.
     target.brain.mind.receive_peer_statement(
@@ -143,7 +123,7 @@ pub(crate) fn receive_peer(
         "recipient":req.target_id,"channel":"cross_character","state":"queued"}),
         );
     }
-    Ok(id)
+    Ok(turn_id)
 }
 
 /// Runs before the user-priority generation gate. Receiving never waits for a reply.
@@ -274,15 +254,15 @@ pub(crate) async fn process_peer(app: tauri::AppHandle, state: Arc<AppState>, id
     if !crate::world::environment_agent::allows_peer_contact(&state, &message.sender, &id) {
         return;
     }
-    if !matches!(target.brain.mind.inbox.claim(&message.id, now), Ok(true)) {
+    let Ok(Some(message)) = target.brain.mind.inbox.claim_message(&message.id, now) else {
         return;
-    }
+    };
     let req = crate::cross_character::CrossCharacterRequest {
         source_id: message.sender.clone(),
         target_id: id.clone(),
         message: message.text.clone(),
         source_message_id: Some(message.id.clone()),
-        stream_id: format!("inbox:{}:{}", message.id, message.attempts),
+        stream_id: format!("inbox:{}:{}", message.id, message.attempts.saturating_sub(1)),
     };
     let result = crate::cross_character::CROSS_CHARACTER_BUS
         .process_received(&app, &state, req)
@@ -307,17 +287,18 @@ pub(crate) async fn process_peer(app: tauri::AppHandle, state: Arc<AppState>, id
             "user input preempted peer generation",
         ),
         Ok(reply) => {
-            // This is a response, not an instruction to start another request/reply loop.
-            if let (Some(reply_id), false) = (reply.message_id, reply.reply.trim().is_empty()) {
+            // Deliver the reply back to the sender's inbox, then optionally pace a bounded
+            // multi-hop continuation (max 2 follow-up hops) via PeerExchangePacer.
+            if let (Some(reply_id), false) = (reply.message_id.clone(), reply.reply.trim().is_empty()) {
                 if let Ok(source) = state.get_character(Some(&message.sender)) {
                     let mut response = InboxMessage::new(
-                        reply_id,
+                        reply_id.clone(),
                         id.clone(),
                         message.sender.clone(),
                         message.channel.clone(),
                         message.thread_id.clone(),
                         MessageKind::PeerReply,
-                        reply.reply,
+                        reply.reply.clone(),
                         chrono::Utc::now().timestamp(),
                     );
                     response.in_reply_to = Some(message.id.clone());
@@ -326,6 +307,66 @@ pub(crate) async fn process_peer(app: tauri::AppHandle, state: Arc<AppState>, id
                         tracing::warn!("回复收件保存失败，实际发言及学习记录仍在: {error}");
                     }
                     source.brain.mind.cognition_wake.notify_one();
+
+                    // 计算当前对话串的跳数（通过 thread_id 的 "#hop=" 标记跟踪，保证有界收束）
+                    let (base_thread, current_hop) = match message.thread_id.rsplit_once("#hop=") {
+                        Some((base, h)) => (base.to_string(), h.parse::<u8>().unwrap_or(1)),
+                        None => (message.thread_id.clone(), 1u8),
+                    };
+                    let next_battery = source.brain.mind.own_life.social_battery();
+                    let user_present = source.brain.proactive.is_user_present_cached();
+                    if crate::proactive::PeerExchangePacer::should_continue_hop(
+                        current_hop,
+                        reply.should_continue,
+                        &reply.response_mode,
+                        &reply.reply,
+                        next_battery,
+                        user_present,
+                    ) {
+                        let delay_ms = crate::proactive::PeerExchangePacer::pacing_delay_ms(
+                            current_hop,
+                            reply.reply.chars().count(),
+                        );
+                        let app_next = app.clone();
+                        let state_next = state.clone();
+                        let next_sender = id.clone();
+                        let next_recipient = message.sender.clone();
+                        let next_channel = message.channel.clone();
+                        let next_thread = format!("{base_thread}#hop={}", current_hop.saturating_add(1));
+                        let next_text = reply.reply.clone();
+                        let next_in_reply_to = reply_id;
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            if crate::companion_runtime::quiet_reason(&state_next).is_some()
+                                || crate::companion_runtime::chat_input_active()
+                                || !crate::world::environment_agent::allows_peer_contact(
+                                    &state_next,
+                                    &next_sender,
+                                    &next_recipient,
+                                )
+                            {
+                                return;
+                            }
+                            let Ok(recip) = state_next.get_character(Some(&next_recipient)) else {
+                                return;
+                            };
+                            let mut followup = InboxMessage::new(
+                                format!("peer-hop:{}:{}", next_in_reply_to, current_hop + 1),
+                                next_sender,
+                                next_recipient.clone(),
+                                next_channel,
+                                next_thread,
+                                MessageKind::PeerRequest,
+                                next_text,
+                                chrono::Utc::now().timestamp(),
+                            );
+                            followup.in_reply_to = Some(next_in_reply_to);
+                            if let Ok(true) = recip.brain.mind.inbox.receive(followup) {
+                                recip.brain.mind.cognition_wake.notify_one();
+                                let _ = app_next;
+                            }
+                        });
+                    }
                 }
             }
             inbox.settle(&message.id, MessageState::Completed, None)

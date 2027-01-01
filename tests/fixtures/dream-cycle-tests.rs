@@ -308,14 +308,14 @@ fn program_gate_precedes_material_scans_and_semantic_admission() {
 }
 
 #[test]
-fn pending_resume_obeys_the_same_material_and_time_gates() {
+fn historical_resume_uses_the_material_gate_but_can_run_before_evening() {
     let (dir, brain) = gate_fixture(20);
     let cycle = DiaryCycle::new(dir.path().join("cycles"));
     let previous = date().pred_opt().unwrap();
     cycle.request(previous).unwrap();
-    assert!(crate::diary::dream::candidate(&brain, local_time(19))
-        .unwrap()
-        .is_none());
+    let early = crate::diary::dream::candidate(&brain, local_time(19)).unwrap().unwrap();
+    assert!(early.resume);
+    assert_eq!(early.date, previous.to_string());
     brain.memory.count.store(19, Ordering::Relaxed);
     assert!(crate::diary::dream::candidate(&brain, local_time(21))
         .unwrap()
@@ -326,6 +326,18 @@ fn pending_resume_obeys_the_same_material_and_time_gates() {
         .unwrap();
     assert!(candidate.resume);
     assert_eq!(candidate.date, previous.to_string());
+}
+
+#[test]
+fn pending_today_still_waits_for_evening_and_skips_material_scans() {
+    let (dir, brain) = gate_fixture(20);
+    let cycle = DiaryCycle::new(dir.path().join("cycles"));
+    cycle.request(date()).unwrap();
+    assert!(crate::diary::dream::candidate(&brain, local_time(19)).unwrap().is_none());
+    assert_eq!(brain.memory.scans.load(Ordering::Relaxed), 0);
+    let today = crate::diary::dream::candidate(&brain, local_time(20)).unwrap().unwrap();
+    assert!(today.resume);
+    assert_eq!(today.date, date().to_string());
 }
 
 #[test]

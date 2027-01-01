@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -9,7 +8,7 @@ use tokio::sync::mpsc;
 use crate::config::manager::ProviderConfig;
 use crate::error::{VivianError, VivianResult};
 use crate::providers::base::{
-    parse_stream_usage, BaseProvider, ChatResponse, ProviderBase, StreamEvent, StructuredToolCall,
+    parse_stream_usage, BaseProvider, ChatResponse, ProviderBase, StreamEvent,
     ToolDefinition,
 };
 use crate::providers::capabilities::{
@@ -148,7 +147,10 @@ impl OpenAiCompatProvider {
         if json_schema.is_none() {
             return;
         }
-        if self.supports_structured_output() {
+        let use_schema = super::compatibility::user_structured_output_override()
+            .or_else(|| self.base.structured_output_override())
+            .unwrap_or_else(|| self.supports_structured_output());
+        if use_schema {
             body["text"] = json!({
                 "format": {
                     "type": "json_schema",
@@ -390,111 +392,6 @@ impl OpenAiCompatProvider {
         }
     }
 
-    /// 从 Responses API 响应 JSON 中提取完整结构化结果
-    ///
-    /// 解析 `output[]` 数组，按 `type` 区分：
-    /// - `message`：提取 `content[]` 中 `type=="output_text"` 项的 `text`
-    /// - `function_call`：提取 `call_id` / `name` / `arguments`（字符串，需 JSON 解析）
-    /// - `reasoning`：提取 `summary[]` 中 `type=="summary_text"` 项的 `text`
-    ///
-    /// `finish_reason` 推断：
-    /// - 存在 function_call 项 → "tool_calls"
-    /// - status=="completed" → "stop"
-    fn extract_chat_response(json: &serde_json::Value) -> VivianResult<ChatResponse> {
-        let status = json["status"].as_str().unwrap_or("");
-        if status == "failed" || status == "incomplete" {
-            let err_msg = json["error"]["message"]
-                .as_str()
-                .unwrap_or("Responses API 返回失败状态");
-            return Err(VivianError::Provider(format!(
-                "Responses API 状态={}: {}",
-                status, err_msg
-            )));
-        }
-
-        let mut content = String::new();
-        let mut reasoning_parts: Vec<String> = Vec::new();
-        let mut tool_calls: Vec<StructuredToolCall> = Vec::new();
-        let mut finish_reason: Option<String> = None;
-
-        if let Some(output) = json["output"].as_array() {
-            for item in output {
-                let item_type = item["type"].as_str().unwrap_or("");
-                match item_type {
-                    "message" => {
-                        if let Some(content_arr) = item["content"].as_array() {
-                            for c in content_arr {
-                                if c["type"].as_str() == Some("output_text") {
-                                    if let Some(text) = c["text"].as_str() {
-                                        content.push_str(text);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "reasoning" => {
-                        if let Some(summary) = item["summary"].as_array() {
-                            for s in summary {
-                                if s["type"].as_str() == Some("summary_text") {
-                                    if let Some(text) = s["text"].as_str() {
-                                        reasoning_parts.push(text.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "function_call" => {
-                        let call_id = item["call_id"].as_str().unwrap_or("").to_string();
-                        let name = item["name"].as_str().unwrap_or("").to_string();
-                        let args_str = item["arguments"].as_str().unwrap_or("{}");
-                        let arguments = serde_json::from_str(args_str)
-                            .unwrap_or(Value::Object(serde_json::Map::new()));
-                        if !name.is_empty() {
-                            tool_calls.push(StructuredToolCall {
-                                id: call_id,
-                                name,
-                                arguments,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        // 备选：若 output[] 未提取到正文，尝试 Responses API 顶层便捷字段 output_text
-        if content.is_empty() {
-            if let Some(text) = json["output_text"].as_str() {
-                content.push_str(text);
-            }
-        }
-
-        if !tool_calls.is_empty() {
-            finish_reason = Some("tool_calls".to_string());
-        } else if status == "completed" {
-            finish_reason = Some("stop".to_string());
-        }
-
-        let content = strip_thinking_segments(&content);
-        let reasoning = if reasoning_parts.is_empty() {
-            None
-        } else {
-            Some(reasoning_parts.join(""))
-        };
-
-        let content = crate::providers::web_citations::attach(
-            &content,
-            &crate::providers::web_citations::sources(json),
-        );
-        Ok(ChatResponse {
-            content,
-            tool_calls,
-            finish_reason,
-            reasoning,
-            raw: json.clone(),
-        })
-    }
-
     /// 构造 function calling tools 字段（Responses API 扁平格式）
     ///
     /// 输出形如：
@@ -548,7 +445,7 @@ impl OpenAiCompatProvider {
         let resp = crate::providers::transport::with_retry(&self.base, || async {
             let json = self.send_request(body.clone()).await?;
             crate::providers::transport::validate_json(&json)?;
-            let resp = Self::extract_chat_response(&json)?;
+            let resp = super::responses_wire::extract(&json)?;
             Ok(resp)
         })
         .await?;
@@ -928,6 +825,14 @@ impl BaseProvider for OpenAiCompatProvider {
     /// 第三方兼容平台（Ark/SiliconFlow 等）的 Responses API 对 strict json_schema 支持有限，
     /// 返回 false。此时 `inject_json_schema` 会降级为 `text.format.type=json_object`，
     /// 由 API 保证返回合法 JSON 语法，字段约束由 prompt 文本的 output_format 段提供。
+    fn set_structured_output_override(&self, supported: Option<bool>) {
+        self.base.set_structured_output_override(supported);
+    }
+
+    fn structured_output_override(&self) -> Option<bool> {
+        self.base.structured_output_override()
+    }
+
     fn supports_structured_output(&self) -> bool {
         false
     }
@@ -1066,233 +971,11 @@ impl BaseProvider for OpenAiCompatProvider {
             .await;
         let (response, guard) = guard.response(response).await?;
 
-        let (tx, rx) = mpsc::channel::<StreamEvent>(64);
-        let leaks = leaks_thinking_in_content(&self.base.model);
-
-        let native = self.base.native.clone();
-        tokio::spawn(async move {
-            let mut stream = crate::providers::sse::normalize_sse_until_closed(
-                response.bytes_stream(),
-                tx.clone(),
-            );
-            let mut buffer = String::new();
-            let mut finish_reason: Option<String> = None;
-            let mut stripper = if leaks {
-                Some(ThinkingStreamStripper::new())
-            } else {
-                None
-            };
-            // 按 output_index 累积工具调用的 (call_id, name, arguments)
-            let mut tool_calls: HashMap<usize, (Option<String>, Option<String>, String)> =
-                HashMap::new();
-
-            while let Some(chunk_result) = stream.next().await {
-                let chunk = match chunk_result {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = tx
-                            .send(StreamEvent::Error {
-                                message: format!("流读取失败: {}", e),
-                            })
-                            .await;
-                        return;
-                    }
-                };
-
-                buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-                while let Some(pos) = buffer.find('\n') {
-                    let line = buffer[..pos].trim_end_matches('\r').to_string();
-                    buffer = buffer[pos + 1..].to_string();
-
-                    if line.is_empty() {
-                        continue;
-                    }
-
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            // 流结束：排空 stripper 残留
-                            if let Some(s) = stripper.as_mut() {
-                                let residual = s.flush();
-                                if !residual.is_empty() {
-                                    if tx
-                                        .send(StreamEvent::Text { content: residual })
-                                        .await
-                                        .is_err()
-                                    {
-                                        return;
-                                    }
-                                }
-                            }
-                            let _ = tx
-                                .send(StreamEvent::Done {
-                                    finish_reason: finish_reason.take(),
-                                })
-                                .await;
-                            return;
-                        }
-                        if let Ok(json_val) = serde_json::from_str::<Value>(data) {
-                            let json_val = super::native_protocol::decode_event(&native, json_val);
-                            let sources = crate::providers::web_citations::sources(&json_val);
-                            if !sources.is_empty() {
-                                let _ = tx.send(StreamEvent::WebSources { sources }).await;
-                            }
-                            let event_type = json_val["type"].as_str().unwrap_or("");
-                            match event_type {
-                                "response.output_text.delta" => {
-                                    if let Some(delta) = json_val["delta"].as_str() {
-                                        if !delta.is_empty() {
-                                            let out = if let Some(s) = stripper.as_mut() {
-                                                s.feed(delta)
-                                            } else {
-                                                delta.to_string()
-                                            };
-                                            if !out.is_empty() {
-                                                if tx
-                                                    .send(StreamEvent::Text { content: out })
-                                                    .await
-                                                    .is_err()
-                                                {
-                                                    return;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                "response.reasoning_summary_text.delta" => {
-                                    if let Some(delta) = json_val["delta"].as_str() {
-                                        if !delta.is_empty()
-                                            && tx
-                                                .send(StreamEvent::Thinking {
-                                                    content: delta.to_string(),
-                                                })
-                                                .await
-                                                .is_err()
-                                        {
-                                            return;
-                                        }
-                                    }
-                                }
-                                "response.output_item.added" => {
-                                    let item = &json_val["item"];
-                                    if item["type"].as_str() == Some("function_call") {
-                                        let output_index =
-                                            json_val["output_index"].as_u64().unwrap_or(0) as usize;
-                                        let call_id = item["call_id"].as_str().map(String::from);
-                                        let name = item["name"].as_str().map(String::from);
-                                        let entry = tool_calls.entry(output_index).or_insert((
-                                            None,
-                                            None,
-                                            String::new(),
-                                        ));
-                                        if call_id.is_some() {
-                                            entry.0 = call_id;
-                                        }
-                                        if name.is_some() {
-                                            entry.1 = name;
-                                        }
-                                        if tx
-                                            .send(StreamEvent::ToolCallDelta {
-                                                index: output_index,
-                                                id: entry.0.clone(),
-                                                name: entry.1.clone(),
-                                                arguments_delta: None,
-                                            })
-                                            .await
-                                            .is_err()
-                                        {
-                                            return;
-                                        }
-                                    }
-                                }
-                                "response.function_call_arguments.delta" => {
-                                    let output_index =
-                                        json_val["output_index"].as_u64().unwrap_or(0) as usize;
-                                    if let Some(delta) = json_val["delta"].as_str() {
-                                        let entry = tool_calls.entry(output_index).or_insert((
-                                            None,
-                                            None,
-                                            String::new(),
-                                        ));
-                                        entry.2.push_str(delta);
-                                        if tx
-                                            .send(StreamEvent::ToolCallDelta {
-                                                index: output_index,
-                                                id: None,
-                                                name: None,
-                                                arguments_delta: Some(delta.to_string()),
-                                            })
-                                            .await
-                                            .is_err()
-                                        {
-                                            return;
-                                        }
-                                    }
-                                }
-                                "response.completed" => {
-                                    let status =
-                                        json_val["response"]["status"].as_str().unwrap_or("");
-                                    if status == "completed" {
-                                        finish_reason = if !tool_calls.is_empty() {
-                                            Some("tool_calls".to_string())
-                                        } else {
-                                            Some("stop".to_string())
-                                        };
-                                    }
-                                    // usage：Responses API 在 response.completed 携带，兼容各家字段名
-                                    if let Some(ev) =
-                                        parse_stream_usage(&json_val["response"]["usage"])
-                                    {
-                                        let _ = tx.send(ev).await;
-                                    }
-                                    if let Some(s) = stripper.as_mut() {
-                                        let residual = s.flush();
-                                        if !residual.is_empty() {
-                                            let _ = tx
-                                                .send(StreamEvent::Text { content: residual })
-                                                .await;
-                                        }
-                                    }
-                                    let _ = tx
-                                        .send(StreamEvent::Done {
-                                            finish_reason: finish_reason.take(),
-                                        })
-                                        .await;
-                                    return;
-                                }
-                                "response.failed" => {
-                                    let msg = json_val["response"]["error"]["message"]
-                                        .as_str()
-                                        .unwrap_or("Responses API 流式失败");
-                                    let _ = tx
-                                        .send(StreamEvent::Error {
-                                            message: msg.to_string(),
-                                        })
-                                        .await;
-                                    return;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 流自然结束（未收到 response.completed）：排空 stripper 残留
-            if let Some(s) = stripper.as_mut() {
-                let residual = s.flush();
-                if !residual.is_empty() {
-                    let _ = tx.send(StreamEvent::Text { content: residual }).await;
-                }
-            }
-            let _ = tx
-                .send(StreamEvent::Done {
-                    finish_reason: finish_reason.take(),
-                })
-                .await;
-        });
-
+        let rx = super::responses_wire::stream(
+            response.bytes_stream(),
+            self.base.native.clone(),
+            leaks_thinking_in_content(&self.base.model),
+        );
         Ok(crate::providers::transport::track_stream(rx, guard))
     }
 }

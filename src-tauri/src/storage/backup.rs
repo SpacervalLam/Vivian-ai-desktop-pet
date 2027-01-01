@@ -789,7 +789,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
-        let baseline = example_library::factory_examples("vivian");
+        let baseline = example_library::factory_examples("fixture-a");
         // Factory corpus categories can change; the learned comfort example
         // belongs to this backup fixture rather than to a factory category.
         let mut sample = baseline.first().expect("factory corpus must not be empty").clone();
@@ -817,7 +817,7 @@ mod tests {
             "history":[],"updated_at":172800.0,"example_overrides":[update],"example_history":[],"review_cursor":24
         });
         let mut expected = BTreeMap::new();
-        for character in ["vivian", "nana"] {
+        for character in ["fixture-a", "fixture-b"] {
             for (name, content) in [
                 (
                     "persona.json",
@@ -854,7 +854,7 @@ mod tests {
                 expected.insert(rel, bytes);
             }
         }
-        for character in ["vivian", "nana"] {
+        for character in ["fixture-a", "fixture-b"] {
             let db_path = source.join(format!(
                 "characters/{character}/companion-v2/memory/entries.db"
             ));
@@ -869,15 +869,15 @@ mod tests {
             ("legacy-directory", source.as_path()),
         ] {
             let restored = temp.path().join(label);
-            std::fs::create_dir_all(restored.join("characters/vivian/persona")).unwrap();
+            std::fs::create_dir_all(restored.join("characters/fixture-a/persona")).unwrap();
             std::fs::write(
-                restored.join("characters/vivian/persona/post-backup.json"),
+                restored.join("characters/fixture-a/persona/post-backup.json"),
                 "newer state",
             )
             .unwrap();
             run_restore(&restored, backup).unwrap();
             assert!(!restored
-                .join("characters/vivian/persona/post-backup.json")
+                .join("characters/fixture-a/persona/post-backup.json")
                 .exists());
             for (rel, bytes) in &expected {
                 assert_eq!(
@@ -886,7 +886,7 @@ mod tests {
                     "{label}/{rel}"
                 );
             }
-            for character in ["vivian", "nana"] {
+            for character in ["fixture-a", "fixture-b"] {
                 let state: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(
                         restored.join(format!("characters/{character}/persona/evolution.json")),

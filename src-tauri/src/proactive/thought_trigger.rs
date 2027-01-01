@@ -95,7 +95,8 @@ impl ThoughtTriggerEvaluator {
 
         // ==== 高优先级状态切换 ====
 
-        if going_to_rest {
+        // 若已醒来，丢弃积压在休息期间未能消费的 going_to_rest，避免醒来后压过 waking_up
+        if going_to_rest && !waking_up {
             seeds.push(ThoughtSeed {
                 thought_key: "going_to_rest".into(),
                 description: format!("准备去休息：{}", rest_reason),
@@ -511,7 +512,7 @@ impl ThoughtTriggerEvaluator {
             && self.check_cooldown("own_desire", now, 1800.0)
         {
             let packaged = serde_json::from_str::<serde_json::Value>(
-                crate::character_packages::text(char_id, "thought_directions.json"),
+                &crate::character_packages::text(char_id, "thought_directions.json"),
             )
             .ok();
             let desire_desc = packaged

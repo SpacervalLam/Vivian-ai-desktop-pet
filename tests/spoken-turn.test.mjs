@@ -1,3 +1,4 @@
+import { rustFunction } from './helpers/rust-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,8 @@ futures = "0.3"
 serde_json = "1"
 `);
   const source = JSON.stringify(path.resolve('src-tauri/src/spoken_turn.rs').replaceAll('\\', '/'));
-  await writeFile(path.join(directory, 'lib.rs'), `#[path=${source}] pub mod spoken_turn;`);
+  await writeFile(path.join(directory, 'lib.rs'), `mod utils { ${rustFunction('utils/mod', 'truncate_chars')} }
+#[path=${source}] pub mod spoken_turn;`);
   const result = spawnSync('cargo', ['test', '--offline', '--quiet', '--manifest-path', path.join(directory, 'Cargo.toml'),
     '--target-dir', path.resolve('tmp/spoken-turn-target')], {
     encoding: 'utf8', env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: '0', CARGO_BUILD_JOBS: '2' },

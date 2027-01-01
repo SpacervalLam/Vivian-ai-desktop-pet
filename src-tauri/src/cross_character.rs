@@ -820,14 +820,19 @@ impl CrossCharacterBus {
             if events.is_empty() {
                 String::new()
             } else {
+                let mut seen_previews: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let anchor_lines: Vec<String> = events
                     .iter()
-                    .map(|e| {
+                    .filter_map(|e| {
                         let preview = clean_anchor_preview(&e.content_preview);
-                        if e.sender == target_name {
-                            format!("- I said to {}: {}", source_name, preview)
+                        let dedup_key = format!("{}::{}", e.sender, preview);
+                        if !seen_previews.insert(dedup_key) {
+                            return None;
+                        }
+                        if e.sender == req.target_id || e.sender == target_name {
+                            Some(format!("- I said to {}: {}", source_name, preview))
                         } else {
-                            format!("- {} said to me: {}", source_name, preview)
+                            Some(format!("- {} said to me: {}", source_name, preview))
                         }
                     })
                     .collect();
@@ -876,7 +881,7 @@ impl CrossCharacterBus {
         let synthesized_input = format!("{synthesized_input}{handoff_text}{round_directive}");
 
         // 获取目标角色的焦点租约：跨角色 think 期间屏蔽其他角色的主动打断
-        let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&req.target_id);
+        let _focus_lease = crate::proactive::focus::FOCUS.acquire(&req.target_id);
         let input_id = req.source_message_id.clone().unwrap_or_else(|| req.stream_id.clone());
         let reply_id = uuid::Uuid::new_v4().to_string();
         let mut approach = PeerApproach { app, stream_id: &req.stream_id, listener: None, finished: false };
@@ -1168,9 +1173,9 @@ impl CrossCharacterBus {
                 // 否则非 leader 角色（只发跨角色消息）的 LAST_SPOKEN 永远为空，
                 // 导致 leader 切换后对方永远无法触发跨角色回复，形成死锁。
                 // 源角色总是说了话（req.message）；目标角色仅在 speak 模式下有 final_text。
-                crate::commands::proactive::record_cross_character_spoken(&req.source_id, &req.message);
+                crate::proactive::arbitration::record_cross_character_spoken(&req.source_id, &req.message);
                 if response_mode.needs_speech() && !final_text.is_empty() {
-                    crate::commands::proactive::record_cross_character_spoken(&req.target_id, &final_text);
+                    crate::proactive::arbitration::record_cross_character_spoken(&req.target_id, &final_text);
                     // 将本次真实室友聊天沉淀进双方 OwnLifeEngine 并消耗适量社交电量
                     let now_ts = chrono::Utc::now().timestamp();
                     let src_preview = truncate_chars(&req.message, 36);
@@ -1193,7 +1198,7 @@ impl CrossCharacterBus {
                     }
                 } else {
                     // 非 speak 模式：目标角色参与了交流但没说话，仅更新时间戳不覆盖文本
-                    crate::commands::proactive::touch_last_spoken(&req.target_id);
+                    crate::proactive::arbitration::touch_last_spoken(&req.target_id);
                 }
 
                 Ok(CrossCharacterReply {

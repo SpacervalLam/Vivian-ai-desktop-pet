@@ -405,6 +405,7 @@ pub fn create_task_provider(
             overrides,
         },
     );
+    provider.set_structured_output_override(adapter.and_then(|a| a.structured_output));
     provider.set_reasoning_pref(task_config.reasoning.or(config.ai.reasoning));
     Ok(provider)
 }

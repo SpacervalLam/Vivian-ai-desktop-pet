@@ -50,6 +50,8 @@ impl RequestBudget {
 /// 相互覆盖。`None` 表示沿用 provider 配置或外层作用域。
 #[derive(Debug, Clone, Default)]
 pub struct ProviderCallOptions {
+    /// A work loop owns terminal reply validation, including refusals without text.
+    pub preserve_empty_done: bool,
     pub request_budget: Option<Arc<RequestBudget>>,
     /// 请求级隔离；None 沿用配置，Some(false) 不向执行代理注入桌宠框架。
     pub include_framework_instructions: Option<bool>,
@@ -87,6 +89,7 @@ pub struct ProviderCallOptions {
 impl ProviderCallOptions {
     fn merged(self, inner: Self) -> Self {
         Self {
+            preserve_empty_done: inner.preserve_empty_done || self.preserve_empty_done,
             request_budget: inner.request_budget.or(self.request_budget),
             include_framework_instructions: inner
                 .include_framework_instructions
@@ -229,7 +232,7 @@ pub const TASK_COMPUTER_USE: &str = "computer_use";
 pub fn task_after_tools<'a, 'b>(default: &'a str, previous: &str, names: impl Iterator<Item = &'b str>) -> &'a str {
     for name in names {
         match name {
-            "computer_state" | "computer_action" => return TASK_COMPUTER_USE,
+            "computer_state" | "computer_action" | "computer_plan" => return TASK_COMPUTER_USE,
             // Paging a truncated window list is still part of the same observation.
             "read_spilled_result" if previous == TASK_COMPUTER_USE => return TASK_COMPUTER_USE,
             _ => {}
@@ -241,7 +244,7 @@ pub fn task_after_tools<'a, 'b>(default: &'a str, previous: &str, names: impl It
 #[test]
 fn computer_use_routes_only_desktop_batches_in_both_modes() {
     for default in ["reasoning", TASK_WORK_AGENT] {
-        for tool in ["computer_state", "computer_action"] {
+        for tool in ["computer_state", "computer_action", "computer_plan"] {
             assert_eq!(task_after_tools(default, default, ["read_file", tool].into_iter()), TASK_COMPUTER_USE);
         }
         assert_eq!(task_after_tools(default, TASK_COMPUTER_USE, ["read_spilled_result"].into_iter()), TASK_COMPUTER_USE);
@@ -458,6 +461,10 @@ pub trait BaseProvider: Send + Sync {
     fn set_omit_temperature(&self, _omit: bool) {}
 
     fn set_request_parameters(&self, _temperature: bool, _max_tokens: bool) {}
+    fn set_structured_output_override(&self, _supported: Option<bool>) {}
+    fn structured_output_override(&self) -> Option<bool> {
+        None
+    }
     fn set_request_customization(
         &self,
         _customization: crate::providers::reasoning_profiles::RequestCustomization,
@@ -694,18 +701,21 @@ pub fn parse_stream_usage(usage: &serde_json::Value) -> Option<StreamEvent> {
     })
 }
 
+pub(crate) fn response_usage(response: &Value) -> Option<StreamEvent> {
+    response.get("usage")
+        .or_else(|| response.get("usageMetadata"))
+        .or_else(|| response.pointer("/payload/usage/text"))
+        .and_then(parse_stream_usage)
+}
+
 /// 从各协议的非流式响应中提取并持久化 token 用量。
 pub fn record_response_usage(model: &str, response: &Value) {
-    let usage = response
-        .get("usage")
-        .or_else(|| response.get("usageMetadata"))
-        .or_else(|| response.pointer("/payload/usage/text"));
     if let Some(StreamEvent::Usage {
         input_tokens,
         output_tokens,
         cache_read_tokens,
         cache_write_tokens,
-    }) = usage.and_then(parse_stream_usage)
+    }) = response_usage(response)
     {
         crate::brain::coding_event_log::current_record("model_usage", serde_json::json!({
             "model":model,"input_tokens":input_tokens,"output_tokens":output_tokens,
@@ -773,6 +783,8 @@ pub struct ProviderBase {
     pub omit_temperature: AtomicBool,
     pub send_temperature: AtomicBool,
     pub send_max_tokens: AtomicBool,
+    /// Preset-verified native strict json_schema support: 0=unset, 1=false, 2=true.
+    pub structured_output_override: std::sync::atomic::AtomicU8,
     pub request_customization: RwLock<crate::providers::reasoning_profiles::RequestCustomization>,
     /// 推理偏好运行时覆盖（None 表示不干预，交由服务端默认）。
     /// ModelRouter 按请求设置 / 恢复，provider 构造请求体时读取。
@@ -798,6 +810,9 @@ impl ProviderBase {
             omit_temperature: AtomicBool::new(self.omit_temperature.load(Ordering::Relaxed)),
             send_temperature: AtomicBool::new(self.send_temperature.load(Ordering::Relaxed)),
             send_max_tokens: AtomicBool::new(self.send_max_tokens.load(Ordering::Relaxed)),
+            structured_output_override: std::sync::atomic::AtomicU8::new(
+                self.structured_output_override.load(Ordering::Relaxed),
+            ),
             reasoning_pref: RwLock::new(*self.reasoning_pref.read()),
             native: self.native.clone(),
             request_customization: RwLock::new(self.request_customization.read().clone()),
@@ -841,6 +856,7 @@ impl ProviderBase {
             omit_temperature: AtomicBool::new(false),
             send_temperature: AtomicBool::new(true),
             send_max_tokens: AtomicBool::new(true),
+            structured_output_override: std::sync::atomic::AtomicU8::new(0),
             native: None,
             request_customization: RwLock::new(Default::default()),
             reasoning_pref: RwLock::new(None),
@@ -893,6 +909,23 @@ impl ProviderBase {
     /// 是否处于省略 temperature 模式。
     pub fn should_omit_temperature(&self) -> bool {
         self.omit_temperature.load(Ordering::Relaxed)
+    }
+
+    pub fn set_structured_output_override(&self, supported: Option<bool>) {
+        let code = match supported {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        self.structured_output_override.store(code, Ordering::Relaxed);
+    }
+
+    pub fn structured_output_override(&self) -> Option<bool> {
+        match self.structured_output_override.load(Ordering::Relaxed) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
     }
 
     /// 若处于省略模式，按各厂商请求体路径移除 temperature 字段。

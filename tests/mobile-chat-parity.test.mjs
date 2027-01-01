@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { mkdirSync } from 'node:fs';
-import { characterAssetPath } from './helpers/character-assets.mjs';
+import { characterAssetPath } from './helpers/character-asset-path.mjs';
 
 const root = 'src-tauri/src/remote/frontend/';
 const shots = process.env.MOBILE_SHOTS === '1' ? 'tmp/mobile-ui-check' : null;
@@ -62,7 +62,7 @@ try {
     }
     if (path.startsWith('/api/')) return route.fulfill({ json: { messages: [], history: [], toasts: [], confirmations: [], characters: [], tasks: [], entries: [], diaries: [], notes: [], agreements: [], items: [] } });
     if (path.startsWith('/remote/image/')) {
-      return route.fulfill({ body: await readFile(characterAssetPath('public/chibi/vivian-atlas.webp')), contentType: 'image/webp' });
+      return route.fulfill({ body: await readFile(characterAssetPath('public/icons/vivian.webp')), contentType: 'image/webp' });
     }
     if (path.startsWith('/remote/model/') || path.startsWith('/remote/audio/')) {
       const relative = path.replace('/remote/model/', '');
@@ -84,8 +84,18 @@ try {
   await page.waitForFunction(() => typeof availablePetIds !== 'undefined' && availablePetIds.length === 2);
 
   // ── 进入与 Vivian 的私聊，检查历史渲染 ──
-  await page.evaluate(() => navigateMobile('wechat'));
-  await page.evaluate(() => openWxChat('vivian'));
+  const tabs = page.locator('#bottomNav');
+  await tabs.getByText('记录').click();
+  await page.locator('.page.open .record-nav').getByText('笔记').click();
+  assert.equal(await tabs.locator('[aria-current]').innerText(), '记录');
+  await tabs.getByText('工作台').click();
+  await tabs.getByText('记录').click();
+  assert.equal(await page.locator('.page.open').getAttribute('id'), 'pageNotes');
+  await tabs.getByText('聊天').click();
+  await page.fill('#wxFilter', 'viv');
+  await page.locator('.wx-contact:visible').first().click();
+  assert.equal(await page.locator('.wx-contact:not([hidden])').count(), 1);
+  assert.equal(await tabs.isVisible(), false);
   await page.waitForSelector('#wxMessages .wx-row', { state: 'attached' });
   await page.waitForFunction(() => document.querySelectorAll('#wxMessages .wx-row').length >= 7);
 
@@ -129,12 +139,22 @@ try {
   await page.waitForTimeout(200);
   await shot(page, 'chat-light.png');
 
+  // A square image used to leave a 40px blank strip inside its bubble.
+  const imageSizes = await page.locator('#wxMessages .wx-img').first().evaluate(async img => {
+    await img.decode();
+    const frame = img.parentElement.getBoundingClientRect();
+    const image = img.getBoundingClientRect();
+    return { frame: [frame.width, frame.height], image: [image.width, image.height], ratio: img.naturalWidth / img.naturalHeight };
+  });
+  assert.deepEqual(imageSizes.frame, imageSizes.image);
+  assert.ok(Math.abs(imageSizes.image[0] / imageSizes.image[1] - imageSizes.ratio) < 0.001);
+
   // ── 眨眼补丁 ──
   const blink = await page.evaluate(async () => {
     setPose('vivian', 'idle', 0);
     playBlink('vivian');
     await new Promise((r) => setTimeout(r, 80));
-    const eyes = document.getElementById('petEyesVivian');
+    const eyes = document.getElementById('petEyes');
     const css = eyes && getComputedStyle(eyes);
     return eyes ? { image: css.backgroundImage, width: parseFloat(css.width), opacity: css.opacity } : null;
   });
@@ -146,7 +166,7 @@ try {
   const motion = await page.evaluate(async () => {
     const played = await playPetMotion('vivian', 'happy');
     await new Promise((r) => setTimeout(r, 60));
-    const layer = document.getElementById('petMotionVivian');
+    const layer = document.getElementById('petMotion');
     return { played, shown: layer.classList.contains('show'), image: getComputedStyle(layer).backgroundImage };
   });
   assert.equal(motion.played, true, '角色包里有 clip 的动作应走预烤动图');
@@ -154,9 +174,31 @@ try {
   assert.match(motion.image, /vivian-happy-animated\.webp/);
 
   // ── 发送一条消息：贴纸回复 + 动图 ──
+  await page.setViewportSize({width:360,height:640});
+  await page.click('.line-find');
+  await page.fill('#wxFindBar input', await bubble.innerText());
+  assert.equal(await page.locator('.line-hit').count(), 1);
+  await page.click('.line-find');
+  assert.equal(await page.locator('.line-hit').count(), 0);
   await page.fill('#wxInput', '点个头');
+  const emojiBox = await page.locator('#wxEmojiBtn').boundingBox();
+  assert.ok(emojiBox.x + emojiBox.width <= (await page.locator('#wxSendBtn').boundingBox()).x);
+  assert.ok((await page.locator('#wxInput').boundingBox()).width >= 240);
+  assert.equal(await page.locator('#wxVoiceToggle').isVisible(), false);
+  await page.locator('#wxMediaBtn').click();
+  assert.equal(await page.locator('#wxMediaDrawer').getByText('表情').isVisible(), true);
+  await page.locator('#wxMediaDrawer').getByText('表情').click();
+  await page.locator('#wxEmojiGrid button').first().click();
+  assert.equal(await page.inputValue('#wxInput'), '点个头😀');
+  await page.evaluate(() => openWxChat('nana'));
+  assert.equal(await page.inputValue('#wxInput'), '');
+  await page.evaluate(() => openWxChat('vivian'));
+  assert.equal(await page.inputValue('#wxInput'), '点个头😀');
+  await page.waitForSelector('#wxMessages .wx-voice');
+  await page.setViewportSize({width:430,height:900});
   await page.click('#wxSendBtn');
   await page.waitForFunction(() => !wxLoading);
+  assert.equal(await page.locator('#wxVoiceToggle').isVisible(), true);
   assert.equal(await page.locator('#wxMessages .wx-sticker').count(), 2, '实时回复的贴纸也要渲染');
 
   // ── 再发一条，触发语音回复 ──
@@ -181,6 +223,24 @@ try {
   await page.evaluate(() => navigateMobile('home'));
   await page.waitForTimeout(150);
   await shot(page, 'home-light.png');
+
+  // A plain notice and a confirmation share a glass surface in either theme.
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    const cards = await page.evaluate(() => {
+      toast('笔记已保存');
+      showToast({ kind: 'confirmation', body: '确认操作', payload: { request_id: 42 } });
+      return [...document.querySelectorAll('#toastContainer .toast-item')].slice(-2).map(el => ({
+        blur: getComputedStyle(el).backdropFilter.includes('blur'),
+        fits: el.scrollWidth <= el.clientWidth,
+        buttons: el.querySelectorAll('button').length,
+      }));
+    });
+    assert.deepEqual(cards, [
+      { blur: true, fits: true, buttons: 0 },
+      { blur: true, fits: true, buttons: 3 },
+    ]);
+  }
 
   assert.deepEqual(errors, []);
   console.log('Mobile chat/stage parity: grouping, character theme, sticker, voice, blink patch and pre-baked motion passed.');

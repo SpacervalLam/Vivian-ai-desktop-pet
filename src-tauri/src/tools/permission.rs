@@ -68,12 +68,9 @@ const CONFIRM_AT_ACTION_TOOLS: &[&str] = &[
     "delete_plugin",
     // 系统状态变更
     "media_control",
-    "local_audio",
     "global_input",
     "open_application",
     "close_application",
-    "wallpaper_set",
-    "wallpaper_control",
     // 浏览器任意脚本：在已登录会话执行任意 JS，等同代码执行。
     // 此处填的是**扩展线名**；该工具在模型侧叫 `mcp__browser__eval_js`，
     // 匹配由 [`canonical_tool_name`] 归一化
@@ -93,6 +90,7 @@ const CONFIRM_AT_ACTION_TOOLS: &[&str] = &[
 const DISPATCHER_SAFE_ACTIONS: &[(&str, &[&str])] = &[
     ("manage_todo", &["list", "get", "add", "complete", "update"]),
     ("manage_scheduled", &["list", "get", "pause", "resume"]),
+    ("local_audio", &["search", "status", "pause", "resume", "stop"]),
     // edit_file 只有 view 是只读动作；缺 action 的旧调用默认 str_replace，仍要确认。
     ("edit_file", &["view"]),
 ];
@@ -118,12 +116,27 @@ fn tool_policy(
     access: AgentAccessLevel,
     risk: super::types::ToolRiskTier,
 ) -> super::types::PermissionBehavior {
-    if name == "computer_action" && access == AgentAccessLevel::FsWrite
+    if matches!(name, "computer_action" | "computer_plan")
+        && access == AgentAccessLevel::FsWrite
         && risk == super::types::ToolRiskTier::InputControl
     {
         return super::types::PermissionBehavior::Ask;
     }
     policy_for(access, risk)
+}
+
+/// True when `computer_action` or `computer_plan` only prompts due to its default Ask policy
+/// (not Ask mode, explicit always_ask rules, or equivalence-cluster conflicts).
+pub(crate) fn is_default_computer_action_ask(
+    tool_name: &str,
+    context: &PermissionContext,
+) -> bool {
+    matches!(tool_name, "computer_action" | "computer_plan")
+        && matches!(context.access_level, AgentAccessLevel::FsWrite | AgentAccessLevel::FullControl)
+        && !context.is_ask_mode()
+        && !context.is_bypass_mode()
+        && !matches_tool_pattern(tool_name, &context.always_ask)
+        && equivalence_conflict(tool_name, context).is_none()
 }
 
 #[tokio::test]
@@ -143,6 +156,26 @@ async fn computer_action_requests_confirmation_at_fs_write() {
     assert!(check_tool_permission(&tool, &args, &ctx, &permissions).await.requires_confirmation());
     permissions.always_deny.push("computer_action".into());
     assert!(check_tool_permission(&tool, &args, &ctx, &permissions).await.is_denied());
+}
+
+#[test]
+fn default_computer_action_ask_respects_explicit_rules_and_modes() {
+    let mut ctx = PermissionContext::default().with_access_level(AgentAccessLevel::FsWrite);
+    assert!(is_default_computer_action_ask("computer_action", &ctx));
+    assert!(!is_default_computer_action_ask("global_input", &ctx));
+    ctx.access_level = AgentAccessLevel::FullControl;
+    assert!(is_default_computer_action_ask("computer_action", &ctx));
+    ctx.access_level = AgentAccessLevel::FsRead;
+    assert!(!is_default_computer_action_ask("computer_action", &ctx));
+    ctx.access_level = AgentAccessLevel::FsWrite;
+    ctx.mode = PermissionMode::Ask;
+    assert!(!is_default_computer_action_ask("computer_action", &ctx));
+    ctx.mode = PermissionMode::Default;
+    ctx.always_ask.push("computer_action".into());
+    assert!(!is_default_computer_action_ask("computer_action", &ctx));
+    ctx.always_ask.clear();
+    ctx.always_deny.push("click_mouse".into());
+    assert!(!is_default_computer_action_ask("computer_action", &ctx));
 }
 
 /// Default companion gate only. Paths, explicit rules and tool-specific review
@@ -232,7 +265,7 @@ const EQUIVALENCE_CLUSTERS: &[&[&str]] = &[
         "computer_state",
         "browser_screenshot",
     ],
-    &["computer_action", "global_input", "click_mouse", "hotkey", "type_text"],
+    &["computer_action", "computer_plan", "global_input", "click_mouse", "hotkey", "type_text"],
     // 浏览器任意脚本（两个工具都能在已登录会话里跑 JS）
     &["browser_eval_js", "browser_task_tab"],
 ];
@@ -367,8 +400,11 @@ fn file_operation_for(tool_name: &str) -> Option<&'static str> {
 /// `validate_input` 会把推断出的 action 写回参数，所以执行期看到的 action 已经归一；
 /// 权限层只认显式 `view`，缺 action 的旧调用按写盘处理（宁可多问一次）。
 fn is_read_only_view_call(tool_name: &str, args: &Value) -> bool {
-    canonical_tool_name(tool_name) == "edit_file"
-        && args.get("action").and_then(Value::as_str) == Some("view")
+    let canonical = canonical_tool_name(tool_name);
+    let action = args.get("action").and_then(Value::as_str);
+    (canonical == "edit_file" && action == Some("view"))
+        || (canonical == "wallpaper_control" && action == Some("list"))
+        || (canonical == "local_audio" && matches!(action, Some("search" | "status")))
 }
 
 /// 按调用参数细化文件操作类型：`edit_file` 的 view 是读，其余写盘工具仍是写。
@@ -598,7 +634,9 @@ pub async fn check_tool_permission(
 fn explicitly_denied(name: &str, patterns: &[String]) -> bool {
     matches_tool_pattern(name, patterns) || match name {
         "local_audio" => ["music_play", "media_control"].iter().any(|n| matches_tool_pattern(n, patterns)),
-        "global_input" => ["computer_state", "computer_action", "click_mouse", "hotkey", "type_text"]
+        "computer_plan" => ["computer_state", "computer_action"]
+            .iter().any(|old| matches_tool_pattern(old, patterns)),
+        "global_input" => ["computer_state", "computer_action", "computer_plan", "click_mouse", "hotkey", "type_text"]
             .iter().any(|old| matches_tool_pattern(old, patterns)),
         _ => false,
     }
@@ -1209,7 +1247,7 @@ mod tests {
     fn equivalence_clusters_reference_known_tools() {
         // 与本仓库 `tools/builtin/**` 里 `fn name()` 的返回值对齐
         const KNOWN: &[&str] = &[
-            "computer_state", "computer_action", "global_input", "click_mouse", "hotkey", "type_text", "browser_screenshot",
+            "computer_state", "computer_action", "computer_plan", "global_input", "click_mouse", "hotkey", "type_text", "browser_screenshot",
             "glob", "read_image", "terminal_send", "pwsh_persistent",
             "read_file",
             "write_file",
@@ -1241,26 +1279,57 @@ mod tests {
 
     #[tokio::test]
     async fn split_commands_inherit_explicit_denials() {
-        use super::super::builtin::{computer_action::GlobalInputTool, music_tools::LocalAudioTool};
+        use super::super::builtin::{
+            computer_action::{ComputerPlanTool, GlobalInputTool},
+            music_tools::LocalAudioTool,
+        };
         let ctx = ToolUseContext::default();
         let mut permissions = PermissionContext::default().with_access_level(AgentAccessLevel::FullControl);
         permissions.always_deny.extend(["media_control".into(), "computer_state".into()]);
         assert!(check_tool_permission(&LocalAudioTool, &json!({}), &ctx, &permissions).await.is_denied());
         assert!(check_tool_permission(&GlobalInputTool, &json!({"action":"global_type","text":"test"}), &ctx, &permissions).await.is_denied());
+        assert!(check_tool_permission(&ComputerPlanTool, &json!({"window":{"id":1,"pid":2},"screenshot_id":"s","steps":[]}), &ctx, &permissions).await.is_denied());
         assert_eq!(confirmation_tier("local_audio", &json!({})), ToolConfirmationTier::ConfirmAtAction);
+
+        // computer_plan follows computer_action's FsWrite -> Ask / ReadOnly -> Deny policy.
+        let fs_write = PermissionContext::default().with_access_level(AgentAccessLevel::FsWrite);
+        assert_eq!(companion_policy(&ComputerPlanTool, AgentAccessLevel::FsWrite), crate::tools::PermissionBehavior::Ask);
+        assert_eq!(companion_policy(&ComputerPlanTool, AgentAccessLevel::ReadOnly), crate::tools::PermissionBehavior::Deny);
+        assert!(is_default_computer_action_ask("computer_plan", &fs_write));
     }
 
     #[tokio::test]
     async fn routine_actions_follow_access_level_without_a_second_prompt() {
         use crate::tools::builtin::media_tools::MediaControlTool;
+        use crate::tools::builtin::music_tools::LocalAudioTool;
+        use crate::tools::builtin::wallpaper_tools::{WallpaperControlTool, WallpaperSetTool};
         let ctx = ToolUseContext::default();
         let normal = PermissionContext::default().with_access_level(AgentAccessLevel::FsWrite);
         let strict = PermissionContext::default().with_access_level(AgentAccessLevel::ReadOnly);
-        for action in ["now_playing", "play_pause", "next_track", "previous_track"] {
+        for action in ["now_playing", "pause", "resume", "stop", "play_pause", "next_track", "previous_track"] {
             let args = json!({"action":action});
             assert!(check_tool_permission(&MediaControlTool, &args, &ctx, &normal).await.is_allowed());
             assert!(check_tool_permission(&MediaControlTool, &args, &ctx, &strict).await.is_denied());
         }
+        for action in ["search", "status", "pause", "resume", "stop"] {
+            let args = json!({"action": action});
+            assert_eq!(confirmation_tier("local_audio", &args), ToolConfirmationTier::NotRequired);
+            assert!(check_tool_permission(&LocalAudioTool, &args, &ctx, &normal).await.is_allowed());
+        }
+        assert!(check_tool_permission(&LocalAudioTool, &json!({"action": "search"}), &ctx, &strict).await.is_allowed());
+        assert!(check_tool_permission(&LocalAudioTool, &json!({"action": "status"}), &ctx, &strict).await.is_allowed());
+        assert!(check_tool_permission(&LocalAudioTool, &json!({"action": "stop"}), &ctx, &strict).await.is_denied());
+        assert_eq!(confirmation_tier("local_audio", &json!({"action": "play", "path": "C:/a.mp3"})), ToolConfirmationTier::ConfirmAtAction);
+        for action in ["start", "list", "set", "pause", "stop", "close", "toggle_mute", "next", "previous"] {
+            let args = json!({"action": action});
+            assert_eq!(confirmation_tier("wallpaper_control", &args), ToolConfirmationTier::NotRequired);
+            assert!(check_tool_permission(&WallpaperControlTool, &args, &ctx, &normal).await.is_allowed());
+        }
+        assert!(check_tool_permission(&WallpaperControlTool, &json!({"action": "list"}), &ctx, &strict).await.is_allowed());
+        assert!(check_tool_permission(&WallpaperControlTool, &json!({"action": "set"}), &ctx, &strict).await.is_denied());
+        assert_eq!(confirmation_tier("wallpaper_set", &json!({})), ToolConfirmationTier::NotRequired);
+        assert!(check_tool_permission(&WallpaperSetTool, &json!({}), &ctx, &normal).await.is_allowed());
+        assert!(check_tool_permission(&WallpaperSetTool, &json!({}), &ctx, &strict).await.is_denied());
         for args in [json!({"query":"song"}), json!({"action":"play"}), json!({"action":"volume_up"})] {
             assert_eq!(confirmation_tier("media_control", &args), ToolConfirmationTier::ConfirmAtAction);
         }
@@ -1458,7 +1527,7 @@ mod tests {
             .with_access_level(AgentAccessLevel::FullControl)
             .build();
         let tools: [&dyn Tool; 2] = [
-            &WallpaperLikeTool,
+            &AppLaunchLikeTool,
             &crate::tools::builtin::system_ops::TakeScreenshotTool,
         ];
         for tool in tools {
@@ -1525,17 +1594,17 @@ mod tests {
         );
     }
 
-    /// 夹具：需要确认的壁纸工具。
-    struct WallpaperLikeTool;
+    /// 夹具：需要确认的应用启动工具。
+    struct AppLaunchLikeTool;
 
     #[async_trait]
-    impl Tool for WallpaperLikeTool {
+    impl Tool for AppLaunchLikeTool {
         fn name(&self) -> &str {
-            "wallpaper_set"
+            "open_application"
         }
 
         fn description(&self) -> &str {
-            "wallpaper test tool"
+            "app launch test tool"
         }
 
         fn parameters_schema(&self) -> Value {
@@ -1555,7 +1624,7 @@ mod tests {
             _input: &Value,
             _context: &ToolUseContext,
         ) -> PermissionResult {
-            PermissionResult::ask("wallpaper tool asks")
+            PermissionResult::ask("app launch tool asks")
         }
 
         async fn call(&self, _args: Value, _context: &ToolUseContext) -> ToolResult {

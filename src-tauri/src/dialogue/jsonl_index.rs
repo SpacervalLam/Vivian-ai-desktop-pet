@@ -138,6 +138,35 @@ impl HistoryIndex {
         }
         Ok(())
     }
+    /// A voice patch changes only the body length. Offsets are timestamp-sorted,
+    /// so shift by physical location, not by position in the vector. The sidecar
+    /// remains rebuildable and is refreshed on the next append or restart.
+    pub fn voice_rewritten(
+        &mut self, path: &Path, id: &str, offset: u64,
+        previous: (u64, u128), new_length: u64,
+    ) -> bool {
+        if (self.length, self.modified) != previous
+            || std::fs::metadata(path).map(|m| m.len()).ok() != Some(new_length)
+        { return false; }
+        let Some(target) = self.spans.iter_mut().find(|s| s.start == offset && s.id == id) else {
+            return false;
+        };
+        let delta = i128::from(new_length) - i128::from(previous.0);
+        let Ok(len) = u64::try_from(i128::from(target.len) + delta) else { return false };
+        target.len = len;
+        if delta != 0 {
+            for span in &mut self.spans {
+                if span.start > offset {
+                    let Ok(start) = u64::try_from(i128::from(span.start) + delta) else { return false };
+                    span.start = start;
+                }
+            }
+        }
+        self.modified = file_modified(path);
+        self.length = new_length;
+        true
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.spans.iter().any(|span| span.id == id)
     }

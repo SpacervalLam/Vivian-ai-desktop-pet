@@ -33,6 +33,28 @@ fn allow_input() -> Result<(), String> {
 }
 
 impl Action {
+    pub(super) fn canvas_key(&self) -> Option<u16> {
+        if self.action != "key" || !self.background { return None; }
+        let keys = parse_keys(self.keys.as_deref()?).ok()?;
+        match keys.as_slice() {
+            [vk @ (32 | 37..=40 | 65 | 68 | 83 | 87)] => Some(*vk),
+            _ => None,
+        }
+    }
+
+    pub(super) fn canvas_action(&self) -> bool {
+        self.background && self.element_index.is_none() && self.window.is_some()
+            && self.screenshot_id.as_deref().is_some_and(|id| !id.is_empty())
+            && self.x.zip(self.y).is_some() && !self.absolute_coordinates
+            && match self.action.as_str() {
+                "click" | "move" => self.keys.is_none() && self.button.as_deref().unwrap_or("left") == "left",
+                "key" => self.button.is_none() && self.canvas_key().is_some(),
+                _ => false,
+            }
+            && self.text.is_none() && self.secondary_action.is_none()
+            && self.to_x.is_none() && self.to_y.is_none() && self.steps.is_none()
+    }
+
     pub fn validate_guide(&self) -> Result<(), String> {
         if self.action != "guide" || self.window.is_none()
             || self.screenshot_id.as_deref().is_none_or(str::is_empty)
@@ -53,6 +75,7 @@ pub struct Action {
     pub window: Option<WindowTarget>,
     pub screenshot_id: Option<String>,
     pub element_index: Option<usize>,
+    pub label: Option<String>,
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub to_x: Option<i32>,
@@ -63,13 +86,17 @@ pub struct Action {
     pub steps: Option<i32>,
     pub horizontal: bool,
     pub secondary_action: Option<String>,
+    pub background: bool,
     #[serde(skip)]
     pub absolute_coordinates: bool,
     #[serde(skip)]
     pub check_input_target: bool,
+    #[serde(skip)]
+    pub check_non_sensitive_target: bool,
 }
 impl Action {
     pub(crate) fn routine_input(&self) -> bool {
+        if self.canvas_action() { return false; }
         if self.window.is_none() || self.screenshot_id.as_deref().is_none_or(str::is_empty) {
             return false;
         }
@@ -136,10 +163,26 @@ impl Action {
         if self.action == "secondary"
             && !matches!(
                 self.secondary_action.as_deref(),
-                Some("invoke" | "toggle" | "expand" | "collapse" | "select")
+                Some("invoke" | "toggle" | "check" | "uncheck" | "expand" | "collapse" | "select")
             )
         {
-            return Err("secondary_action must be invoke/toggle/expand/collapse/select".into());
+            return Err("secondary_action must be invoke/toggle/check/uncheck/expand/collapse/select".into());
+        }
+        if self.background && !self.canvas_action() {
+            let allowed = match self.action.as_str() {
+                "set_value" | "secondary" => self.element_index.is_some(),
+                "click" => {
+                    self.element_index.is_some()
+                        && matches!(self.button.as_deref(), None | Some("left"))
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(
+                    "Background mode supports UIA click/set_value/secondary or one locate-bound canvas click, move or single arrow/WASD/space key. No global input fallback."
+                        .into(),
+                );
+            }
         }
         Ok(())
     }
@@ -202,8 +245,22 @@ pub fn parse_keys(chord: &str) -> Result<Vec<u16>, String> {
 
 #[derive(Debug)]
 pub struct Pixels {
-    pub png: Vec<u8>,
+    pub bytes: Vec<u8>,
+    pub media_type: String,
     pub name: String,
+}
+impl Pixels {
+    pub fn new(name: String, media_type: impl Into<String>, bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            media_type: media_type.into(),
+            name,
+        }
+    }
+    #[cfg(test)]
+    pub fn png(name: String, bytes: Vec<u8>) -> Self {
+        Self::new(name, "image/png", bytes)
+    }
 }
 #[derive(Debug)]
 pub struct Reply {
@@ -216,12 +273,32 @@ pub enum Request {
     /// Read-only foreground perception. No screenshots, focus, input or action handles.
     Perception { expected_pid: u32, include_text: bool, include_windows: bool },
     Windows,
+    ShareFrame {
+        window: WindowTarget,
+        tx: tokio::sync::oneshot::Sender<grounding::Captured>,
+    },
     Observe {
         window: WindowTarget,
         include_text: bool,
-        include_screenshot: bool,
+        include_screenshot: Option<bool>,
+        query: Option<String>,
+        until_text: Option<String>,
+        until_control: Option<Value>,
+        timeout_ms: Option<u64>,
+        visible_only: bool,
+    },
+    VisualFrame {
+        window: WindowTarget,
+        tx: tokio::sync::oneshot::Sender<grounding::Captured>,
+    },
+    BindVisual {
+        window: WindowTarget,
+        id: String,
+        anchor: grounding::Anchor,
     },
     ReviewInput(Action),
+    CheckSensitive(Action),
+    CheckSensitivePlan(plan::PlanRequest),
     Perform(Action),
     Guide(Action),
     PerformAndObserve {
@@ -229,7 +306,11 @@ pub enum Request {
         verify: Option<Value>,
         observe_after: bool,
         include_text: bool,
-        include_screenshot: bool,
+        include_screenshot: Option<bool>,
+    },
+    ExecutePlan {
+        plan: plan::PlanRequest,
+        interrupted: Arc<AtomicBool>,
     },
 }
 pub struct Deadline {
@@ -255,15 +336,24 @@ impl Drop for CancelOnDrop {
 #[cfg(windows)]
 pub(crate) mod capture;
 mod feedback;
+pub(crate) mod grounding;
+mod local_model;
 pub(crate) use feedback::next_step;
+#[cfg(windows)]
+mod indicator;
+pub(crate) mod pixels;
+pub(crate) mod plan;
+pub(crate) mod safety;
 #[cfg(all(windows, test))]
 mod smoke;
+pub(crate) mod tree;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod takeover;
 
 pub(crate) const TAKEOVER: &str = "User took control of the desktop. Input stopped; partial effects are possible. Do not retry. Wait for a new user request and observe again.";
+pub(crate) const CO_DRIVE_ONLY: &str = "Co-drive is enabled. Use background=true with UIA actions or an exact locate point. Foreground input and global shortcuts are disabled. Do not switch tools to take over the desktop.";
 #[cfg(windows)]
 pub(crate) use windows::{guide_visible, send_media_key};
 #[cfg(not(windows))]
@@ -284,7 +374,7 @@ static WORKER: std::sync::LazyLock<std::sync::mpsc::SyncSender<Envelope>> =
         let (tx, rx) = std::sync::mpsc::sync_channel::<Envelope>(1);
         std::thread::Builder::new()
             .name("desktop-native".into())
-            .spawn(move || {
+            .spawn(move || capture::with_device_cache(|| {
                 let mut engine = windows::Engine::new();
                 while let Ok(job) = rx.recv() {
                     if job.tx.is_closed() {
@@ -300,7 +390,7 @@ static WORKER: std::sync::LazyLock<std::sync::mpsc::SyncSender<Envelope>> =
                     });
                     let _ = job.tx.send(reply);
                 }
-            })
+            }))
             .expect("native desktop worker");
         tx
     });
@@ -311,13 +401,40 @@ pub async fn request(
     config: DesktopConfig,
 ) -> Result<Reply, String> {
     match &request {
-        Request::Perform(_) | Request::PerformAndObserve { .. } => allow_input()?,
+        Request::Perform(_) | Request::PerformAndObserve { .. } | Request::ExecutePlan { .. } => {
+            allow_input()?
+        }
         Request::Guide(_) if !guide_mode() => return Err("No active guide turn".into()),
         _ => {}
     }
+    if config.co_drive {
+        match &request {
+            Request::Perform(a) | Request::PerformAndObserve { action:a, .. } if !a.background => return Err(CO_DRIVE_ONLY.into()),
+            Request::ExecutePlan { plan,.. } if !plan.background => return Err(CO_DRIVE_ONLY.into()),
+            _ => {}
+        }
+    }
     #[cfg(windows)]
     {
-        let timeout = Duration::from_millis(config.bounded().operation_timeout_ms);
+        let bounded = config.bounded();
+        let timeout_ms = match &request {
+            Request::ExecutePlan { plan, .. } => {
+                let wait_ms: u64 = plan
+                    .steps
+                    .iter()
+                    .filter_map(|s| s.seconds)
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .map(|s| (s * 1000.0).ceil() as u64)
+                    .sum();
+                (bounded.operation_timeout_ms + wait_ms + (plan.steps.len() as u64) * 3_500)
+                    .min(120_000)
+            }
+            Request::Observe { until_text, until_control, timeout_ms, .. }
+                if until_text.is_some() || until_control.is_some() => (bounded.operation_timeout_ms + timeout_ms.unwrap_or(5_000).min(10_000))
+                .min(60_000),
+            _ => bounded.operation_timeout_ms,
+        };
+        let timeout = Duration::from_millis(timeout_ms);
         let cancelled = Arc::new(AtomicBool::new(false));
         let _cancel = CancelOnDrop(cancelled.clone());
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -325,7 +442,7 @@ pub async fn request(
             .try_send(Envelope {
                 owner,
                 request,
-                config: config.bounded(),
+                config: bounded,
                 deadline: Deadline {
                     until: Instant::now() + timeout,
                     cancelled,
@@ -380,9 +497,16 @@ mod tests {
     #[tokio::test]
     async fn guide_refuses_both_input_routes_before_queueing() {
         let action = Action { action: "focus".into(), window: Some(WindowTarget {id: 0, pid: 0}), ..Default::default() };
-        let requests = [Request::Perform(action.clone()), Request::PerformAndObserve {
-            action, verify: None, observe_after: true, include_screenshot: true, include_text: true,
-        }];
+        let requests = [
+            Request::Perform(action.clone()),
+            Request::PerformAndObserve {
+                action, verify: None, observe_after: true, include_screenshot: Some(true), include_text: true,
+            },
+            Request::ExecutePlan {
+                plan: plan::PlanRequest::default(),
+                interrupted: Arc::new(AtomicBool::new(false)),
+            },
+        ];
         let mut errors = vec![];
         for input in requests {
             errors.push(GUIDE_TURN.scope((), request("test".into(), input, DesktopConfig::default())).await);
@@ -391,18 +515,53 @@ mod tests {
         assert!(errors.iter().all(|r| r.as_ref().is_err_and(|e| e.contains("Desktop guide"))));
     }
     #[test]
+    fn background_keys_require_one_bound_canvas_point() {
+        let a = Action {
+            action:"key".into(), window:Some(WindowTarget{id:123,pid:9}), x:Some(12), y:Some(20),
+            screenshot_id:Some("located".into()), keys:Some("right".into()), background:true, ..Default::default()
+        };
+        assert!(a.validate().is_ok() && !a.routine_input());
+        for key in ["ctrl+w","alt+f4","shift+right","enter","win","esc","tab","f1","a+d"] {
+            assert!(Action { keys:Some(key.into()),..a.clone() }.validate().is_err());
+        }
+        assert!(Action { x:None,..a.clone() }.validate().is_err());
+        assert!(Action { absolute_coordinates:true,..a.clone() }.validate().is_err());
+        assert!(Action { screenshot_id:None,..a }.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn co_drive_blocks_foreground_and_global_before_dispatch() {
+        for op in ["focus","click","type","key","move","scroll","drag"] {
+            let a=Action{action:op.into(),..Default::default()};
+            let err=request("test".into(),Request::Perform(a),DesktopConfig::default()).await.unwrap_err();
+            assert_eq!(err,CO_DRIVE_ONLY);
+        }
+        let plan=Request::ExecutePlan{plan:Default::default(),interrupted:Arc::new(AtomicBool::new(false))};
+        assert_eq!(request("test".into(),plan,DesktopConfig::default()).await.unwrap_err(),CO_DRIVE_ONLY);
+    }
+
+    #[test]
     fn invalid_input_never_reaches_native_worker() {
         for input in [
             serde_json::json!({"action":"click","x":1}),
             serde_json::json!({"action":"click","element_index":0}),
             serde_json::json!({"action":"scroll","x":0,"y":0,"steps":31}),
             serde_json::json!({"action":"key","keys":"ctrl++a"}),
+            serde_json::json!({"action":"key","keys":"enter","background":true}),
+            serde_json::json!({"action":"click","x":10,"y":20,"background":true}),
+            serde_json::json!({"action":"click","element_index":0,"screenshot_id":"s","button":"right","background":true}),
         ] {
             assert!(serde_json::from_value::<Action>(input)
                 .unwrap()
                 .validate()
                 .is_err());
         }
+        assert!(serde_json::from_value::<Action>(serde_json::json!({
+            "action":"click","element_index":0,"screenshot_id":"s","background":true
+        })).unwrap().validate().is_ok());
+        assert!(serde_json::from_value::<Action>(serde_json::json!({
+            "action":"set_value","element_index":0,"screenshot_id":"s","text":"ok","background":true
+        })).unwrap().validate().is_ok());
         assert_eq!(
             parse_keys("Control_L+Shift_L+period").unwrap(),
             vec![17, 16, 190]

@@ -50,6 +50,20 @@ pub fn bystander_enabled(is_whisper: bool, channel: &str) -> bool {
     !is_whisper && channel == "direct"
 }
 
+/// 公开房间（`send_spoken_turn` / `broadcast`）里，主说话者 A 回复完后，
+/// 是否允许由本轮沉默在场的其他桌宠 B 自主评估插嘴。
+///
+/// 仅在单人回复（`responder_count == 1`）、存在至少一位沉默在场同伴、
+/// 且不是向导/澄清或告别收尾轮次时开放；多人讨论/圆桌轮不再叠插嘴。
+pub fn room_interjection_eligible(
+    responder_count: usize,
+    silent_listener_count: usize,
+    is_clarify_or_guide: bool,
+    is_closing_turn: bool,
+) -> bool {
+    responder_count == 1 && silent_listener_count >= 1 && !is_clarify_or_guide && !is_closing_turn
+}
+
 /// 与 `crate::resilience::LlmErrorKind` 一一对应的标签。
 /// 新增变体时编译器会强制 `From` 实现同步更新。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +168,19 @@ mod tests {
         for channel in ["broadcast", "wechat", "wechat_group", "proactive", ""] {
             assert!(!bystander_enabled(false, channel), "{channel}");
         }
+    }
+
+    #[test]
+    fn room_interjection_runs_only_after_single_responder_non_closing_turn() {
+        assert!(room_interjection_eligible(1, 1, false, false));
+        assert!(room_interjection_eligible(1, 3, false, false));
+        // Zero responders, multi-pet discussion, or no silent listeners: skip.
+        assert!(!room_interjection_eligible(0, 2, false, false));
+        assert!(!room_interjection_eligible(2, 1, false, false));
+        assert!(!room_interjection_eligible(1, 0, false, false));
+        // Guidance/clarification workflow or farewell turn: do not interrupt.
+        assert!(!room_interjection_eligible(1, 2, true, false));
+        assert!(!room_interjection_eligible(1, 2, false, true));
     }
 
     #[test]

@@ -62,6 +62,7 @@ pub mod time_stamped;
 pub mod tokenize;
 pub mod topic_merger;
 pub mod topic_manager;
+pub mod topic_organizer;
 pub mod world_knowledge;
 pub mod types;
 pub mod user_facts;

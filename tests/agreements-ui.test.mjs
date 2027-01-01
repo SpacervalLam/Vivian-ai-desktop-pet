@@ -22,7 +22,8 @@ window.__invoke=async(name,args={})=>{window.__calls.push({name,args:structuredC
  return [];
 };
 `;
-await build({stdin:{contents:`import React,{useState} from 'react';import{createRoot}from'react-dom/client';import Planner from './src/components/mind-inspector/pages/PlannerPage';import{NavigationProvider}from './src/components/mind-inspector/NavigationContext';${host}
+await build({stdin:{contents:`import React,{useState} from 'react';import{createRoot}from'react-dom/client';import {registerCharacters} from './src/characters';import Planner from './src/components/mind-inspector/pages/PlannerPage';import{NavigationProvider}from './src/components/mind-inspector/NavigationContext';${host}
+registerCharacters([{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
 function App(){const[params,setParams]=useState({sub:'agreements'});return <NavigationProvider value={{pageParams:params,navigateTo:(_,p)=>setParams({...p}),activePage:'planner',clearPageParams:()=>setParams({}),headerExtra:null,setHeaderExtra:()=>{}}}><div className="record-scope claude-theme"><Planner embedded/></div></NavigationProvider>}createRoot(document.getElementById('root')).render(<App/>);`,resolveDir:root,loader:'tsx'},outfile:path.join(out,'app.js'),bundle:true,format:'esm',platform:'browser',loader:{'.css':'empty'},plugins:[{name:'isolated-agreement-host',setup(b){
  b.onResolve({filter:/^@tauri-apps\/api\//},args=>({path:args.path,namespace:'host'}));
  b.onLoad({filter:/.*/,namespace:'host'},()=>({contents:`export const invoke=(...a)=>window.__invoke(...a);export const listen=async(name,fn)=>{(window.__listeners[name]??=[]).push(fn);return()=>{window.__listeners[name]=window.__listeners[name].filter(v=>v!==fn)}};export const emit=()=>{};export const getCurrentWindow=()=>({});export const convertFileSrc=x=>x;`}));

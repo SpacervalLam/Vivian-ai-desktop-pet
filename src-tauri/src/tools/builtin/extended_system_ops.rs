@@ -106,7 +106,7 @@ impl Tool for OpenUrlTool {
             Some(u) if !u.is_empty() => u.to_string(),
             _ => return ValidationResult::failure("url 是必填项且不能为空", 2),
         };
-        if let Err(error) = crate::commands::browser::browser_page_url(&url) {
+        if let Err(error) = crate::browser_bridge::navigation::browser_page_url(&url) {
             return ValidationResult::failure(&error, 2);
         }
         ValidationResult::success(None)
@@ -117,7 +117,7 @@ impl Tool for OpenUrlTool {
     }
 
     async fn call(&self, args: Value, _context: &ToolUseContext) -> ToolResult {
-        let url = match crate::commands::browser::browser_page_url(args.get("url").and_then(Value::as_str).unwrap_or("")) {
+        let url = match crate::browser_bridge::navigation::browser_page_url(args.get("url").and_then(Value::as_str).unwrap_or("")) {
             Ok(url) => url,
             Err(error) => return ToolResult::standard_error(&error, None, None),
         };
@@ -126,7 +126,7 @@ impl Tool for OpenUrlTool {
         if let Some(app) = app {
             let state = app.try_state::<Arc<AppState>>().map(|state| state.inner().clone());
             if let Some(state) = state {
-                match crate::commands::browser::open_browser_page(app, &state, Some(url.clone())).await {
+                match crate::browser_bridge::navigation::open_browser_page(&app, &state.browser_bridge, Some(url.clone())).await {
                     Ok(()) => return ToolResult::standard_success(
                         &format!("已在内置浏览器打开并前台显示: {url}"),
                         Some(json!({"url":url,"browser":"embedded","foreground":true})),

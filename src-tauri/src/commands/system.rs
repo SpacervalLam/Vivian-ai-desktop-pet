@@ -527,6 +527,7 @@ pub async fn factory_reset(
     // 内存缓存立即清零（避免退出时的 flush 把旧数据写回磁盘），
     // 磁盘文件由重启后的清扫阶段删除。
     crate::providers::usage_store::clear();
+    crate::commands::chat::clear_spoken_turn_state();
     tracing::info!("[factory_reset] 用量统计已重置");
 
     // ===== 6. 完成清扫标记写入，展示独立置顶提示窗口 =====

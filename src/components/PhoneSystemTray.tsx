@@ -92,6 +92,8 @@ export default function PhoneSystemTray({
   const [now, setNow] = useState(() => Date.now());
   const [dismissDragY, setDismissDragY] = useState(0);
 
+  const busyKeyRef = useRef<string | null>(null);
+  const quietActiveRef = useRef(false);
   const volumeCommitTimerRef = useRef<number | null>(null);
   const dismissSwipeRef = useRef<{ id: number; startY: number } | null>(null);
   const trayVisible = open || pullProgress > 0.01;
@@ -112,9 +114,12 @@ export default function PhoneSystemTray({
       if (typeof status.network_connected === 'boolean') setNetworkOnline(status.network_connected);
     }
     if (quiet && typeof quiet.active === 'boolean') {
+      quietActiveRef.current = quiet.active;
       setQuietActive(quiet.active);
     } else if (status) {
-      setQuietActive(status.quiet_reason === 'do_not_disturb');
+      const nextQuiet = status.quiet_reason === 'do_not_disturb';
+      quietActiveRef.current = nextQuiet;
+      setQuietActive(nextQuiet);
     }
     if (tts && typeof tts.enabled === 'boolean') setTtsEnabled(tts.enabled);
     setMovement(resolveMovementMode(Boolean(smart), Boolean(physics)));
@@ -146,6 +151,7 @@ export default function PhoneSystemTray({
 
       await register<{ active?: boolean }>('companion:quiet-changed', (payload) => {
         if (typeof payload?.active === 'boolean') {
+          quietActiveRef.current = payload.active;
           setQuietActive(payload.active);
           setQuietReason(payload.active ? 'do_not_disturb' : null);
         }
@@ -191,22 +197,27 @@ export default function PhoneSystemTray({
   }, [open, onClose]);
 
   const toggleQuiet = async () => {
-    if (busyKey) return;
+    if (busyKeyRef.current) return;
+    busyKeyRef.current = 'quiet';
     setBusyKey('quiet');
-    const next = !quietActive;
+    const next = !quietActiveRef.current;
     try {
-      await invoke('set_companion_quiet', { enabled: next });
-      setQuietActive(next);
-      setQuietReason(next ? 'do_not_disturb' : null);
+      const result = await invoke<{ active?: boolean }>('set_companion_quiet', { enabled: next });
+      const resolved = typeof result?.active === 'boolean' ? result.active : next;
+      quietActiveRef.current = resolved;
+      setQuietActive(resolved);
+      setQuietReason(resolved ? 'do_not_disturb' : null);
     } catch (error) {
       void emit('toast:show', { message: String(error), type: 'warning', duration: 3500, key: Date.now() });
     } finally {
+      busyKeyRef.current = null;
       setBusyKey(null);
     }
   };
 
   const toggleVoice = async () => {
-    if (busyKey) return;
+    if (busyKeyRef.current) return;
+    busyKeyRef.current = 'voice';
     setBusyKey('voice');
     const next = !ttsEnabled;
     try {
@@ -215,12 +226,14 @@ export default function PhoneSystemTray({
     } catch (error) {
       void emit('toast:show', { message: String(error), type: 'error', duration: 3500, key: Date.now() });
     } finally {
+      busyKeyRef.current = null;
       setBusyKey(null);
     }
   };
 
   const cycleMovement = async () => {
-    if (busyKey) return;
+    if (busyKeyRef.current) return;
+    busyKeyRef.current = 'movement';
     setBusyKey('movement');
     try {
       await invoke('edge_menu_action', { action: 'movement_mode' });
@@ -230,12 +243,14 @@ export default function PhoneSystemTray({
     } catch (error) {
       void emit('toast:show', { message: String(error), type: 'error', duration: 3500, key: Date.now() });
     } finally {
+      busyKeyRef.current = null;
       setBusyKey(null);
     }
   };
 
   const toggleTheme = async () => {
-    if (busyKey) return;
+    if (busyKeyRef.current) return;
+    busyKeyRef.current = 'theme';
     setBusyKey('theme');
     const next = darkTheme ? 'light' : 'dark';
     setDarkTheme(!darkTheme);
@@ -248,12 +263,14 @@ export default function PhoneSystemTray({
     } catch (error) {
       void emit('toast:show', { message: String(error), type: 'error', duration: 3500, key: Date.now() });
     } finally {
+      busyKeyRef.current = null;
       setBusyKey(null);
     }
   };
 
   const toggleFlashlight = async () => {
-    if (busyKey) return;
+    if (busyKeyRef.current) return;
+    busyKeyRef.current = 'flashlight';
     setBusyKey('flashlight');
     const next = !flashlight;
     try {
@@ -262,6 +279,7 @@ export default function PhoneSystemTray({
     } catch (error) {
       void emit('toast:show', { message: String(error), type: 'error', duration: 4000, key: Date.now() });
     } finally {
+      busyKeyRef.current = null;
       setBusyKey(null);
     }
   };

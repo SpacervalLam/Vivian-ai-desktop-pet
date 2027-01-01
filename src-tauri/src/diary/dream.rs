@@ -24,9 +24,7 @@ pub fn candidate(
     now: chrono::DateTime<chrono::Local>,
 ) -> VivianResult<Option<crate::world::environment_policy::DiaryCandidate>> {
     use chrono::Timelike;
-    if !super::cycle::is_judgment_time(now.hour())
-        || crate::presence::activity_budget::is_active(&brain.char_id)
-    {
+    if crate::presence::activity_budget::is_active(&brain.char_id) {
         return Ok(None);
     }
     let config = super::get_config(&brain.char_id)?;
@@ -34,15 +32,20 @@ pub fn candidate(
         return Ok(None);
     }
     let threshold = config.min_interaction_threshold.max(1);
+    let today = now.date_naive();
     let cycle = super::cycle::cycle_for(&brain.char_id);
+    // 历史补写日期（date < today）不受 20:00–24:00 晚间时间窗限制；当日日记仍按晚间窗口触发
     let dates = cycle
         .pending_dates(now.timestamp())?
         .into_iter()
-        .filter(|date| *date <= now.date_naive())
+        .filter(|date| *date <= today)
         .map(|date| (date, true))
-        .chain(std::iter::once((now.date_naive(), false)));
+        .chain(std::iter::once((today, false)));
     let mut seen = std::collections::HashSet::new();
     for (date, resume) in dates {
+        if date == today && !super::cycle::is_judgment_time(now.hour()) {
+            continue;
+        }
         if !seen.insert(date) || !cycle.ready(date, now.timestamp())? {
             continue;
         }
@@ -56,7 +59,12 @@ pub fn candidate(
         let count = brain
             .memory
             .count_diary_material(after as f64, before as f64, threshold);
-        if !super::cycle::may_offer_to_planner(now.hour(), count, threshold) {
+        let eligible = if date < today {
+            count >= threshold
+        } else {
+            super::cycle::may_offer_to_planner(now.hour(), count, threshold)
+        };
+        if !eligible {
             continue;
         }
         return Ok(Some(crate::world::environment_policy::DiaryCandidate {
@@ -171,13 +179,15 @@ impl CycleWork for Brain {
                 })
             })
             .collect();
+        let _ = began_at;
         let beliefs = self.mind.beliefs.read();
         material.extend(
             beliefs
                 .top_n_by_confidence(20)
                 .into_iter()
-                .filter(|b| b.last_reinforced_at >= began_at && !b.source_memory_ids.is_empty())
-                .take(3)
+                // 包含目标日期全天新生成或强化过的信念（不再用 began_at 排除白天信念）
+                .filter(|b| b.last_reinforced_at >= after && !b.source_memory_ids.is_empty())
+                .take(4)
                 .map(|b| {
                     json!({"kind":"interpretation", "belief_id":b.id,
                 "source_memory_ids":b.source_memory_ids,"confidence":b.confidence,
@@ -185,8 +195,17 @@ impl CycleWork for Brain {
                 }),
         );
         drop(beliefs);
-        material.extend(self.mind.thought_threads_snapshot(chrono::Utc::now().timestamp()).into_iter()
-            .filter(|thread| thread.created_at < before && thread.updated_at >= after && thread.updated_at < before)
+        let threads = self
+            .mind
+            .conversation_opportunities
+            .read()
+            .threads
+            .snapshot(chrono::Utc::now().timestamp(), 6);
+        material.extend(threads.into_iter()
+            .filter(|thread| {
+                (thread.created_at >= after && thread.created_at < before)
+                    || (thread.updated_at >= after && thread.updated_at < before)
+            })
             .map(|thread| json!({"kind":"private_thought_thread","subjective":true,"thread":thread})));
         material.extend(self.mind.scratchpad_for_dream(after, before, 4));
         Ok(DreamContext { report, material })

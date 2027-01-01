@@ -542,7 +542,17 @@ pub async fn stream_reply(
     if partner.is_deleted() {
         return Err("好友已删除".into());
     }
-    let _turn = match policy::acquire_turn(&partner.turn_lock, Duration::from_secs(90)).await {
+    let generation = state.generations.queue(&cancel_id, &stream_id)?;
+    let cancelled = || {
+        let _ = app.emit("chat:cancelled",
+            json!({"stream_id":&stream_id,"character_id":&char_id,"channel":&channel}));
+        Ok(None)
+    };
+    let turn = tokio::select! {
+        _ = generation.wait_cancelled() => return cancelled(),
+        result = policy::acquire_turn(&partner.turn_lock, Duration::from_secs(90)) => result,
+    };
+    let _turn = match turn {
         Ok(guard) => guard,
         Err(error) => {
             emit_error(
@@ -565,8 +575,7 @@ pub async fn stream_reply(
         );
         return Ok(None);
     }
-    // 清掉上一轮可能残留的取消标志，否则本轮一开流就被判定为取消
-    state.set_generation_cancel(&cancel_id, false);
+    let Some(generation) = generation.start() else { return cancelled() };
 
     // 前端据此初始化流式缓冲（私聊视图靠这一步才认这条流）
     let _ = app.emit(
@@ -632,7 +641,7 @@ pub async fn stream_reply(
     let mut rx = match policy::wait_for_model(
         router.generate_stream(request),
         || {
-            state.is_generation_cancelled(&cancel_id)
+            generation.cancelled()
                 || crate::companion_quiet::active()
                 || partner.is_deleted()
                 || !crate::sns_runtime::scope_alive(&char_id, &channel)
@@ -648,7 +657,6 @@ pub async fn stream_reply(
             return Err(text);
         }
         Ok(None) => {
-            state.set_generation_cancel(&cancel_id, false);
             let _ = app.emit(
                 "chat:cancelled",
                 json!({"stream_id":stream_id,"character_id":char_id,"channel":channel}),
@@ -665,12 +673,11 @@ pub async fn stream_reply(
     let mut poll = tokio::time::interval(Duration::from_millis(100));
     let mut last_event = Instant::now();
     loop {
-        if state.is_generation_cancelled(&cancel_id)
+        if generation.cancelled()
             || crate::companion_quiet::active()
             || partner.is_deleted()
             || !crate::sns_runtime::scope_alive(&char_id, &channel)
         {
-            state.set_generation_cancel(&cancel_id, false);
             let _ = app.emit(
                 "chat:cancelled",
                 json!({"stream_id":stream_id,"character_id":char_id,"channel":channel}),
@@ -709,8 +716,7 @@ pub async fn stream_reply(
             // 思维链 / 工具增量 / 用量统计：聊天专属角色不需要，直接丢弃
             _ => {}
         }
-        if state.is_generation_cancelled(&cancel_id) {
-            state.set_generation_cancel(&cancel_id, false);
+        if generation.cancelled() {
             let _ = app.emit(
                 "chat:cancelled",
                 json!({ "stream_id": &stream_id, "character_id": &char_id, "channel": &channel }),
@@ -719,6 +725,7 @@ pub async fn stream_reply(
         }
     }
 
+    if generation.finish() { return cancelled(); }
     let text = full.trim().to_string();
     if text.is_empty() {
         // 空回复也要结算流，否则前端「对方正在输入」会一直挂着
@@ -732,11 +739,12 @@ pub async fn stream_reply(
     if partner.is_deleted() || !crate::sns_runtime::scope_alive(&char_id, &channel) {
         return Ok(None);
     }
+    let mut response = crate::types::AiResponse::new(text.clone());
     if let Some(group) = crate::sns_store::group_id(&channel) {
         crate::sns_runtime::store().append(group,&char_id,"assistant",&text,json!({"speaker_name":partner.profile.read().name,"speaker_avatar":partner.profile.read().avatar}))?;
         let _ = app.emit("sns:changed", json!({"group_id":group}));
     } else {
-        partner.dialogue.add_message_with_metadata(
+        response.assistant_entry = partner.dialogue.record_message(
             ChatMessage::assistant(text.clone()).with_meta(
                 crate::messages::MessageMeta::new(crate::messages::MessageSource::Assistant)
                     .with_channel(&channel),
@@ -744,10 +752,10 @@ pub async fn stream_reply(
             json!({"source":"chat_partner","channel":channel}),
         );
     }
-    let response = crate::types::AiResponse::new(text.clone());
     let _ = app.emit(
         "chat:done",
         json!({
+            "assistant_entry_id": response.assistant_entry.as_ref().map(|e| &e.id),
             "text": text,
             "stream_id": &stream_id,
             "character_id": &char_id,

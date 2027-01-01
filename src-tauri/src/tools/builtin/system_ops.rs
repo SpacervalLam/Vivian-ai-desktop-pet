@@ -21,6 +21,12 @@ pub fn set_app_handle(handle: tauri::AppHandle) {
     *APP_HANDLE.write() = Some(handle);
 }
 
+pub(crate) fn screenshot_analysis_enabled() -> bool {
+    let Some(app) = APP_HANDLE.read().clone() else { return false; };
+    app.try_state::<std::sync::Arc<AppState>>()
+        .is_some_and(|state| state.config.read().vision_enabled())
+}
+
 /// open_application 工具 - 启动应用程序
 ///
 /// 支持多种解析路径（按优先级回退）：
@@ -2134,11 +2140,7 @@ impl Tool for TakeScreenshotTool {
             };
 
             // 2. 检查视觉功能是否启用
-            if !state
-                .config
-                .read()
-                .get_typed::<bool>("ai.enable_vision", false)
-            {
+            if !state.config.read().vision_enabled() {
                 return ToolResult::standard_error(
                     "视觉功能未启用（ai.enable_vision=false）",
                     Some("ScreenshotAnalyzeFailed"),

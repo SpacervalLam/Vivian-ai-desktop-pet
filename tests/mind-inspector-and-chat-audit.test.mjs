@@ -102,7 +102,8 @@ test('ChatWindow & Phone subpages: DesktopAssistant confirm/edit/Ctrl+Enter, Sns
   assert.match(snsManager, /event\.key === 'Escape'/);
 
   const chatWindow = read('src/components/ChatWindow.tsx');
-  assert.doesNotMatch(chatWindow, /RealtimeCallOverlay/);
+  assert.match(chatWindow, /\{call && <RealtimeCallOverlay key=\{call\.characterId\} characterId=\{call\.characterId\}/);
+  assert.equal((chatWindow.match(/<RealtimeCallOverlay\b/g) ?? []).length, 1);
   assert.doesNotMatch(chatWindow, /callView/);
 
   const snsGroup = read('src/components/SnsGroupChat.tsx');

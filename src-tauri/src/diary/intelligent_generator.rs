@@ -16,7 +16,7 @@ use crate::brain::Brain;
 use crate::diary::{self, DiaryEntry, MoodSample, RelationshipDelta, StoryUpdate, StructuredKeywords};
 use crate::error::VivianResult;
 use crate::memory::{MemoryItem, MemoryManager};
-use crate::psychology::{compute_pet_state, PsychEvent};
+use crate::psychology::PsychEvent;
 use crate::types::response::ChatMessage;
 
 /// LLM 返回的日记 JSON 结构
@@ -39,6 +39,8 @@ pub struct DailyContext {
     pub char_id: String,
     pub char_name: String,
     pub char_cn_name: String,
+    /// 该日记对应的真实日期（YYYY-MM-DD），避免补写历史日记时错用 `Local::now()`
+    pub date: String,
     pub interactions: Vec<InteractionRecord>,
     pub mood_summary: Value,
     pub last_diary_summary: String,
@@ -238,6 +240,7 @@ pub(crate) async fn collect_daily_context(brain: &Brain, date: NaiveDate) -> Dai
         char_id: brain.char_id.clone(),
         char_name: char_name.to_string(),
         char_cn_name: char_cn_name.to_string(),
+        date: date_key,
         interactions,
         mood_summary,
         last_diary_summary,
@@ -391,16 +394,8 @@ fn collect_relationship_delta(brain: &Brain, date: NaiveDate) -> Option<Relation
         .unwrap_or_default();
     let highlight = today_summary.and_then(|s| s.highlight.clone());
 
-    let (intimacy_before, trust_before) = if summaries.len() >= 2 {
-        let prev = &summaries[summaries.len() - 1];
-        if prev.date != date_str {
-            (intimacy_after - 2.0, trust_after - 1.0)
-        } else {
-            (intimacy_after, trust_after)
-        }
-    } else {
-        (intimacy_after, trust_after)
-    };
+    // 无真实日前基线时不捏造假增幅，保持与当前值一致以避免日记编造“关系变好了”
+    let (intimacy_before, trust_before) = (intimacy_after, trust_after);
 
     Some(RelationshipDelta {
         date: date_str,
@@ -497,12 +492,20 @@ fn build_timeline(
     activities: &[String],
     interactions: &[InteractionRecord],
 ) -> Vec<String> {
-    use chrono::TimeZone;
-    let mut lines: Vec<(f64, String)> = Vec::new();
+    use chrono::{TimeZone, Timelike};
+    let to_day_secs = |unix_ts: f64| -> f64 {
+        chrono::Local
+            .timestamp_opt(unix_ts as i64, 0)
+            .single()
+            .map(|dt| (dt.hour() * 3600 + dt.minute() * 60 + dt.second()) as f64)
+            .unwrap_or(0.0)
+    };
+    let mut primary: Vec<(f64, String)> = Vec::new();
+    let mut activity_lines: Vec<(f64, String)> = Vec::new();
 
     for e in events {
-        lines.push((
-            e.timestamp,
+        primary.push((
+            to_day_secs(e.timestamp),
             format!("{} [{}] {}", e.time_str, e.sender, e.content_preview),
         ));
     }
@@ -518,7 +521,7 @@ fn build_timeline(
                         Some(hours * 3600.0 + mins * 60.0)
                     })
                     .unwrap_or(0.0);
-                lines.push((ts, a.clone()));
+                activity_lines.push((ts, a.clone()));
             }
         }
     }
@@ -533,18 +536,24 @@ fn build_timeline(
                 .map(|dt| dt.format("%H:%M").to_string())
                 .unwrap_or_default()
         };
-        lines.push((
-            first.timestamp,
+        primary.push((
+            to_day_secs(first.timestamp),
             format!("{} 开始聊天", fmt_ts(first.timestamp)),
         ));
         if last.timestamp - first.timestamp > 60.0 {
-            lines.push((
-                last.timestamp,
+            primary.push((
+                to_day_secs(last.timestamp),
                 format!("{} 聊天结束（共{}轮）", fmt_ts(last.timestamp), interactions.len()),
             ));
         }
     }
 
+    // 统一按当日秒数排序，并给真实对话/事件预留至少 8 个席位，防止在场切换挤掉全部对话
+    primary.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    activity_lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut lines: Vec<(f64, String)> = primary.into_iter().take(8).collect();
+    let remaining = 12usize.saturating_sub(lines.len());
+    lines.extend(activity_lines.into_iter().take(remaining));
     lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     lines.into_iter().take(12).map(|(_, s)| s).collect()
 }
@@ -690,14 +699,8 @@ pub(crate) fn collect_mood_summary(brain: &Brain) -> Value {
     let char_cn_name=crate::cross_character::display_name(&brain.char_id);
     let emotion_arc = describe_emotion_arc(&snapshot.events, &char_cn_name);
 
-    // 衍生 PetState（仅 UI 标签）
-    let last_interaction_secs = snapshot.secs_since_last_interaction();
-    let pet_state = compute_pet_state(
-        &snapshot.emotion,
-        &snapshot.needs,
-        &snapshot.relationship,
-        last_interaction_secs,
-    );
+    // 衍生 PetState（使用耦合神经内分泌的统一状态推导，而非旧无内分泌路径）
+    let pet_state = brain.psychology.compute_pet_state();
 
     json!({
         "pet_intimacy": rel.intimacy * 100.0,
@@ -975,6 +978,11 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
     let intimacy = mood.get("pet_intimacy").and_then(|v| v.as_f64()).unwrap_or(50.0);
     let trust = mood.get("pet_trust").and_then(|v| v.as_f64()).unwrap_or(50.0);
     let lang_norm = crate::pipeline::prompt_modules::normalize_lang(lang);
+    let date_display = if ctx.date.trim().is_empty() {
+        chrono::Local::now().format("%Y-%m-%d").to_string()
+    } else {
+        ctx.date.clone()
+    };
 
     // 三语化段落标题和说明文字
     let (task_intro, who_you_are, emo_state, emo_arc, what_happened,
@@ -984,7 +992,7 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
         rules_h, rules_items, style_h, style_items, char_count_hint, output_h, output_schema,
         voice_instruction) = match lang_norm {
         "en" => (
-            format!("# Today's diary: {}\nWrite a private first-person entry as {} about what actually happened today. The material below is evidence, not a checklist to copy.", chrono::Local::now().format("%Y-%m-%d"), ctx.char_name),
+            format!("# Today's diary: {}\nWrite a private first-person entry as {} about what actually happened today. The material below is evidence, not a checklist to copy.", date_display, ctx.char_name),
             "## Who You Are", "## Your Emotional State Today", "Overall arc:",
             "## What Happened Today", "## Conversations",
             "[User says to me]", "[I say to User]",
@@ -1034,7 +1042,7 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
             crate::character_packages::localized(&ctx.char_id, "diary_voice", lang_norm),
         ),
         "ja" => (
-            format!("# 今日の日記：{}\n{}として、今日実際にあったことを一人称で記す。以下の資料は根拠であり、すべて書き写すためのリストではない。", chrono::Local::now().format("%Y-%m-%d"), ctx.char_name),
+            format!("# 今日の日記：{}\n{}として、今日実際にあったことを一人称で記す。以下の資料は根拠であり、すべて書き写すためのリストではない。", date_display, ctx.char_name),
             "## あなたは誰", "## 今日の感情状態", "全体的な流れ：",
             "## 今日あったこと", "## 会話",
             "[ユーザーの発言]", "[自分の発言]",
@@ -1084,7 +1092,7 @@ fn build_prompt(ctx: &DailyContext, lang: &str) -> (String, String) {
             crate::character_packages::localized(&ctx.char_id, "diary_voice", lang_norm),
         ),
         _ => (
-            format!("# 今天的日记：{}\n以{}的第一人称记录今天实际发生的事。以下材料是写作依据，不是逐项复述的清单。", chrono::Local::now().format("%Y-%m-%d"), ctx.char_name),
+            format!("# 今天的日记：{}\n以{}的第一人称记录今天实际发生的事。以下材料是写作依据，不是逐项复述的清单。", date_display, ctx.char_name),
             "## 你是谁", "## 今天的情绪状态", "整体走向：",
             "## 今天发生了什么", "## 对话",
             "[用户说]", "[我说]",
@@ -1552,6 +1560,7 @@ mod tests {
             char_id: "vivian".to_string(),
             char_name: "Vivian".to_string(),
             char_cn_name: "Vivian".to_string(),
+            date: "2026-03-15".to_string(),
             interactions: vec![InteractionRecord {
                 memory_id: "m-user".to_string(),
                 role: "user".to_string(),
@@ -1578,6 +1587,7 @@ mod tests {
         let (system_prompt, user_prompt) = build_prompt(&ctx, "en");
         let prompt = format!("{}\n{}", system_prompt, user_prompt);
         assert!(prompt.contains("as Vivian"));
+        assert!(prompt.contains("2026-03-15"));
         assert!(prompt.contains("Who You Are"));
         assert!(prompt.contains("Writing Instructions"));
         assert!(prompt.contains("Never fabricate"));

@@ -24,7 +24,8 @@ static CHAT_MOTION_GENERATION:AtomicU64=AtomicU64::new(0);
 static CHAT_ENTERING:AtomicBool=AtomicBool::new(false);
 static CHAT_CLOSING:AtomicBool=AtomicBool::new(false);
 static CAPTURING:AtomicBool=AtomicBool::new(false);
-mod commands{pub mod desktop_assistant{pub fn screen_capture_in_progress()->bool{crate::CAPTURING.load(std::sync::atomic::Ordering::Acquire)}}pub mod window{pub fn thaw_webview(_: &crate::WebviewWindow){}}}
+mod commands{pub mod desktop_assistant{pub fn screen_capture_in_progress()->bool{crate::CAPTURING.load(std::sync::atomic::Ordering::Acquire)}}}
+mod webview_lifecycle{pub fn thaw_webview(_: &crate::WebviewWindow){}}
 mod tauri{pub struct PhysicalPosition{pub x:i32,pub y:i32}impl PhysicalPosition{pub fn new(x:i32,y:i32)->Self{Self{x,y}}}}
 struct AppHandle{capture_at_dispatch:bool,right:f64,scale:f64}
 impl AppHandle{fn run_on_main_thread(&self,f:impl FnOnce()+Send+'static)->Result<(),String>{if self.capture_at_dispatch{CAPTURING.store(true,Ordering::Release);}f();Ok(())}}

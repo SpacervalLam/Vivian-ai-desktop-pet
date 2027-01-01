@@ -244,19 +244,7 @@ async fn parse_response(
 
 /// 按魔数判断图片类型：后端返回的 mime 不可靠，落盘要用真实类型。
 pub fn sniff_mime(bytes: &[u8]) -> String {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return "image/png".into();
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return "image/jpeg".into();
-    }
-    if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
-        return "image/webp".into();
-    }
-    if bytes.starts_with(b"GIF8") {
-        return "image/gif".into();
-    }
-    "image/png".into()
+    crate::utils::image_mime::image_mime(bytes).unwrap_or("image/png").into()
 }
 
 /// 执行一次生成。

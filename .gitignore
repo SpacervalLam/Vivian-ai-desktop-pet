@@ -74,6 +74,7 @@ __pycache__/
 # 本地脚本与预览；保留构建和打包入口
 /scripts/*
 !/scripts/preview-four-pets.mjs
+!/scripts/character-assets.mjs
 !/scripts/check-apartment-plugin.mjs
 !/scripts/compress-chibi.mjs
 !/scripts/package-resources.mjs
@@ -84,8 +85,13 @@ __pycache__/
 !/scripts/package-small.mjs
 !/scripts/package-compatibility.mjs
 !/scripts/package-msix.ps1
+!/scripts/install-gui-actor.ps1
 !/scripts/package-apartment.mjs
 !/scripts/run-tests.mjs
+!/scripts/test-groups.mjs
+!/scripts/check-project.mjs
+!/scripts/check-i18n-keys.mjs
+!/scripts/prepare-sqlite-vec.py
 !/scripts/run-rust-tests.mjs
 !/scripts/provider-core-tests.rs
 !/scripts/provider-core-modules.rs

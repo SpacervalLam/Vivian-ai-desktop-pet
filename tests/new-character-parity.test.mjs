@@ -3,9 +3,18 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const json=async p=>JSON.parse(await readFile(characterAssetPath(p),'utf8'));
 
-// 12 个种子源必须同构：语言只影响 content/description，不影响 id、时间、metadata。
-// 运行时 seed.rs 只认 JSON；旧版 --- markdown 会让角色直接启动失败。
-for(const id of ['vivian','nana','deepseek','claude']){
+// Only authored display text can vary between translations. IDs, sources,
+// peer dependencies and all other metadata must match exactly.
+function structuralMetadata(row) {
+ const metadata={...row.metadata};
+ for (const key of ['title','source_quote']) {
+  if (!(key in metadata)) continue;
+  assert(typeof metadata[key]==='string' && metadata[key].trim(), row.id+' '+key);
+  metadata[key]='<localized>';
+ }
+ return metadata;
+}
+for(const id of ['vivian','nana','deepseek','claude','chatgpt']){
  const base='src-tauri/prompts/characters/'+id;
  const zh=await json(base+'/seed_memories.md');
  assert(zh.history.length>=48 && zh.memories.length>=16,`${id}: seed size`);
@@ -17,9 +26,9 @@ for(const id of ['vivian','nana','deepseek','claude']){
   assert.deepEqual(loc.history.map(h=>h.id),zh.history.map(h=>h.id),`${id}/${lang}: history ids`);
   assert.deepEqual(loc.memories.map(m=>m.id),zh.memories.map(m=>m.id),`${id}/${lang}: memory ids`);
   assert.deepEqual(loc.history.map(h=>h.timestamp),zh.history.map(h=>h.timestamp),`${id}/${lang}: history times`);
-  assert.deepEqual(loc.history.map(h=>h.metadata),zh.history.map(h=>h.metadata),`${id}/${lang}: history metadata`);
+  assert.deepEqual(loc.history.map(structuralMetadata),zh.history.map(structuralMetadata),`${id}/${lang}: history metadata`);
   assert.deepEqual(loc.memories.map(m=>m.created_at),zh.memories.map(m=>m.created_at),`${id}/${lang}: memory times`);
-  assert.deepEqual(loc.memories.map(m=>m.metadata),zh.memories.map(m=>m.metadata),`${id}/${lang}: memory metadata`);
+  assert.deepEqual(loc.memories.map(structuralMetadata),zh.memories.map(structuralMetadata),`${id}/${lang}: memory metadata`);
   const translated=loc.history.some((h,i)=>h.content!==zh.history[i].content);
   if(loc.translation_status?.startsWith('placeholder'))assert(!translated,`${id}/${lang}: placeholder 必须回退中文`);
   else assert(translated,`${id}/${lang}: 应有真实译文`);

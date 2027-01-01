@@ -80,6 +80,39 @@ try {
     movementTitles.push(button.props.title);
   }
   assert.deepEqual(movementTitles, ['重力 · 点击切换为避让', '避让 · 点击切换为静止', '静止 · 点击切换为重力'], '轮换顺序与后端 cycle_movement 一致');
+
+  let releaseDnd;
+  let dndCalls = 0;
+  let chatCalls = 0;
+  const rapidView = Menu({
+    edge: menuState,
+    target: { current: null },
+    onAction: value => {
+      if (value === 'dnd') {
+        dndCalls++;
+        return new Promise(resolve => { releaseDnd = resolve; });
+      }
+      if (value === 'chat') chatCalls++;
+      return Promise.resolve();
+    },
+    onFoldEnd() {},
+  });
+  const rapidButtons = rapidView.props.children.props.children;
+  const dndButton = rapidButtons.find(button => button.props.title === '勿扰');
+  const chatButton = rapidButtons.find(button => button.props.title === '打开聊天窗口');
+  dndButton.props.onClick();
+  dndButton.props.onClick();
+  dndButton.props.onClick();
+  assert.equal(dndCalls, 1, '快速连点勿扰时请求未完成前不应并发重入');
+  chatButton.props.onClick();
+  assert.equal(chatCalls, 1, '勿扰进行中不阻塞其它快捷入口');
+  releaseDnd();
+  await new Promise(resolve => setImmediate(resolve));
+  dndButton.props.onClick();
+  assert.equal(dndCalls, 2, '前一次请求完成后应允许继续切换勿扰');
+  releaseDnd();
+  await new Promise(resolve => setImmediate(resolve));
+
   console.log('Edge menu: shortcuts, DPI width, exact fold target, reduced motion, tri-state movement and shared screenshot flow passed');
 } finally {
   for (const name of globals) { if (previous[name] === undefined) delete globalThis[name]; else globalThis[name] = previous[name]; }

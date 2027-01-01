@@ -94,6 +94,9 @@ pub struct PresetAdapter {
     pub native: Option<super::native_protocol::NativeProtocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampling: Option<super::reasoning_profiles::SamplingProfile>,
+    /// Verified native strict json_schema support for this exact (provider_type, endpoint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<bool>,
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq)]

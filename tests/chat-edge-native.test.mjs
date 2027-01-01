@@ -16,7 +16,13 @@ use std::sync::atomic::{AtomicBool,Ordering};
 static DISMISS_CHAT:AtomicBool=AtomicBool::new(false);
 static CAPTURE:AtomicBool=AtomicBool::new(false);
 static DESTROYED:AtomicBool=AtomicBool::new(false);
-mod commands { pub mod desktop_assistant { pub fn screen_capture_in_progress()->bool {crate::CAPTURE.load(std::sync::atomic::Ordering::Acquire)} } }
+static CALL:AtomicBool=AtomicBool::new(false);
+mod webview_lifecycle { pub const MESSAGE_BANNER_LABEL:&str="banner"; }
+mod commands {
+ pub mod desktop_assistant { pub fn screen_capture_in_progress()->bool {crate::CAPTURE.load(std::sync::atomic::Ordering::Acquire)} }
+ pub mod realtime_voice { pub fn phone_in_call()->bool {crate::CALL.load(std::sync::atomic::Ordering::Acquire)} }
+
+}
 struct Position {x:i32,y:i32} struct Size {width:u32,height:u32}
 struct WebviewWindow {x:i32,y:i32,visible:bool,fail:bool}
 impl WebviewWindow {
@@ -26,7 +32,7 @@ impl WebviewWindow {
  fn destroy(&self)->Result<(),()> {DESTROYED.store(true,Ordering::Release);Ok(())}
 }
 struct AppHandle {chat:Option<WebviewWindow>,menu:Option<WebviewWindow>}
-impl AppHandle {fn get_webview_window(&self,label:&str)->Option<&WebviewWindow> {if label=="chat" {self.chat.as_ref()} else {self.menu.as_ref()}}}
+impl AppHandle {fn get_webview_window(&self,label:&str)->Option<&WebviewWindow> {match label {"chat"=>self.chat.as_ref(),"edge_menu"=>self.menu.as_ref(),_=>None}}}
 mod desktop_menu_policy { ${dismissal} }
 ${setPolicy}
 ${body.replace('pub fn outside_pointer_down','fn outside_pointer_down')}
@@ -39,6 +45,8 @@ fn main() {
  }
  outside_pointer_down(&app,-190,100);assert!(!DESTROYED.load(Ordering::Acquire));
  outside_pointer_down(&app,30,100);assert!(!DESTROYED.load(Ordering::Acquire));
+ CALL.store(true,Ordering::Release);outside_pointer_down(&app,400,300);assert!(!DESTROYED.load(Ordering::Acquire));
+ CALL.store(false,Ordering::Release);
  CAPTURE.store(true,Ordering::Release);outside_pointer_down(&app,400,300);assert!(!DESTROYED.load(Ordering::Acquire));
  CAPTURE.store(false,Ordering::Release);app.chat.as_mut().unwrap().fail=true;outside_pointer_down(&app,400,300);assert!(!DESTROYED.load(Ordering::Acquire));
  app.chat.as_mut().unwrap().fail=false;outside_pointer_down(&app,400,300);assert!(DESTROYED.load(Ordering::Acquire));

@@ -14,7 +14,7 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::commands::git::{git_worktree_add, git_worktree_list, git_worktree_remove};
+use crate::utils::git_repository::{git_worktree_add, git_worktree_list, git_worktree_remove};
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,
 };

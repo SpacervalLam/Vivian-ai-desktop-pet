@@ -72,10 +72,20 @@ pub enum ServerEvent {
     SessionFinished = 152,
     SessionFailed = 153,
     UsageResponse = 154,
-    /// ASR 流式识别结果（实测）
-    AsrResult = 451,
+    /// TTS 句段开始（火山端到端实时语音协议）
+    TtsSentenceStart = 350,
+    /// TTS 播报结束
+    TtsEnded = 359,
     /// 对话回合开始（实测）
     DialogRound = 450,
+    /// ASR 流式识别结果（实测）
+    AsrResult = 451,
+    /// ASR 一句话识别结束（Final）
+    AsrEnded = 459,
+    /// AI 文本流式回复片段
+    ChatResponse = 550,
+    /// AI 文本回复结束
+    ChatEnded = 559,
     /// 未知事件
     Unknown = 0,
 }
@@ -90,8 +100,13 @@ impl ServerEvent {
             152 => Self::SessionFinished,
             153 => Self::SessionFailed,
             154 => Self::UsageResponse,
+            350 => Self::TtsSentenceStart,
+            359 => Self::TtsEnded,
             450 => Self::DialogRound,
             451 => Self::AsrResult,
+            459 => Self::AsrEnded,
+            550 => Self::ChatResponse,
+            559 => Self::ChatEnded,
             _ => Self::Unknown,
         }
     }

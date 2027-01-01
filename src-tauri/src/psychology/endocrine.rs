@@ -551,9 +551,16 @@ impl EndocrineState {
         if offline_secs >= 1800.0 {
             self.is_resting = true;
         }
-        // 分段推进（最多 12 小时有效恢复）让耦合项平滑收敛
+        // 按小时分段推进（最多 12 小时有效恢复），推进沿途昼夜钟表时刻，让跨通路耦合与褪黑素平滑收敛
         let capped = offline_secs.min(12.0 * 3600.0);
-        self.tick(persona, relationship_trust, local_hour, capped, 0.7, true);
+        const STEP_SECS: f64 = 3600.0;
+        let num_steps = ((capped / STEP_SECS).ceil() as usize).max(1);
+        let step_dt = capped / num_steps as f64;
+        let start_hour = local_hour - capped / 3600.0;
+        for i in 1..=num_steps {
+            let h = (start_hour + (i as f64) * (step_dt / 3600.0)).rem_euclid(24.0);
+            self.tick(persona, relationship_trust, h, step_dt, 0.7, true);
+        }
         // 离线归来后若已充分恢复且当前并非深夜强褪黑素期，则自然醒来
         if offline_secs >= 1800.0 && !was_resting && self.sleep_pressure() < SLEEP_GATE_ENTER_THRESHOLD {
             self.is_resting = false;

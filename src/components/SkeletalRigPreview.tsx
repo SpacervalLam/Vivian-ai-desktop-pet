@@ -1,5 +1,7 @@
 import { useMemo, useRef } from 'react';
-import { CHIBI_CHARACTER_IDS } from '../chibi/motionRegistry';
+import { CHIBI_CHARACTER_IDS, getMotion, totalDurationMs } from '../chibi/motionRegistry';
+import { CORNER_PHONE } from '../chibi/cornerPhone';
+import { thinkingStages } from '../chibi/stagedThinking';
 import { characterVisuals } from '../characterPackages';
 import { setCharacterId } from '../characterContext';
 import { ChibiPetCanvas, type ChibiPetCanvasHandle } from './ChibiPetCanvas';
@@ -95,9 +97,25 @@ export default function SkeletalRigPreview() {
           {(characterVisuals(character).idleRoutine ?? 'sleep') === 'tend' ? '浇花' : '入睡'}
         </button>
         {([
-          ['happy', '开心'], ['angry', '生气'], ['think', '思考'], ['smug', '得意'],
+          ['happy', '开心'], ['angry', '生气'], ['think', getMotion('think', character)?.label ?? '思考'],
+          ['thinking', '等待回复'], ['smug', '得意'],
           ['busy-loop', '工作'],
         ] as const).map(([motion, label]) => <button key={motion} style={controlButtonStyle} type="button" onClick={() => petRef.current?.playMotion(motion)}>{label}</button>)}
+        {thinkingStages(character) && <>
+          <button style={controlButtonStyle} type="button" onClick={() => petRef.current?.setExpression('thinking')}>
+            持续思考
+          </button>
+          <button style={controlButtonStyle} type="button" onClick={() => petRef.current?.setExpression('talk', 1800)}>
+            模拟收到回复
+          </button>
+        </>}
+        {CORNER_PHONE.map(name => {
+          const spec = getMotion(name, character);
+          return spec?.kind === 'animation' && <button key={name} style={controlButtonStyle} type="button"
+            onClick={() => petRef.current?.setExpression(name, totalDurationMs(spec) * 2)}>
+            {spec.label}
+          </button>;
+        })}
         <button style={controlButtonStyle} type="button" onClick={() => petRef.current?.resetExpression()}>
           回到待机
         </button>

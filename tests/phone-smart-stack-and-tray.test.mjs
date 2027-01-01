@@ -34,6 +34,7 @@ const built = await build({
           contents: `
             export const invoke = (...args) => window.nativeInvoke(...args);
             export const convertFileSrc = (p) => p;
+            export const emitTo = async (target, name, payload) => emit(name, payload);
             export const emit = async (name, payload) => {
               window.nativeCalls.push({ command: 'emit', name, payload });
               if (name === 'config:theme-changed') window.dispatchNative(name, payload);
@@ -196,7 +197,6 @@ try {
             if (command === 'companion_now_playing') return { music: null };
             if (command === 'list_gallery_images') return [];
             if (command === 'get_recognition_status') return false;
-            if (command === 'get_user_avatar_data_url') return null;
             if (command === 'get_avatar_url') return '/icons/vivian.webp';
             return [];
           };

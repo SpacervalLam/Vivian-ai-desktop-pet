@@ -1,3 +1,4 @@
+import { emptyPackageCatalog, speakerModule } from './helpers/rust-fixtures.mjs';
 // Run the production SQLite, relation-state and recall-policy modules without
 // launching Tauri, loading application data or calling any model provider.
 import assert from 'node:assert/strict';
@@ -53,8 +54,10 @@ pub mod utils {
  #[path="${source('utils/sqlite')}"]pub mod sqlite;
  #[path="${source('utils/fs')}"]pub mod fs;
 }
+pub mod character_packages { ${emptyPackageCatalog} }
+${speakerModule()}
 pub mod memory {pub use crate::types;}
-${['types','kinds','provenance','tokenize','recall_policy','ongoing_tasks','search_index','entry_store'].map(name => `#[path="${source(`memory/${name}`)}"]pub mod ${name};`).join('\n')}
+${['types','kinds','provenance','companion_policy','tokenize','recall_policy','ongoing_tasks','search_index','entry_store'].map(name => `#[path="${source(`memory/${name}`)}"]pub mod ${name};`).join('\n')}
 pub use entry_store::relation_state;
 #[cfg(test)]mod manager_probe {
  use std::{sync::Arc,collections::HashMap};

@@ -1,12 +1,11 @@
 //! 配置命令 - 读取、修改、保存与重载配置
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::config::manager::WorkModelProfile;
 use crate::state::AppState;
@@ -71,25 +70,20 @@ pub fn get_all_config(state: State<'_, Arc<AppState>>) -> Result<Value, String> 
 
 /// 保存配置到磁盘
 #[tauri::command]
-pub fn save_config(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+pub fn save_config(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let config = state.config.read();
     config.save().map_err(err_str)?;
     drop(config);
-    if !crate::commands::apartment::enabled(state.inner()) {
-        if let Some(room) = app.get_webview_window(crate::commands::apartment_host::ROOM_WINDOW_LABEL) {
-            let _ = room.close();
-        }
-    }
-    let _ = app.emit("apartment:status-changed", ());
     // 配置已变更，热重载全局 HTTP 客户端的代理设置（影响天气/Edge TTS/URL 抓取等境外请求）
     let pc = crate::network::proxy::ProxyConfig::from_app_config(
         &state.config.read().get_all(),
     );
     crate::network::http_client::reload_global_client(pc);
     // Refresh per-side switches, cache settings, timeouts, budgets and access level.
-    let tools = state.config.read().get_all().tools;
-    state.tool_system.apply_config(&tools);
-    crate::tools::sandbox_env::install(state.config.read().get_all().sandbox);
+    let current_cfg = state.config.read().get_all();
+    state.tool_system.apply_config(&current_cfg.tools);
+    crate::tools::sandbox_env::install(current_cfg.sandbox.clone());
+    crate::brain::work_sessions::sync_all_session_context_windows(&current_cfg);
     // 远程访问配置可能已变更（启用开关 / 端口），同步服务器状态。
     // 若应用尚未完成初始化（含种子记忆注入与语料嵌入预加载），先不启动远程 HTTP 服务，
     // 待 lib.rs 在初始化完成后统一调用 sync_remote_server 开放 API。
@@ -107,10 +101,11 @@ pub fn save_config(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<()
 pub fn reload_config(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let config = state.config.read();
     config.reload().map_err(err_str)?;
-    let tools = config.get_all().tools;
+    let current_cfg = config.get_all();
     drop(config);
-    state.tool_system.apply_config(&tools);
-    crate::tools::sandbox_env::install(state.config.read().get_all().sandbox);
+    state.tool_system.apply_config(&current_cfg.tools);
+    crate::tools::sandbox_env::install(current_cfg.sandbox.clone());
+    crate::brain::work_sessions::sync_all_session_context_windows(&current_cfg);
     Ok(())
 }
 
@@ -355,33 +350,7 @@ pub fn clear_api_quota_alerts(app: AppHandle) -> Vec<crate::providers::quota_ale
 
 // ===== 用户自定义头像 =====
 
-/// 根据文件头部魔数检测实际图片格式，返回 MIME 类型。
-/// 比扩展名更可靠：用户上传的 `.png` 文件可能实际是 JPEG。
-pub(crate) fn detect_image_mime(bytes: &[u8]) -> &'static str {
-    if bytes.len() >= 8 {
-        // PNG: 89 50 4E 47 0D 0A 1A 0A
-        if bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
-            return "image/png";
-        }
-        // JPEG: FF D8 FF
-        if bytes[0..3] == [0xFF, 0xD8, 0xFF] {
-            return "image/jpeg";
-        }
-        // GIF: 47 49 46 38 ("GIF8")
-        if bytes[0..4] == [0x47, 0x49, 0x46, 0x38] {
-            return "image/gif";
-        }
-        // WebP: RIFF....WEBP
-        if bytes[0..4] == [0x52, 0x49, 0x46, 0x46] && bytes[8..12] == [0x57, 0x45, 0x42, 0x50] {
-            return "image/webp";
-        }
-        // BMP: 42 4D ("BM")
-        if bytes[0..2] == [0x42, 0x4D] {
-            return "image/bmp";
-        }
-    }
-    "image/png"
-}
+use crate::utils::image_mime::detect_image_mime;
 
 /// 读取任意图片文件并返回 data URL（base64 编码）
 ///
@@ -396,82 +365,6 @@ pub(crate) fn image_to_data_url(path: &std::path::Path) -> Result<Option<String>
     let mime = detect_image_mime(&bytes);
     let b64 = STANDARD.encode(&bytes);
     Ok(Some(format!("data:{};base64,{}", mime, b64)))
-}
-
-/// 读取头像文件并返回 data URL（base64 编码）
-fn avatar_to_data_url(path: &PathBuf) -> Result<Option<String>, String> {
-    image_to_data_url(path)
-}
-
-/// 保存用户自定义头像
-///
-/// 将用户选择的图片文件复制到用户数据目录下作为 avatar，并写入配置。
-/// 返回 base64 data URL 供前端立即渲染（避免 fs scope 限制）。
-#[tauri::command]
-pub async fn save_user_avatar(
-    state: State<'_, Arc<AppState>>,
-    source_path: String,
-) -> Result<Option<String>, String> {
-    let src = PathBuf::from(&source_path);
-    let ext = src
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png")
-        .to_lowercase();
-    let data_dir = crate::utils::path::get_user_data_dir();
-    crate::utils::path::ensure_dir(&data_dir).map_err(|e| format!("创建数据目录失败: {}", e))?;
-    let dest = data_dir.join(format!("avatar.{}", ext));
-
-    // 复制文件（覆盖旧头像）；源文件不存在时直接返回友好错误
-    std::fs::copy(&src, &dest).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "源文件不存在".to_string()
-        } else {
-            format!("复制头像文件失败: {}", e)
-        }
-    })?;
-
-    // 删除其他扩展名的旧头像，避免残留；失败仅 warn 不阻塞主流程
-    for old_ext in &["png", "jpg", "jpeg", "gif", "webp", "bmp"] {
-        if *old_ext != ext {
-            let old = data_dir.join(format!("avatar.{}", old_ext));
-            if let Err(e) = std::fs::remove_file(&old) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!("[save_user_avatar] 删除旧头像失败 {:?}: {}", old, e);
-                }
-            }
-        }
-    }
-
-    let rel_path = format!("avatar.{}", ext);
-    // 写入配置
-    {
-        let config = state.config.read();
-        config
-            .set_no_save("base.user_avatar_path", serde_json::json!(rel_path))
-            .map_err(|e| e.to_string())?;
-        config.save().map_err(|e| e.to_string())?;
-    }
-
-    avatar_to_data_url(&dest)
-}
-
-/// 读取当前用户头像的 data URL（启动时加载用）
-#[tauri::command]
-pub async fn get_user_avatar_data_url(
-    state: State<'_, Arc<AppState>>,
-) -> Result<Option<String>, String> {
-    let rel_path: Option<String> = {
-        let config = state.config.read();
-        config.get_typed("base.user_avatar_path", None)
-    };
-    let rel = match rel_path {
-        Some(p) if !p.is_empty() => p,
-        _ => return Ok(None),
-    };
-    let data_dir = crate::utils::path::get_user_data_dir();
-    let path = data_dir.join(&rel);
-    avatar_to_data_url(&path)
 }
 
 /// 读取已保存的图片文件并返回 data URL
@@ -531,26 +424,6 @@ pub async fn get_audio_data_url(audio_path: String) -> Result<Option<String>, St
     Ok(Some(format!("data:{};base64,{}", mime, b64)))
 }
 
-/// 清除用户自定义头像（删除文件 + 清空配置）
-#[tauri::command]
-pub async fn clear_user_avatar(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let data_dir = crate::utils::path::get_user_data_dir();
-    for ext in &["png", "jpg", "jpeg", "gif", "webp", "bmp"] {
-        let p = data_dir.join(format!("avatar.{}", ext));
-        if let Err(e) = std::fs::remove_file(&p) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!("[clear_user_avatar] 删除头像失败 {:?}: {}", p, e);
-            }
-        }
-    }
-    let config = state.config.read();
-    config
-        .set_no_save("base.user_avatar_path", serde_json::json!(null))
-        .map_err(|e| e.to_string())?;
-    config.save().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 /// 获取设置目录（三层元数据：基础/进阶/专家）
 #[tauri::command]
 pub fn get_settings_catalog() -> Result<Vec<crate::config::SettingEntry>, String> {
@@ -600,6 +473,9 @@ pub fn select_work_model(
         .set_no_save("active_work_model", json!(model_id))
         .map_err(err_str)?;
     config.save().map_err(err_str)?;
+    let updated_cfg = config.get_all();
+    drop(config);
+    crate::brain::work_sessions::sync_all_session_context_windows(&updated_cfg);
     Ok(())
 }
 
@@ -614,5 +490,8 @@ pub fn clear_work_model(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         .set_no_save("active_work_model", json!(null))
         .map_err(err_str)?;
     config.save().map_err(err_str)?;
+    let updated_cfg = config.get_all();
+    drop(config);
+    crate::brain::work_sessions::sync_all_session_context_windows(&updated_cfg);
     Ok(())
 }

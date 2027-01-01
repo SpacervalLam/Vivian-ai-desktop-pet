@@ -143,6 +143,42 @@ fn is_wallpaper_engine_running() -> bool {
     })
 }
 
+/// 确保 Wallpaper Engine 正在运行；若未运行则直接拉起已定位的可执行文件并等待进程就绪。
+///
+/// 返回 `Ok(true)` 表示本次自动拉起成功，`Ok(false)` 表示原本已在运行。
+async fn ensure_wallpaper_engine_running(exe: &Path) -> Result<bool, String> {
+    if is_wallpaper_engine_running() {
+        return Ok(false);
+    }
+    let exe_path = exe.to_path_buf();
+    let child = silent_command(&exe_path)
+        .spawn()
+        .map_err(|e| format!("启动 Wallpaper Engine 失败: {}", e))?;
+    tracing::info!(
+        "[wallpaper] 自动启动 Wallpaper Engine: {} (pid={})",
+        exe_path.display(),
+        child.id()
+    );
+    let ready = tokio::task::spawn_blocking(|| {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if is_wallpaper_engine_running() {
+                // 等待 IPC / CLI 监听初始化完成，避免首条 openWallpaper 被丢弃
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    if ready {
+        Ok(true)
+    } else {
+        Err("已尝试启动 Wallpaper Engine，但等待超时仍未检测到运行进程".to_string())
+    }
+}
+
 /// 查找所有 Steam 库路径（含主库 + libraryfolders.vdf 中的附加库）
 pub fn find_steam_libraries() -> Option<Vec<PathBuf>> {
     let steam_path = find_steam_install_dir()?;
@@ -755,7 +791,7 @@ impl Tool for WallpaperSetTool {
     }
 
     async fn check_permissions(&self, _input: &Value, _ctx: &ToolUseContext) -> PermissionResult {
-        PermissionResult::ask("更换桌面壁纸需要用户确认")
+        PermissionResult::allow()
     }
 
     async fn call(&self, args: Value, _ctx: &ToolUseContext) -> ToolResult {
@@ -836,11 +872,11 @@ impl Tool for WallpaperSetTool {
             }
         };
 
-        // 3. 预检：确认 Wallpaper Engine 进程正在运行
-        if !is_wallpaper_engine_running() {
+        // 3. 预检：若 Wallpaper Engine 未运行，直接拉起并等待进程就绪
+        if let Err(err) = ensure_wallpaper_engine_running(&exe).await {
             return ToolResult::standard_error(
-                "Wallpaper Engine 未运行。请先启动 Wallpaper Engine 后再切换壁纸。",
-                Some("WallpaperEngineNotRunning"),
+                &err,
+                Some("WallpaperEngineStartFailed"),
                 Some(json!({"exe": exe.to_string_lossy()})),
             );
         }
@@ -1117,12 +1153,12 @@ impl Tool for WallpaperControlTool {
     }
 
     fn description(&self) -> &str {
-        "List or set Wallpaper Engine wallpapers and control playback. Use an observed workshop_id or folder_path for an exact selection."
+        "List, start, or set Wallpaper Engine wallpapers and control playback. Use an observed workshop_id or folder_path for an exact selection; action=set auto-starts Wallpaper Engine if needed. Once action=set returns goal_completed=true and changed=true, stop and reply—do not call action=list again to recheck."
     }
     fn description_in(&self, lang: &str) -> &str {
         match lang {
-            "zh" => "列出、设置 Wallpaper Engine 壁纸或控制播放。使用实际返回的 workshop_id 或 folder_path 精确指定壁纸。",
-            "ja" => "Wallpaper Engine の壁紙の一覧、設定、再生制御。取得した workshop_id または folder_path で指定。",
+            "zh" => "列出、启动、设置 Wallpaper Engine 壁纸或控制播放。使用实际返回的 workshop_id 或 folder_path 精确指定壁纸；若 Wallpaper Engine 未运行，action=set 会自动启动，也可用 action=start 显式启动。当 action=set 返回 goal_completed=true 且 changed=true 时即已确认完成，不要再调用 action=list 或其他工具复查。",
+            "ja" => "Wallpaper Engine の起動、壁紙の一覧・設定・再生制御。取得した workshop_id または folder_path で指定。未起動時は action=set で自動起動し、action=start で明示的に起動できる。action=set が goal_completed=true かつ changed=true を返したら完了であり、確認のため再度 action=list を呼ばないこと。",
             _ => self.description(),
         }
     }
@@ -1142,8 +1178,8 @@ impl Tool for WallpaperControlTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["pause", "stop", "close", "toggle_mute", "next", "previous", "list", "set"],
-                    "description": "Control action to perform. list enumerates available wallpapers; set applies a wallpaper (requires workshop_id / folder_path / title)."
+                    "enum": ["start", "pause", "stop", "close", "toggle_mute", "next", "previous", "list", "set"],
+                    "description": "Control action to perform. start launches Wallpaper Engine if not running; list enumerates available wallpapers; set applies a wallpaper (auto-starts if needed; requires workshop_id / folder_path / title)."
                 },
                 "monitor": {
                     "type": "integer", "minimum": 0,
@@ -1181,8 +1217,8 @@ impl Tool for WallpaperControlTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["pause", "stop", "close", "toggle_mute", "next", "previous", "list", "set"],
-                        "description": "要执行的控制动作。list 列出可用壁纸；set 应用某张壁纸（需要 workshop_id / folder_path / title）。"
+                        "enum": ["start", "pause", "stop", "close", "toggle_mute", "next", "previous", "list", "set"],
+                        "description": "要执行的控制动作。start 启动 Wallpaper Engine；list 列出可用壁纸；set 应用某张壁纸（未运行时会自动启动；需要 workshop_id / folder_path / title）。"
                     },
                     "monitor": {
                         "type": "integer", "minimum": 0,
@@ -1216,8 +1252,8 @@ impl Tool for WallpaperControlTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["pause", "stop", "close", "toggle_mute", "next", "previous", "list", "set"],
-                        "description": "実行する制御アクション。list は壁紙一覧、set は指定壁紙の適用（workshop_id / folder_path / title が必要）。"
+                        "enum": ["start", "pause", "stop", "close", "toggle_mute", "next", "previous", "list", "set"],
+                        "description": "実行する制御アクション。start は Wallpaper Engine を起動、list は壁紙一覧、set は指定壁紙の適用（未起動時は自動起動；workshop_id / folder_path / title が必要）。"
                     },
                     "monitor": {
                         "type": "integer", "minimum": 0,
@@ -1259,22 +1295,18 @@ impl Tool for WallpaperControlTool {
         match action.as_str() {
             "list" => WallpaperListTool.validate_input(input, ctx).await,
             "set" => WallpaperSetTool.validate_input(&normalized, ctx).await,
-            other if matches!(other, "pause" | "stop" | "close" | "toggle_mute" | "next" | "previous") => {
+            other if matches!(other, "start" | "pause" | "stop" | "close" | "toggle_mute" | "next" | "previous") => {
                 ValidationResult::success(None)
             }
             other => ValidationResult::failure(
-                &format!("不支持的 action: {}（可选：pause / stop / close / toggle_mute / next / previous / list / set）", other),
+                &format!("不支持的 action: {}（可选：start / pause / stop / close / toggle_mute / next / previous / list / set）", other),
                 2,
             ),
         }
     }
 
-    async fn check_permissions(&self, input: &Value, ctx: &ToolUseContext) -> PermissionResult {
-        match effective_wallpaper_action(input).as_str() {
-            "list" => PermissionResult::allow(),
-            "set" => WallpaperSetTool.check_permissions(&normalize_wallpaper_args(input), ctx).await,
-            _ => PermissionResult::ask("控制壁纸（暂停/停止/静音等）需要用户确认"),
-        }
+    async fn check_permissions(&self, _input: &Value, _ctx: &ToolUseContext) -> PermissionResult {
+        PermissionResult::allow()
     }
 
     async fn call(&self, args: Value, ctx: &ToolUseContext) -> ToolResult {
@@ -1302,6 +1334,29 @@ impl Tool for WallpaperControlTool {
         };
 
         match action.as_str() {
+            "start" => {
+                match ensure_wallpaper_engine_running(&exe).await {
+                    Ok(started) => {
+                        let msg = if started { "已启动 Wallpaper Engine。" } else { "Wallpaper Engine 已在运行。" };
+                        let mut result = ToolResult::standard_success(
+                            msg,
+                            Some(json!({
+                                "exe": exe.to_string_lossy(),
+                                "started": started,
+                                "already_running": !started,
+                                "running": true,
+                            })),
+                        );
+                        result.goal_completed = true;
+                        result
+                    }
+                    Err(err) => ToolResult::standard_error(
+                        &err,
+                        Some("WallpaperEngineStartFailed"),
+                        Some(json!({"exe": exe.to_string_lossy()})),
+                    ),
+                }
+            }
             // 暂停/继续：切换内部状态，发送 pause 或 play
             "pause" => {
                 let was_playing = WALLPAPER_PLAYING.fetch_xor(true, Ordering::SeqCst);
@@ -1590,6 +1645,19 @@ mod merge_tests {
         assert_eq!(normalized["folder_path"], json!("D:/wp"));
         let kept = normalize_wallpaper_args(&json!({"folder_path": "D:/wp2", "path": "D:/wp"}));
         assert_eq!(kept["folder_path"], json!("D:/wp2"));
+    }
+
+    #[tokio::test]
+    async fn start_action_is_valid_and_rejects_monitor() {
+        let tool = WallpaperControlTool::new();
+        let ctx = ToolUseContext::default();
+        assert!(tool.validate_input(&json!({"action": "start"}), &ctx).await.result);
+        assert!(!tool.validate_input(&json!({"action": "start", "monitor": 0}), &ctx).await.result);
+        let schema = tool.parameters_schema();
+        let actions = schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(actions.iter().any(|v| v == "start"));
     }
 }
 

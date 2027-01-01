@@ -106,10 +106,38 @@ impl HookJudge {
             return Ok(0);
         }
 
-        // 读取所有含未闭环 hooks 的记忆
-        let candidates = memory.get_memories_with_open_hooks();
+        // 读取所有含未闭环 hooks 的记忆，先做词法相关性 + 时效预筛并限制单轮上限，
+        // 避免大量 open_hooks 每轮串行触发数十次 LLM 调用。
+        let mut candidates = memory.get_memories_with_open_hooks();
         if candidates.is_empty() {
             return Ok(0);
+        }
+
+        const MAX_HOOK_ITEMS_PER_TURN: usize = 5;
+        if candidates.len() > MAX_HOOK_ITEMS_PER_TURN {
+            let dialog_tokens: std::collections::HashSet<String> =
+                super::retriever::tokenize(recent_dialog).into_iter().collect();
+            candidates.sort_by(|a, b| {
+                let score = |item: &MemoryItem| -> (usize, f64) {
+                    let mut text = item.content.clone();
+                    for h in &item.open_hooks {
+                        if h.is_open() {
+                            text.push(' ');
+                            text.push_str(&h.condition);
+                        }
+                    }
+                    let overlap = super::retriever::tokenize(&text)
+                        .into_iter()
+                        .filter(|t| t.chars().count() >= 2 && dialog_tokens.contains(t))
+                        .count();
+                    (overlap, item.timestamp)
+                };
+                let sa = score(a);
+                let sb = score(b);
+                sb.0.cmp(&sa.0)
+                    .then_with(|| sb.1.partial_cmp(&sa.1).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            candidates.truncate(MAX_HOOK_ITEMS_PER_TURN);
         }
 
         let mut total_closed = 0usize;

@@ -242,7 +242,9 @@ pub fn add_entry(char_id: &str, mut entry: DiaryEntry) -> VivianResult<DiaryEntr
     if entry.id.is_empty() {
         entry.id = uuid::Uuid::new_v4().to_string()[..8].to_string();
     }
-    entry.created_at = chrono::Local::now().timestamp();
+    if entry.created_at <= 0 {
+        entry.created_at = chrono::Local::now().timestamp();
+    }
 
     // 同一天已存在则替换，避免重复落盘
     if let Some(existing) = file_data.entries.iter_mut().find(|e| e.date == entry.date) {
@@ -368,16 +370,15 @@ pub async fn should_trigger(brain: &Brain) -> (bool, String) {
 /// 检测从上次日记日期到昨天
 /// 的断层，异步补记遗漏日记。
 pub async fn check_missed_diaries_on_startup(brain: &Brain) -> VivianResult<()> {
-    let last_entry = match get_latest_entry(&brain.char_id)? {
-        Some(e) => e,
-        None => return Ok(()),
-    };
-
-    let last_date = match chrono::NaiveDate::parse_from_str(&last_entry.date, "%Y-%m-%d") {
-        Ok(d) => d,
-        Err(_) => return Ok(()),
-    };
     let yesterday = chrono::Local::now().date_naive() - chrono::Duration::days(1);
+    let last_date = match get_latest_entry(&brain.char_id)? {
+        Some(e) => match chrono::NaiveDate::parse_from_str(&e.date, "%Y-%m-%d") {
+            Ok(d) => d,
+            Err(_) => return Ok(()),
+        },
+        // 尚无历史日记时也检查昨天是否有足够素材，避免首日未到 20:00 关机就永久丢掉第一篇日记
+        None => yesterday - chrono::Duration::days(1),
+    };
 
     if last_date < yesterday {
         tracing::warn!(

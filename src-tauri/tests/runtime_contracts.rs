@@ -1,5 +1,15 @@
 //! Test the application's actual portable modules without starting Tauri or accessing user data.
 #![allow(dead_code)]
+#[path = "../src/generation.rs"]
+mod generation;
+#[path = "../src/proactive/focus.rs"]
+mod focus;
+#[path = "../src/speech/call_audio.rs"]
+mod call_audio;
+#[path = "../src/speech/call_transcript.rs"]
+mod call_transcript;
+#[path = "../src/utils/image_mime.rs"]
+mod image_mime;
 #[path = "../src/brain/coding_input_queue.rs"]
 pub mod coding_input_queue;
 #[path = "../src/utils/git_changes.rs"]
@@ -30,6 +40,11 @@ pub mod coding_event_log;
 pub mod drag_motion;
 #[path = "../src/brain/coding_compaction.rs"]
 pub mod coding_compaction;
+#[path = "../src/tools/surface.rs"]
+pub mod surface;
+pub mod tools {
+    pub use crate::surface;
+}
 #[path = "../src/brain/work_harness.rs"]
 pub mod work_harness;
 #[path = "../src/brain/work_memory_cache.rs"]
@@ -148,17 +163,37 @@ pub mod character_packages {
     #[derive(Clone)]
     pub struct CharacterPackage {
         pub id: String,
+        pub name: String,
     }
     #[allow(dead_code)]
     pub fn active() -> Vec<CharacterPackage> {
         Vec::new()
     }
     #[allow(dead_code)]
-    pub fn text(_id: &str, _file: &str) -> &'static str {
-        ""
+    pub fn text(_id: &str, _file: &str) -> std::sync::Arc<str> {
+        "".into()
     }
     pub fn contains(id: &str) -> bool {
         matches!(id, "vivian" | "nana")
+    }
+}
+
+pub mod cross_character {
+    // The portable memory policy only needs the utterance, without the desktop speaker tag.
+    pub fn parse_any_speaker_prefix(text: &str) -> (String, Option<String>, Option<String>) {
+        let plain = text.strip_prefix('[').and_then(|s| s.split_once(']'))
+            .filter(|(tag, _)| tag.contains(" say to ") || tag.contains(" says to "))
+            .map_or(text, |(_, body)| body.trim_start());
+        (plain.into(), None, None)
+    }
+
+    /// Mirrors the real display-name fallback; no packages are active in contract tests.
+    pub fn display_name(id: &str) -> String {
+        let mut chars = id.chars();
+        match chars.next() {
+            None => String::new(),
+            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        }
     }
 }
 
@@ -176,14 +211,17 @@ pub mod visual_evidence;
 #[path = "../src/desktop_menu_policy.rs"]
 pub mod desktop_menu_policy;
 
-#[path = "../src/memory/provenance.rs"]
-pub mod memory_provenance;
+#[path = "../src/memory"]
+pub mod memory {
+    pub mod companion_policy;
+    pub mod kinds;
+    pub mod provenance;
+    pub mod types;
+}
+pub use memory::{kinds as memory_kinds, provenance as memory_provenance, types};
 
-#[path = "../src/memory/types.rs"]
-pub mod types;
-#[path = "../src/memory/kinds.rs"]
-pub mod memory_kinds;
-
+#[path = "../src/dialogue/voice_patch.rs"]
+mod voice_patch;
 #[path = "../src/dialogue/jsonl_index.rs"]
 pub mod jsonl_index;
 #[path = "../src/memory/extraction_queue.rs"]

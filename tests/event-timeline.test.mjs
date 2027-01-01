@@ -1,3 +1,4 @@
+import { rustFunction } from './helpers/rust-fixtures.mjs';
 // Real ledger, SQLite persistence and recall policies; no desktop or model calls.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -36,6 +37,8 @@ pub mod async_runtime {pub fn spawn<F:std::future::Future+Send+'static>(f:F)->to
 }}
 pub use vivian_storage_contracts::error;
 pub mod utils {
+ #[path="${source('utils/prompt_time.rs')}"] pub mod prompt_time;
+ pub use crate::pipeline::prompt_modules::normalize_lang;
  pub use vivian_storage_contracts::utils::sqlite;
  pub mod path {pub fn get_companion_shared_dir()->std::path::PathBuf {
   static ROOT:std::sync::OnceLock<tempfile::TempDir>=std::sync::OnceLock::new();
@@ -48,7 +51,7 @@ pub mod providers {
 }
 pub mod types {pub mod response {pub struct ChatMessage;impl ChatMessage{pub fn user(_:impl Into<String>)->Self{Self}}}}
 pub mod pipeline {pub mod prompt_modules {
- pub fn normalize_lang(lang:&str)->&'static str{match lang{"en"=>"en","ja"=>"ja",_=>"zh"}}
+ ${rustFunction('utils/mod', 'normalize_lang')}
  pub fn section_heading(_:&str,_:&str)->String{"最近环境事件".into()}
 }}
 pub mod i18n{pub fn get_language()->String{"zh".into()}}

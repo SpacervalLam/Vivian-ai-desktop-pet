@@ -37,10 +37,10 @@ try{
  let tree=render();assert.match(stage(tree).props.className,/pose-idle/);
  const eventEffect=effects.find(fn=>fn.toString().includes('tts:started'));assert.ok(eventEffect);const cleanup=eventEffect();await flush();
  speechStore.currentBubble='主动想和你说一句话';tree=render();assert.match(stage(tree).props.className,/pose-talk/);
- // 原生动作清单命中时用预烤动图渲染（背景位移归零）；未命中才回退到图集格位。
+ // 原生动作清单命中时用预烤动图渲染；未命中时退回静态/首帧，不再依赖已移除的静态图集格位。
  const talkNative=find(tree,n=>n.props?.className==='chibi-pet-native');
  if(talkNative) assert.match(talkNative.props.src,/nana-talk-animated/,'spoken pose must use the talk clip');
- else assert.equal(sprite(tree).props.style.backgroundPosition,'50% 100%','use actual talk atlas cell, not the stale idle/animation frame');
+ else assert.equal(sprite(tree).props.style.backgroundPosition,'0% 0%','atlas-free fallback starts at frame origin');
  speechStore.currentBubble=null;send('tts:started',{character_id:'vivian'});tree=render();assert.doesNotMatch(stage(tree).props.className,/pose-talk/,'other character audio is isolated');
  send('tts:started',{character_id:'nana'});tree=render();assert.match(stage(tree).props.className,/pose-talk/);
  send('chat:done',{character_id:'nana',stream_id:'finished-text'});await flush();tree=render();assert.match(stage(tree).props.className,/pose-talk/,'generation done/emotion cannot end active spoken audio');
@@ -70,7 +70,7 @@ try{
  send('cross:start',{stream_id:'pair-5',speaker_id:'vivian',listener_id:'nana'});const watchdog=[...timers.values()].find(timer=>timer.ms===180000);assert.ok(watchdog);watchdog.fn();tree=render();assert.match(stage(tree).props.className,/pose-idle/,'missing terminal event cannot leave listening forever');
  handle.resetExpression();globalThis.__speechPet.airborne=true;
  tree=render();assert.match(stage(tree).props.className,/pose-drag/,'frontend inertia keeps the floating atlas pose');
- assert.equal(sprite(tree).props.style.backgroundPosition,'100% 0%','inertia uses the third atlas cell');
+ assert.equal(sprite(tree).props.style.backgroundPosition,'0% 0%','atlas-free inertia uses frame origin');
  handle.setExpression('dizzy',1800);
  tree=render();assert.match(stage(tree).props.className,/pose-dizzy/,'ceiling dizziness remains visible while airborne');
  send('tts:started',{character_id:'nana'});tree=render();assert.match(stage(tree).props.className,/pose-dizzy/,'spoken collision reaction cannot replace dizzy with talk');
@@ -80,12 +80,12 @@ try{
  tree=render();assert.doesNotMatch(stage(tree).props.className,/pose-drag/,'other character flings are isolated');
  send('drag:fling',{character_id:'nana',generation:1,active:true});
  tree=render();assert.match(stage(tree).props.className,/pose-drag/,'backend inertia keeps the floating pose without desktop physics');
- assert.equal(sprite(tree).props.style.backgroundPosition,'100% 0%');
- assert.match(sprite(tree).props.style.backgroundImage,/nana-atlas\.webp/,'inertial floating uses the static atlas');
+ assert.equal(sprite(tree).props.style.backgroundPosition,'0% 0%');
+ assert.match(sprite(tree).props.style.backgroundImage,/nana-drag-animated\.webp/,'inertial floating uses the drag clip');
  send('tts:started',{character_id:'nana'});tree=render();assert.match(stage(tree).props.className,/pose-drag/,'speech cannot replace inertial floating');
  send('chat:waiting',{character_id:'nana',stream_id:'fling-wait'});
  handle.setExpression('dizzy',1800);tree=render();assert.match(stage(tree).props.className,/pose-dizzy/,'collision dizziness overrides floating even while waiting for a reply');
- assert.equal(sprite(tree).props.style.backgroundPosition,'0% 100%','dizzy uses its own atlas cell');
+ assert.equal(sprite(tree).props.style.backgroundPosition,'0% 0%','dizzy uses frame origin without static atlas');
  send('chat:error',{character_id:'nana',stream_id:'fling-wait'});handle.resetExpression();
  tree=render();assert.match(stage(tree).props.className,/pose-drag/,'after dizziness clears an ongoing flight resumes floating');
  send('drag:fling',{character_id:'nana',generation:2,active:true});

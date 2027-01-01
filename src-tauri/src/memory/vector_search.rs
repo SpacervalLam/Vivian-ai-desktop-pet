@@ -34,8 +34,51 @@ pub const INDEX_IMPORTANCE_THRESHOLD: f64 = 0.7;
 #[cfg(target_arch = "x86_64")]
 const VEC0_DLL: &[u8] = include_bytes!("../../vendor/sqlite-vec/vec0.dll");
 
-/// 全局 vec0.dll 释放路径(进程级单例,避免重复释放)
-static VEC0_DLL_PATH: OnceCell<PathBuf> = OnceCell::new();
+/// Keep the verified file open until the process exits. Windows must not
+/// replace the DLL between checking it and opening another SQLite connection.
+struct VecExtension {
+    path: PathBuf,
+    _guard: std::fs::File,
+}
+
+static VEC_EXTENSION: OnceCell<VecExtension> = OnceCell::new();
+
+fn prepare_vec_extension(cache: &Path, embedded: &[u8]) -> std::io::Result<VecExtension> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Error, ErrorKind, Read};
+
+    let version = format!("{:x}", Sha256::digest(embedded));
+    let path = cache.join(version).join("vec0.dll");
+    let open = || -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        let file = options.open(&path)?;
+        let mut contents = Vec::with_capacity(embedded.len());
+        (&file).take(embedded.len() as u64 + 1).read_to_end(&mut contents)?;
+        if contents != embedded {
+            return Err(Error::new(ErrorKind::InvalidData, "sqlite-vec 缓存与内置文件不一致"));
+        }
+        Ok(file)
+    };
+    let guard = match open() {
+        Ok(guard) => guard,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => {
+            // Another process can publish and lock the same version concurrently.
+            let written = crate::utils::fs::atomic_write(&path, embedded);
+            match open() {
+                Ok(guard) => guard,
+                Err(error) => return Err(written.err().unwrap_or(error)),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(VecExtension { path, _guard: guard })
+}
 
 /// 持久化结构:元数据行
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,16 +223,35 @@ impl MemoryVectorStore {
                 // 旧库升级：补齐 model 列
                 Self::ensure_model_column(&conn)?;
                 let create_vec_sql = format!(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS vec_memory USING vec0(embedding float[{}], doc_id text);",
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS vec_memory USING vec0(embedding float[{}] distance_metric=cosine, doc_id text);",
                     dimension
                 );
-                conn.execute_batch(&create_vec_sql)
-                    .map_err(|e| VivianError::Memory(format!("创建 vec0 虚拟表失败: {e}")))?;
+                let stored_metric = Self::get_stored_metric(&conn)?;
+                let existing_vec_sql: Option<String> = conn
+                    .query_row(
+                        "SELECT sql FROM sqlite_master WHERE type='table' AND name='vec_memory'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .ok();
+                let needs_metric_migration = !needs_rebuild
+                    && existing_vec_sql
+                        .as_deref()
+                        .map(|sql| !sql.to_ascii_lowercase().contains("distance_metric=cosine"))
+                        .unwrap_or(false)
+                    && stored_metric.as_deref() != Some("cosine");
+
+                if needs_metric_migration {
+                    Self::migrate_vec_memory_to_cosine(&conn, dimension)?;
+                } else {
+                    conn.execute_batch(&create_vec_sql)
+                        .map_err(|e| VivianError::Memory(format!("创建 vec0 虚拟表失败: {e}")))?;
+                }
                 (None, String::new())
             }
         };
 
-        // 存储当前维度和模型名
+        // 存储当前维度、模型名与距离度量
         conn.execute(
             "INSERT OR REPLACE INTO vector_meta(key, value) VALUES('dimension', ?1)",
             [dimension.to_string()],
@@ -200,6 +262,11 @@ impl MemoryVectorStore {
             [model_name.to_string()],
         )
         .map_err(|e| VivianError::Memory(format!("存储模型名失败: {e}")))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO vector_meta(key, value) VALUES('metric', 'cosine')",
+            [],
+        )
+        .map_err(|e| VivianError::Memory(format!("存储距离度量失败: {e}")))?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -210,32 +277,21 @@ impl MemoryVectorStore {
         })
     }
 
-    /// 加载 sqlite-vec 扩展(释放 vec0.dll 到临时目录后加载)
+    #[cfg(not(target_arch = "x86_64"))]
+    fn load_vec_extension(_conn: &Connection) -> VivianResult<()> {
+        Err(VivianError::Memory("未提供适用于此架构的内置 sqlite-vec 扩展".into()))
+    }
+
+    #[cfg(target_arch = "x86_64")]
     fn load_vec_extension(conn: &Connection) -> VivianResult<()> {
-        let dll_path = VEC0_DLL_PATH
-            .get_or_try_init(|| -> VivianResult<PathBuf> {
-                let temp_dir = std::env::temp_dir().join("vivian_vec0");
-                std::fs::create_dir_all(&temp_dir)
-                    .map_err(|e| VivianError::Memory(format!("创建临时目录失败: {e}")))?;
-                let dll_path = temp_dir.join("vec0.dll");
-                if !dll_path.exists() || dll_path.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
-                    std::fs::write(&dll_path, VEC0_DLL)
-                        .map_err(|e| VivianError::Memory(format!("释放 vec0.dll 失败: {e}")))?;
-                    tracing::info!("[sqlite-vec] vec0.dll 释放到 {:?}", dll_path);
-                }
-                Ok(dll_path)
-            })?
-            .clone();
+        let extension = VEC_EXTENSION.get_or_try_init(|| {
+            prepare_vec_extension(&std::env::temp_dir().join("vivian_vec0"), VEC0_DLL)
+                .map_err(|e| VivianError::Memory(format!("准备 vec0.dll 失败: {e}")))
+        })?;
 
-        // rusqlite 的 load_extension 接受不带扩展名的路径
-        // 安全性:vec0.dll 来自 sqlite-vec 官方 release,签名固定,无外部输入
-        let path_str = dll_path
-            .to_str()
-            .ok_or_else(|| VivianError::Memory("vec0.dll 路径转换失败".into()))?;
-        let path_without_ext = path_str.trim_end_matches(".dll");
-
+        // Pass the exact verified file, including its extension.
         unsafe {
-            conn.load_extension(path_without_ext, None)
+            conn.load_extension(&extension.path, None)
                 .map_err(|e| VivianError::Memory(format!("加载 vec0 扩展失败: {e}")))?;
         }
         tracing::info!("[sqlite-vec] vec0 扩展加载成功");
@@ -311,6 +367,118 @@ impl MemoryVectorStore {
             )
             .ok();
         Ok(model_str)
+    }
+
+    /// 读取已存储的距离度量
+    fn get_stored_metric(conn: &Connection) -> VivianResult<Option<String>> {
+        let table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_meta')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(None);
+        }
+        let metric: Option<String> = conn
+            .query_row(
+                "SELECT value FROM vector_meta WHERE key='metric'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(metric)
+    }
+
+    /// 无损迁移旧版默认 L2 距离的 `vec_memory` 虚拟表到 `distance_metric=cosine`。
+    ///
+    /// 保留原有 `(doc_id, embedding)` 向量数据，避免用户升级后丢失索引或重复调远程嵌入 API。
+    fn migrate_vec_memory_to_cosine(conn: &Connection, dimension: usize) -> VivianResult<()> {
+        let existing_rows: Vec<(String, Vec<u8>)> = {
+            let mut stmt = conn
+                .prepare("SELECT doc_id, embedding FROM vec_memory")
+                .map_err(|e| VivianError::Memory(format!("迁移读取旧 vec_memory 失败: {e}")))?;
+            let iter = stmt
+                .query_map([], |row| {
+                    let doc_id: String = row.get(0)?;
+                    let emb: Vec<u8> = row.get(1)?;
+                    Ok((doc_id, emb))
+                })
+                .map_err(|e| VivianError::Memory(format!("迁移查询旧 vec_memory 失败: {e}")))?;
+            iter.filter_map(|r| r.ok()).collect()
+        };
+
+        let expected_bytes = dimension * std::mem::size_of::<f32>();
+        let create_vec_sql = format!(
+            "CREATE VIRTUAL TABLE vec_memory USING vec0(embedding float[{}] distance_metric=cosine, doc_id text);",
+            dimension
+        );
+
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| VivianError::Memory(format!("开启 vec_memory 迁移事务失败: {e}")))?;
+        tx.execute_batch("DROP TABLE IF EXISTS vec_memory;")
+            .map_err(|e| VivianError::Memory(format!("迁移删除旧 vec_memory 失败: {e}")))?;
+        tx.execute_batch(&create_vec_sql)
+            .map_err(|e| VivianError::Memory(format!("迁移重建 cosine vec_memory 失败: {e}")))?;
+        {
+            let mut insert_stmt = tx
+                .prepare("INSERT INTO vec_memory(embedding, doc_id) VALUES(?1, ?2)")
+                .map_err(|e| VivianError::Memory(format!("迁移准备写入失败: {e}")))?;
+            for (doc_id, emb) in &existing_rows {
+                if emb.len() == expected_bytes {
+                    insert_stmt
+                        .execute(rusqlite::params![emb, doc_id])
+                        .map_err(|e| VivianError::Memory(format!("迁移回写向量失败: {e}")))?;
+                }
+            }
+        }
+        tx.commit()
+            .map_err(|e| VivianError::Memory(format!("提交 vec_memory 迁移事务失败: {e}")))?;
+        tracing::info!(
+            "[sqlite-vec] 已将旧 L2 vec_memory 无损迁移为 distance_metric=cosine（保留 {} 条向量）",
+            existing_rows.len()
+        );
+        Ok(())
+    }
+
+    /// 批量读取指定 `memory_id` 的本地向量（供话题聚类等无需重调嵌入 API 的离线任务复用）。
+    pub fn get_embeddings_for_memories(
+        &self,
+        memory_ids: &[String],
+    ) -> std::collections::HashMap<String, Vec<f32>> {
+        let mut out = std::collections::HashMap::new();
+        if memory_ids.is_empty() || self.qdrant.is_some() {
+            return out;
+        }
+        let conn = self.conn.lock();
+        let expected_bytes = self.dimension * std::mem::size_of::<f32>();
+        let mut stmt = match conn.prepare(
+            "SELECT v.embedding FROM memory_vectors m
+             JOIN vec_memory v ON m.doc_id = v.doc_id
+             WHERE m.memory_id = ?1
+             ORDER BY CASE WHEN m.doc_id = m.memory_id THEN 0 ELSE 1 END
+             LIMIT 1",
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!("[sqlite-vec] 准备读取向量失败: {e}");
+                return out;
+            }
+        };
+        for mid in memory_ids {
+            if let Ok(bytes) = stmt.query_row([mid], |row| row.get::<_, Vec<u8>>(0)) {
+                if bytes.len() == expected_bytes {
+                    let floats: Vec<f32> = bytes
+                        .chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect();
+                    out.insert(mid.clone(), floats);
+                }
+            }
+        }
+        out
     }
 
     pub fn dimension(&self) -> usize {
@@ -689,6 +857,25 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn vec_cache_separates_versions_and_repairs_invalid_bytes_before_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("vec0.dll");
+        std::fs::write(&legacy, "unversioned").unwrap();
+        let old = prepare_vec_extension(dir.path(), b"v1").unwrap();
+        let current = prepare_vec_extension(dir.path(), b"v2").unwrap();
+        assert_ne!(old.path, current.path);
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"unversioned");
+        let path = current.path.clone();
+        assert_eq!(prepare_vec_extension(dir.path(), b"v2").unwrap().path, path);
+        #[cfg(windows)]
+        assert!(std::fs::write(&path, b"XX").is_err());
+        drop(current);
+        std::fs::write(&path, b"XX").unwrap();
+        let repaired = prepare_vec_extension(dir.path(), b"v2").unwrap();
+        assert_eq!(std::fs::read(&repaired.path).unwrap(), b"v2");
+    }
+
     fn make_vec(doc_id: &str, memory_id: &str, emb: Vec<f32>) -> MemoryVector {
         MemoryVector {
             doc_id: doc_id.to_string(),
@@ -741,6 +928,83 @@ mod tests {
         let hits = store.search(&[4.0, 1.0, 0.0, 0.0], 3);
         assert!(!hits.is_empty());
         assert_eq!(hits[0].0, "doc4");
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_cosine_distance_metric_accuracy() {
+        let path = std::env::temp_dir().join(format!("vec_cosine_{}.db", uuid::Uuid::new_v4()));
+        let store = MemoryVectorStore::new(path.clone(), 2, "hashing-test").unwrap();
+        // 单位向量 (1, 0) 与 (0.8, 0.6) 的真实余弦相似度为 0.8；
+        // 若表误用 L2 距离，distance = sqrt(0.04 + 0.36) = 0.6325，1 - distance = 0.3675，误差极大。
+        store.add(make_vec("d1", "m1", vec![0.8, 0.6])).unwrap();
+        // 反方向夹角 60°：(0.5, 0.8660254)，真实 cos = 0.5；L2 下 1 - 1.0 = 0.0 会被误杀！
+        store.add(make_vec("d2", "m2", vec![0.5, 0.8660254])).unwrap();
+
+        let hits = store.search(&[1.0, 0.0], 5);
+        assert_eq!(hits.len(), 2, "60° 夹角向量在 cosine 度量下不应被误过滤: {hits:?}");
+        assert_eq!(hits[0].0, "d1");
+        assert!((hits[0].2 - 0.8).abs() < 1e-4, "期望 cos≈0.8, 实际 {}", hits[0].2);
+        assert_eq!(hits[1].0, "d2");
+        assert!((hits[1].2 - 0.5).abs() < 1e-4, "期望 cos≈0.5, 实际 {}", hits[1].2);
+
+        let embs = store.get_embeddings_for_memories(&["m1".to_string(), "m2".to_string()]);
+        assert_eq!(embs.len(), 2);
+        assert!((embs["m1"][0] - 0.8).abs() < 1e-6);
+
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_legacy_l2_table_migrates_to_cosine_preserving_vectors() {
+        let path = std::env::temp_dir().join(format!("vec_migrate_{}.db", uuid::Uuid::new_v4()));
+        // 1. 模拟老版本：创建无 distance_metric=cosine 的 vec_memory 表并写入向量
+        {
+            let conn = Connection::open(&path).unwrap();
+            MemoryVectorStore::load_vec_extension(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE vector_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO vector_meta(key, value) VALUES('dimension', '2');
+                 INSERT INTO vector_meta(key, value) VALUES('model', 'hashing-test');
+                 CREATE TABLE memory_vectors (
+                     doc_id TEXT PRIMARY KEY,
+                     memory_id TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     importance REAL NOT NULL,
+                     memory_type TEXT NOT NULL,
+                     timestamp REAL NOT NULL,
+                     model TEXT NOT NULL DEFAULT ''
+                 );
+                 CREATE VIRTUAL TABLE vec_memory USING vec0(embedding float[2], doc_id text);",
+            )
+            .unwrap();
+            let emb_bytes: Vec<u8> = [0.5_f32, 0.8660254_f32]
+                .iter()
+                .flat_map(|f| f.to_le_bytes())
+                .collect();
+            conn.execute(
+                "INSERT INTO memory_vectors(doc_id, memory_id, content, importance, memory_type, timestamp, model)
+                 VALUES('legacy1', 'mem_legacy1', 'old fact', 0.8, 'preference', 1.0, 'hashing-test')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO vec_memory(embedding, doc_id) VALUES(?1, 'legacy1')",
+                rusqlite::params![emb_bytes],
+            )
+            .unwrap();
+        }
+
+        // 2. 用新版 MemoryVectorStore 打开，触发无损迁移
+        let store = MemoryVectorStore::new(path.clone(), 2, "hashing-test").unwrap();
+        assert_eq!(store.len(), 1, "迁移后原向量数量必须保留");
+        let hits = store.search(&[1.0, 0.0], 3);
+        assert_eq!(hits.len(), 1, "迁移为 cosine 后 60° 向量应能被召回");
+        assert_eq!(hits[0].1, "mem_legacy1");
+        assert!((hits[0].2 - 0.5).abs() < 1e-4, "迁移后应返回真实 cos≈0.5, 实际 {}", hits[0].2);
+
         drop(store);
         let _ = std::fs::remove_file(&path);
     }

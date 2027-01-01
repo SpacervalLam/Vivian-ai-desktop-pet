@@ -265,6 +265,16 @@ pub(crate) struct ToolScope {
     recalled_order: Vec<String>,
 }
 
+// A dedicated intent may beat the semantic top-N, but never the window or
+// user restrictions collected in resolve_tool_scope.
+fn wants_edge_dock(state: &PipelineState, ts: &ToolSystem, hidden: &HashSet<String>) -> bool {
+    state.fast_perception.as_ref().is_some_and(|fp| {
+        fp.intent.label == "edge_dock" && fp.intent.confidence >= PROMPT_ROUTING_CONFIDENCE
+    }) && !hidden.contains("dock_to_edge")
+        && ts.find_tool("dock_to_edge").is_some()
+        && !crate::pipeline::request_intent::withheld(&state.user_input.to_lowercase())
+}
+
 impl PromptBuildingStep {
     pub(crate) fn current_language(&self) -> String {
         self.persona.as_ref().map(|p|p.get_language()).unwrap_or_else(|| self.language.clone())
@@ -583,9 +593,9 @@ impl PromptBuildingStep {
     /// 兼容调用继续沿用场景规则。
     fn compute_tool_scope(&self, ts: &ToolSystem, state: &PipelineState, context_embedding: Option<&[f32]>) -> ToolScope {
         let (scene, hidden) = self.resolve_tool_scope(ts, state);
-        // Chat can receive a single narrowed public-search schema at generation.
+        // The companion receives small tool entry points at generation.
         // Never advertise the general action catalogue on this route.
-        if super::generation::AIResponseGenerationRunnable::reply_only_turn(state)
+        if super::generation::AIResponseGenerationRunnable::uses_dialogue_pass(state)
             && !super::generation::AIResponseGenerationRunnable::requests_execution(state)
             && state.current_channel != "cross_character" && !state.is_proactive_greeting()
         {
@@ -638,7 +648,11 @@ impl PromptBuildingStep {
         let mut recalled = recall.as_ref().map(|names| names.iter().cloned().collect::<HashSet<_>>());
         // Keep the primary prompt focused. The actual executor can widen independently.
         // If retrieval found nothing usable, keep the existing offline fallback.
-        let usable_hit = recall.as_ref().is_some_and(|names| !names.is_empty());
+        let dock_requested = execution && wants_edge_dock(state, ts, &hidden);
+        if dock_requested {
+            recalled.get_or_insert_with(HashSet::new).insert("dock_to_edge".to_string());
+        }
+        let usable_hit = dock_requested || recall.as_ref().is_some_and(|names| !names.is_empty());
         if execution && !hidden.contains("use_skill") && ts.find_tool("use_skill").is_some() {
             recalled.get_or_insert_with(HashSet::new).insert("use_skill".into());
         }
@@ -928,7 +942,13 @@ impl PromptBuildingStep {
         // 弱心境 / 非新角色返回 None，不额外占用 prompt 预算。
         let emotion_context = self.psychology.as_ref().map(|psy| {
             let lang = self.current_language();
-            let base = psy.build_psychology_prompt(&recent_events_desc, &lang);
+            let social_battery = self
+                .mind
+                .as_ref()
+                .map(|m| m.own_life.social_battery())
+                .unwrap_or(0.6);
+            let base =
+                psy.build_psychology_prompt_with_battery(&recent_events_desc, social_battery, &lang);
             let (dominant, intensity) = psy.emotion().dominant();
             match crate::persona::mood_expression::directive(
                 self.char_id.as_str(),
@@ -964,18 +984,6 @@ impl PromptBuildingStep {
             .environment
             .as_ref()
             .map(|env| env.get_environment_info().current_window);
-        let tools = self
-            .tool_system
-            .as_ref()
-            .zip(tool_scope)
-            .map(|(ts, scope)| {
-                ToolListTool::new(Arc::clone(ts)).get_tools_for_ai_with_scene(
-                    scope.scene,
-                    &scope.hidden,
-                    scope.recalled.as_ref(),
-                    &self.current_language(),
-                )
-            });
         // 同一份分桶结果的名字列表：能力指南（截屏 / web_search / tool_search）
         // 的门控只认它，不去猜工具清单文本里有没有某个词。
         let available_tool_names: Vec<String> = self
@@ -990,10 +998,31 @@ impl PromptBuildingStep {
                 )
             })
             .unwrap_or_default();
+        // 当本轮无任何可见工具（例如 dialogue_turn 隐藏全量工具）时置 None，
+        // 避免 `"无可用工具"` 占位串污染 `has_tools` 判定并破坏格式协议。
+        let tools = if available_tool_names.is_empty() {
+            None
+        } else {
+            self.tool_system
+                .as_ref()
+                .zip(tool_scope)
+                .map(|(ts, scope)| {
+                    ToolListTool::new(Arc::clone(ts)).get_tools_for_ai_with_scene(
+                        scope.scene,
+                        &scope.hidden,
+                        scope.recalled.as_ref(),
+                        &self.current_language(),
+                    )
+                })
+        };
         let has_web_search = available_tool_names.iter().any(|name| name == "web_search")
             || (super::generation::AIResponseGenerationRunnable::chat_lookup_allowed(state)
                 && self.tool_system.as_ref().is_some_and(|ts| ts.list_tools_for_scene(ToolScene::Chat)
                     .iter().any(|t| t.name() == "web_search")));
+        let can_manage_todo = available_tool_names.iter().any(|name| name == "manage_todo")
+            || (super::generation::AIResponseGenerationRunnable::dialogue_tools_allowed(state)
+                && self.tool_system.as_ref().is_some_and(|ts| ts.list_tools_for_scene(ToolScene::Chat)
+                    .iter().any(|t| t.name() == "manage_todo")));
 
         // 同步填充 EnvironmentContext.active_app（让 LLM 也能看到当前前台应用）
         // 若注入了 WorldStateProvider，则同时注入天气/节气/节日等真实世界感知
@@ -1184,6 +1213,29 @@ impl PromptBuildingStep {
             .as_ref()
             .and_then(|store| build_episode_section(store, 3, &self.current_language()));
 
+        // 进行中的跨日故事线（日记沉淀的长期叙事弧，白天聊天自然感知，不再只在写日记时读取）
+        let ongoing_stories_section = if !self.char_id.is_empty() && !is_cross_character_turn {
+            let stories = crate::diary::ongoing_stories::active_stories(&self.char_id, 3);
+            if stories.is_empty() {
+                None
+            } else {
+                let lang = self.current_language();
+                let heading =
+                    crate::pipeline::prompt_modules::section_heading("ongoing_stories", &lang);
+                let mut lines = vec![heading.to_string()];
+                for s in stories {
+                    if s.summary.trim().is_empty() {
+                        lines.push(format!("- {}", s.title));
+                    } else {
+                        lines.push(format!("- {}：{}", s.title, s.summary));
+                    }
+                }
+                Some(lines.join("\n"))
+            }
+        } else {
+            None
+        };
+
         // 内心反应：从现有心理状态合成一行第一人称内心感受，注入 prompt
         // 不调用 LLM，纯规则合成；当心理状态平淡时返回 None，不注入多余内容
         let inner_reaction = self.psychology.as_ref().and_then(|psy| {
@@ -1337,6 +1389,12 @@ impl PromptBuildingStep {
             None
         };
 
+        let enabled_capabilities_summary = self
+            .tool_system
+            .as_deref()
+            .and_then(|ts| build_enabled_capabilities_summary(ts, &self.current_language(),
+                crate::tools::builtin::system_ops::screenshot_analysis_enabled()));
+
         PromptParts {
             model_context_window: None,
             user_level: 0,
@@ -1373,7 +1431,7 @@ impl PromptBuildingStep {
                 format_epistemic_signals(assessment, &self.current_language(), has_web_search)
             }),
             schedule_signals_section: state.schedule_assessment.as_ref()
-                .filter(|_| available_tool_names.iter().any(|name| name == "manage_todo")).and_then(|assessment| {
+                .filter(|_| can_manage_todo).and_then(|assessment| {
                 format_schedule_signals(assessment, &self.current_language())
             }),
             user_model_section: if state.user_model_text.is_empty() { None } else { Some(state.user_model_text.clone()) },
@@ -1396,6 +1454,7 @@ impl PromptBuildingStep {
             background_task_guidance,
             observation_section,
             episode_section,
+            ongoing_stories_section,
             inline_tag_section,
             fast_perception_guidance,
             recent_self_utterances,
@@ -1411,8 +1470,10 @@ impl PromptBuildingStep {
                 && self.tool_system.as_ref().is_some_and(|ts| ts.list_tools_for_scene(ToolScene::Chat)
                     .iter().any(|tool| tool.name() == "web_search")),
             available_tool_names,
+            has_web_search,
             own_life_section,
             turn_momentum_section,
+            enabled_capabilities_summary,
             // 两路证据取并集：`metadata.agreement_context` 是记忆步确认过的真实约定
             // （由 ongoing_task_memories 非空时写入），输入用语则兜住「第一次要建约定」
             // 的那一轮——那时库里还没有记录，但维护程序正是用来创建它的。
@@ -1423,6 +1484,56 @@ impl PromptBuildingStep {
                 ),
         }
     }
+}
+
+/// Build a compact, cache-stable factual summary of key companion capabilities
+/// that are currently registered and NOT disabled by the user.
+///
+/// Decoupled from per-turn tool schema pruning so that in soft-chat turns the
+/// companion still knows what it can actually do (and never falsely claims a
+/// capability like screenshot inspection is disabled).
+pub(crate) fn build_enabled_capabilities_summary(ts: &ToolSystem, lang: &str, vision: bool) -> Option<String> {
+    let enabled = |name: &str| {
+        (name != "take_screenshot" || vision)
+            && (name != "image_search" || crate::tools::builtin::image_search::available())
+            && ts.find_tool(name).is_some_and(|tool| ts.visible_on_side(tool.as_ref(), crate::tools::registry::AgentSide::Companion))
+    };
+    let lang = crate::pipeline::prompt_modules::normalize_lang(lang);
+    let specs: &[(&str, &str, &str, &str)] = &[
+        ("take_screenshot", "截屏查看屏幕画面", "inspect the screen via screenshot", "スクリーンショットで画面を確認"),
+        ("image_search", "用 image_search 找图片或以图搜图", "find similar images with image_search", "image_search で画像検索"),
+        ("web_search", "联网检索公开信息", "search public web information", "公開情報のウェブ検索"),
+        ("wallpaper_control", "切换和控制壁纸", "change and control wallpapers", "壁紙の変更・制御"),
+        ("media_control", "控制本地媒体播放", "control local media playback", "ローカルメディアの再生制御"),
+        ("search_memory", "查阅对话记忆", "recall conversation memories", "会話の記憶を検索"),
+    ];
+    let items: Vec<&str> = specs
+        .iter()
+        .filter(|(name, _, _, _)| enabled(name))
+        .map(|(_, zh, en, ja)| match lang {
+            "en" => *en,
+            "ja" => *ja,
+            _ => *zh,
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let text = match lang {
+        "en" => format!(
+            "[ENABLED CAPABILITIES] On-demand capabilities enabled in this runtime (never continuous monitoring): {}. Do not claim an enabled capability is unavailable just because the turn is conversational.",
+            items.join(", ")
+        ),
+        "ja" => format!(
+            "[ENABLED CAPABILITIES] 現在のランタイムで有効なオンデマンド能力（常時監視ではない）：{}。会話中だからといって有効な能力が使えないと否定しないこと。",
+            items.join("、")
+        ),
+        _ => format!(
+            "[ENABLED CAPABILITIES] 当前运行时已启用的按需能力（非持续监控）：{}。不要因为当前处于闲聊就声称这些已启用的能力未开启。",
+            items.join("、")
+        ),
+    };
+    Some(text)
 }
 
 /// 纯附和轮判定：整句只是一个确认词或单个表情。
@@ -1563,17 +1674,25 @@ fn build_background_tasks_section(char_id: &str, language: &str) -> (Option<Stri
     // 工作智能体的完成报告：领取（每份只说一次），本轮生成成功后才由调用方确认移除
     let notices = crate::brain::work_notices::global();
     let work_reports = notices.claim_reports_for(char_id);
-    let work_running: Vec<_> = crate::commands::coding_agent::CODING_AGENT.list_sessions()
-        .into_iter().filter(|session| session.char_id == char_id
-            && session.status == crate::brain::coding_agent::CodingStatus::Running).take(5).collect();
+    let acl = crate::brain::work_project_acl::global();
+    let work_running: Vec<_> = crate::brain::coding_agent::CODING_AGENT.list_sessions()
+        .into_iter().filter(|session| session.status == crate::brain::coding_agent::CodingStatus::Running
+            && (acl.can_control_session(session, char_id) || session.char_id == char_id)).take(5).collect();
     // 工作智能体卡在用户拍板上的提问：用户没回答前，每轮都该被看见
     let attentions = crate::brain::work_notices::pending_attention_for(char_id);
+    // 桌宠正在持续监管的工作会话（含待批方案/已迭代轮次/完整 session_id，便于直接续发第2/3…N轮）
+    let active_watches: Vec<_> = crate::brain::work_supervisor::global()
+        .active_for_char(char_id)
+        .into_iter()
+        .take(5)
+        .collect();
 
     if running.is_empty()
         && pending.is_empty()
         && work_reports.is_empty()
         && work_running.is_empty()
         && attentions.is_empty()
+        && active_watches.is_empty()
     {
         return (None, None);
     }
@@ -1605,10 +1724,42 @@ fn build_background_tasks_section(char_id: &str, language: &str) -> (Option<Stri
     }
     for session in &work_running {
         let task: String = session.title.chars().take(120).collect();
+        let done = session.work_todos.iter().filter(|t| t.is_completed()).count();
+        let total = session.work_todos.len();
         let step = session.work_todos.iter().find(|t| t.status == "in_progress")
             .map(|t| t.content.chars().take(120).collect::<String>()).unwrap_or_default();
-        lines.push(format!("- [{} | {} {}] {} | {}: {}",
-            l.running, l.work_session, short_id(&session.session_id), task, l.current_step, step));
+        let progress = if total > 0 { format!(" ({done}/{total})") } else { String::new() };
+        lines.push(format!(
+            "- [{} | {} {}] {}{} | {}: {}",
+            l.running, l.work_session, session.session_id, task, progress, l.current_step, step
+        ));
+    }
+    for watch in &active_watches {
+        if work_running.iter().any(|s| s.session_id == watch.session_id) {
+            continue;
+        }
+        let session = crate::brain::coding_agent::CODING_AGENT.get_session(&watch.session_id);
+        let title = session
+            .as_ref()
+            .map(|s| s.title.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(watch.objective.as_str());
+        let title: String = title.chars().take(100).collect();
+        let has_plan = crate::brain::coding_agent::CODING_AGENT
+            .pending_plan_draft(&watch.session_id)
+            .is_some();
+        let plan_note = if has_plan { " | pending_plan=true" } else { "" };
+        lines.push(format!(
+            "- [supervised:{} | {} {}] {} (turns={}, auto={}/{}{})",
+            watch.status.as_str(),
+            l.work_session,
+            watch.session_id,
+            title,
+            watch.total_turns,
+            watch.auto_turns_used,
+            watch.max_auto_turns,
+            plan_note
+        ));
     }
     for r in work_reports.iter().take(3) {
         // 这是工作侧返回给陪伴侧的正式总结，不应压成一句状态。单份限制 1200 字，
@@ -1618,7 +1769,7 @@ fn build_background_tasks_section(char_id: &str, language: &str) -> (Option<Stri
             "- [{} | {} {}]\n  {body}",
             r.title,
             l.session,
-            short_id(&r.session_id)
+            r.session_id
         ));
     }
 
@@ -1637,7 +1788,10 @@ fn build_background_tasks_section(char_id: &str, language: &str) -> (Option<Stri
             l.attention_not_reminded
         };
         let question: String = q.question.chars().take(150).collect();
-        lines.push(format!("- [{} | {reminder_status}] {question}", l.attention));
+        lines.push(format!(
+            "- [{} | {reminder_status} | {} {} | question_id={}] {question}",
+            l.attention, l.session, q.session_id, q.question_id
+        ));
         if let Some(ctx) = &q.context {
             let ctx: String = ctx.chars().take(150).collect();
             if !ctx.trim().is_empty() {
@@ -1698,13 +1852,13 @@ fn bg_task_labels(lang: &str) -> BgTaskLabels {
             current_step: "Current step",
             session: "Session",
             report_guide:
-                "Briefly relay the unreported results from Background Tasks in your own voice. Preserve what was verified, what failed and what remains. Attribute work-agent results to the work agent.",
+                "Briefly relay the unreported results from Background Tasks in your own voice. Preserve what was verified, what failed and what remains. Use get_work_status(detail=overview|timeline|artifacts) to inspect progress/deliverables and delegate_to_work_agent(session_id=...) for follow-up turns when needed.",
             attention: "Waiting for your call",
             attention_context: "Context",
             attention_options: "Options",
             attention_not_reminded: "Not yet reminded",
             attention_already_reminded: "Already reminded",
-            attention_guide: "For a decision marked Not yet reminded, ask the user to check the work page in one sentence. Leave the decision to the user and keep the options on the work page.",
+            attention_guide: "For a decision marked Not yet reminded: if the user already provided the answer/constraint in conversation and it requires no new permission, answer it with control_work_session(action='answer_question'); otherwise ask the user in one sentence to decide or check the work page.",
             attention_seen: "Mention decisions marked Already reminded only if the user asks about them.",
         },
         "ja" => BgTaskLabels {
@@ -1717,13 +1871,13 @@ fn bg_task_labels(lang: &str) -> BgTaskLabels {
             current_step: "現在のステップ",
             session: "セッション",
             report_guide:
-                "バックグラウンドタスクの未報告の結果を、自分の口調で簡潔に伝えてください。確認済みの結果、失敗、未完了の項目を区別し、作業エージェントが行った作業はそのように伝えてください。",
+                "バックグラウンドタスクの未報告の結果を、自分の口調で簡潔に伝えてください。確認済みの結果、失敗、未完了の項目を区別し、詳細や成果物の確認には get_work_status(detail=timeline|artifacts)、追加の継続指示には完全な session_id を付けて delegate_to_work_agent を使ってください。",
             attention: "あなたの判断待ち",
             attention_context: "背景",
             attention_options: "選択肢",
             attention_not_reminded: "未通知",
             attention_already_reminded: "通知済み",
-            attention_guide: "未通知の判断待ちについては、作業ページを見てほしいと一言で伝えてください。選ぶのはユーザーに任せ、選択肢は読み上げないでください。",
+            attention_guide: "未通知の判断待ちについて、ユーザーが会話内で既に答えや条件を明示しており新たな権限付与が不要な場合は control_work_session(action='answer_question') で代答できます。それ以外は作業ページで判断してほしいと一言で伝えてください。",
             attention_seen: "通知済みの判断待ちは、ユーザーから聞かれたときにだけ触れてください。",
         },
         _ => BgTaskLabels {
@@ -1735,13 +1889,13 @@ fn bg_task_labels(lang: &str) -> BgTaskLabels {
             work_session: "工作会话",
             current_step: "当前步骤",
             session: "会话",
-            report_guide: "用自己的口吻简短转达后台任务中尚未汇报的结果。准确区分验证结果、失败和未完成项，工作智能体做的工作按原归属转达。用户追问时可用 get_work_status 读取最终总结。",
+            report_guide: "用自己的口吻简短转达后台任务中尚未汇报的结果。准确区分验证结果、失败和未完成项；需要查看详细过程或产物时调用 get_work_status(detail=timeline|artifacts)，需要继续迭代请带完整 session_id 调用 delegate_to_work_agent。",
             attention: "等你拍板",
             attention_context: "背景",
             attention_options: "待选",
             attention_not_reminded: "尚未提醒",
             attention_already_reminded: "已提醒",
-            attention_guide: "对标着「尚未提醒」的待拍板事项，用一句话请用户查看工作页。选择留给用户，选项留在工作页。",
+            attention_guide: "对标着「尚未提醒」的待拍板事项：若用户在对话中已明确给出答案/约束且不涉及新授权，可直接用 control_work_session(action=\"answer_question\") 代答；否则用一句话请用户决定或查看工作页。",
             attention_seen: "已提醒的待拍板事项，等用户问起再提。",
         },
     }
@@ -2053,7 +2207,7 @@ impl PromptBuildingStep {
 /// 核心代码不再硬编码特定角色分支。
 fn pet_action_character_residue(char_id: &str, lang: &str) -> String {
     let lang_norm = crate::pipeline::prompt_modules::normalize_lang(lang);
-    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "voice_guides.json"))
+    serde_json::from_str::<serde_json::Value>(&crate::character_packages::text(char_id, "voice_guides.json"))
         .ok()
         .and_then(|v| {
             let section = v.get("physical_residue")?;
@@ -2211,9 +2365,13 @@ mod component_selection_tests {
     use crate::types::response::ChatMessage;
     #[tokio::test]
     async fn persona_focus_uses_current_topic_and_preserves_the_stable_card_on_a_miss() {
-        let persona = Arc::new(crate::persona::PersonaEngine::new("vivian").unwrap());
+        let persona = Arc::new(crate::persona::PersonaEngine::new("fixture-focus").unwrap());
         persona.set_language("zh-CN");
-        let mut builder = PromptBuildingStep::new().with_char_id("vivian");
+        let mut config = persona.get_config();
+        config.identity.name = "FocusTester".into();
+        persona.set_config(config).unwrap();
+        persona.set_section_definition("interests", "- **游戏与机制**：喜欢探索不同的游戏规则。\n- **音乐**：喜欢听钢琴曲。").unwrap();
+        let mut builder = PromptBuildingStep::new().with_char_id("fixture-focus");
         builder.persona = Some(persona);
         let mut main = Vec::new();
         for (input, expected) in [("我想聊聊游戏", true), ("ZXQ9817", false), ("嗯", false)] {
@@ -2225,7 +2383,7 @@ mod component_selection_tests {
             assert_eq!(prompt.system_text_for_test().contains("[PERSONA_FOCUS"), expected, "{input}");
             main.push(prompt.messages(&[], input, false, None)[0].content.clone());
         }
-        assert!(main[0].contains("Vivian"));
+        assert!(main[0].contains("FocusTester"));
         assert!(main.windows(2).all(|pair| pair[0] == pair[1]));
     }
     #[tokio::test]
@@ -2307,6 +2465,39 @@ mod component_selection_tests {
             let text = list.get_tools_for_ai_with_scene(scope.scene, &scope.hidden, scope.recalled.as_ref(), "en");
             assert!(text.contains("search_memory") && text.contains("time_after"));
         }
+    }
+
+    #[test]
+    fn edge_dock_intent_respects_current_window_and_execution_scope() {
+        let ts = ToolSystem::new();
+        let mut state = PipelineState {
+            user_input: "去边上待着".into(),
+            fast_perception: Some(FastPerceptionResult {
+                intent: DimensionResult { label: "edge_dock".into(), confidence: 0.95 },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let empty = HashSet::new();
+        let execution = super::super::generation::AIResponseGenerationRunnable::requests_execution;
+        assert!(execution(&state));
+        assert!(!wants_edge_dock(&state, &ts, &empty));
+        ts.register_tool(Arc::new(crate::tools::builtin::dock_tools::DockToEdgeTool::new()));
+        assert!(wants_edge_dock(&state, &ts, &empty));
+        assert!(!wants_edge_dock(&state, &ts, &HashSet::from(["dock_to_edge".into()])));
+        // A headless character must still get no dock schema.
+        let scope = PromptBuildingStep::new().compute_tool_scope(&ts, &state, None);
+        assert!(scope.hidden.contains("dock_to_edge"));
+        assert!(!scope.recalled.unwrap_or_default().contains("dock_to_edge"));
+        state.current_channel = "cross_character".into();
+        assert!(!execution(&state));
+        state.current_channel = "wechat".into();
+        state.user_input = "不要去边上待着".into();
+        assert!(!execution(&state));
+        assert!(!wants_edge_dock(&state, &ts, &empty));
+        state.user_input = "去边上待着".into();
+        state.fast_perception.as_mut().unwrap().intent.confidence = 0.01;
+        assert!(!wants_edge_dock(&state, &ts, &empty));
     }
 
     #[test]
@@ -2592,5 +2783,52 @@ mod component_selection_tests {
         perception.emotion.confidence = Some(0.9);
         let distressed = OptionalContextSelection::for_state(&state);
         assert!(!distressed.current_culture && !distressed.random_echo && distressed.relationship_log);
+    }
+
+    #[test]
+    fn enabled_capabilities_summary_reflects_disabled_tools() {
+        let ts = ToolSystem::new();
+        ts.register_tool(Arc::new(crate::tools::builtin::system_ops::TakeScreenshotTool));
+        ts.register_tool(Arc::new(crate::tools::builtin::wallpaper_tools::WallpaperControlTool::new()));
+
+        let summary = build_enabled_capabilities_summary(&ts, "zh", true).expect("enabled capabilities summary");
+        assert!(summary.contains("截屏查看屏幕画面"));
+        assert!(summary.contains("切换和控制壁纸"));
+
+        assert!(!build_enabled_capabilities_summary(&ts, "zh", false).unwrap().contains("截屏查看屏幕画面"));
+        ts.set_disabled_tools(vec!["take_screenshot".into()], vec![]);
+        let filtered = build_enabled_capabilities_summary(&ts, "zh", true).expect("filtered summary");
+        assert!(!filtered.contains("截屏查看屏幕画面"));
+        assert!(filtered.contains("切换和控制壁纸"));
+    }
+
+    #[test]
+    fn background_tasks_section_preserves_full_work_session_id_and_watch_summary() {
+        let char_id = format!("bg-prompt-{}", uuid::Uuid::new_v4());
+        let session = crate::brain::coding_agent::CODING_AGENT.create_session(&char_id, "", "standard");
+        let full_id = session.session_id.clone();
+        assert!(full_id.len() > 20, "expected full UUID-backed session_id");
+
+        crate::brain::work_supervisor::global().register_or_update(
+            &char_id,
+            &full_id,
+            Some("整理竞品调研并产出两页PPT"),
+            Some(crate::brain::work_supervisor::AutonomyMode::AutoIterate),
+            Some(3),
+            false,
+            Some("dispatched"),
+            Some("第1轮启动"),
+        );
+
+        let (section, _guidance) = build_background_tasks_section(&char_id, "zh-CN");
+        let text = section.expect("active supervised watch should populate background_tasks");
+        assert!(
+            text.contains(&full_id),
+            "background_tasks must keep full session_id (not truncated to 12 chars), got: {text}"
+        );
+        assert!(text.contains("supervised:active"));
+        assert!(text.contains("整理竞品调研"));
+
+        crate::brain::coding_agent::CODING_AGENT.delete_session(&full_id);
     }
 }

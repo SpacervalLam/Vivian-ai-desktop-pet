@@ -7,6 +7,8 @@ import { chromium } from 'playwright-core';
 const result = await build({
   stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';
     import Inspector from './src/components/mind-inspector/MindInspector';
+    import {registerCharacters} from './src/characters';
+    registerCharacters([{id:'vivian',name:'Vivian'},{id:'nana',name:'Nana'}]);
     createRoot(document.getElementById('root')).render(<Inspector/>);`, loader: 'tsx', resolveDir: process.cwd() },
   bundle: true, write: false, outfile: 'tmp/record-navigation.js', format: 'iife', jsx: 'automatic',
   external: ['/record-art/*'], define: { 'import.meta.env.BASE_URL': '"/"' },
@@ -15,7 +17,7 @@ const result = await build({
     b.onLoad({ filter: /.*/, namespace: 'native' }, () => ({ contents: `
       export const invoke=async(name,args)=>{
         if(name==='add_scheduled_reminder'){window.savedReminder=args;return {id:'daily'};}
-        return name==='apartment_plugin_status'?{enabled:false}:name==='list_todos'?{items:[]}:name==='list_scheduled_tasks'?{tasks:[]}:name==='get_user_facts'?{basic_facts:[],custom_facts:[],recent_state:{recent_goals:[],current_projects:[],recent_preferences:[]}}:name==='get_discovery_profile'?{interests:[],probes:[],disliked_topics:[]}:name==='get_discovery_duty'?null:[];
+        return name==='list_todos'?{items:[]}:name==='list_scheduled_tasks'?{tasks:[]}:[];
       };
       export const listen=async(name,fn)=>{window.handlers[name]=fn;return()=>{delete window.handlers[name]}};
       export const emit=async()=>{};export const convertFileSrc=x=>x;
@@ -58,9 +60,10 @@ try {
     assert.equal(await page.locator('.mind-nav-btn.active').textContent(), label);
     assert.equal(await page.locator('.unified-comic-book,.mind-comic-book').count(), 0);
     assert.equal(await page.locator('.mind-page-error-title').count(), 0);
-    if (key !== 'code') assert.equal(await page.locator('.record-workspace').getAttribute('data-record-page'), key);
+    const activeWorkspace = page.locator('.record-workspace:not([aria-hidden="true"])');
+    if (key !== 'code') assert.equal(await activeWorkspace.getAttribute('data-record-page'), key);
     if (key === 'graph' || key === 'planner') {
-      const backdrop = await page.locator('.record-workspace').evaluate(element =>
+      const backdrop = await activeWorkspace.evaluate(element =>
         getComputedStyle(element, '::before').backgroundImage);
       assert.equal(backdrop, 'none', `${key}: workspace backdrop`);
     }
@@ -75,15 +78,16 @@ try {
   await page.getByRole('button', { name: 'scheduler_window.btn_add' }).click();
   const form = page.getByRole('dialog');
   await form.locator('textarea').fill('每天打卡');
-  await form.locator('input[type="datetime-local"]').fill('2027-01-04T09:00');
+  const nextJanuary = `${new Date().getFullYear()+1}-01-04T09:00`;
+  await form.locator('input[type="datetime-local"]').fill(nextJanuary);
   await form.getByRole('combobox', { name: 'scheduler_window.repeat_mode' }).selectOption('daily');
   await form.getByRole('button', { name: 'todo_window.btn_save' }).click();
   await form.waitFor({ state: 'hidden' });
   const reminder = await page.evaluate(() => window.savedReminder);
-  assert.equal(reminder.dailyStart, '2027-01-04T09:00');
+  assert.equal(reminder.dailyStart, nextJanuary);
   assert.equal(reminder.repeatInterval, null);
-  await page.evaluate(() => window.handlers['memory:navigate']({ payload: { page: 'profile' } }));
-  await page.locator('.memory-profile-panel').waitFor();
+  await page.evaluate(() => window.handlers['memory:navigate']({ payload: { page: 'graph' } }));
+  await page.locator('.record-memory').waitFor();
   await page.setViewportSize({ width: 430, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   assert.deepEqual(errors, []);

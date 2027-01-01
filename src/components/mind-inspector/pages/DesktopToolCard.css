@@ -1,0 +1,187 @@
+.dtc-card {
+  margin: 5px 0 9px 25px;
+  padding: 13px 15px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.dtc-card.vivian-glass { border-radius: 16px; }
+.dtc-header-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+}
+.dtc-header-chips:last-child { margin-bottom: 0; }
+.dtc-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--silver-muted);
+}
+.dtc-chip-ok, .dtc-chip-err, .dtc-chip-bg, .dtc-chip-warn {
+  padding: 2px 7px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.dtc-chip-ok { color: light-dark(#197252, #8de8c0); }
+.dtc-chip-err { color: light-dark(#ae3444, #ffa0ac); }
+.dtc-chip-bg { color: var(--silver-blue); }
+.dtc-chip-warn { color: light-dark(#91520d, #ffce8a); }
+
+.dtc-banner {
+  padding: 6px 9px;
+  border-radius: 7px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  border: 1px solid var(--codex-line-light, var(--panel-border));
+}
+
+.dtc-banner-err {
+  color: var(--codex-danger, #c64038);
+  border-color: color-mix(in srgb, var(--codex-danger, #c64038) 45%, transparent);
+  background: color-mix(in srgb, var(--codex-danger, #c64038) 8%, transparent);
+}
+
+.dtc-banner-warn {
+  color: var(--panel-warning, #b57214);
+  border-color: color-mix(in srgb, var(--panel-warning, #b57214) 40%, transparent);
+  background: color-mix(in srgb, var(--panel-warning, #b57214) 8%, transparent);
+}
+
+.dtc-timeline {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dtc-step {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 6px 0;
+  border-top: 1px solid var(--silver-line);
+}
+
+.dtc-step.is-fail {
+  border-color: color-mix(in srgb, var(--codex-danger, #c64038) 45%, transparent);
+}
+
+.dtc-step-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+
+.dtc-step-dot.ok {
+  background: color-mix(in srgb, var(--codex-success, #2e8b57) 14%, transparent);
+  color: var(--codex-success, #2e8b57);
+}
+
+.dtc-step-dot.fail {
+  background: color-mix(in srgb, var(--codex-danger, #c64038) 14%, transparent);
+  color: var(--codex-danger, #c64038);
+}
+
+.dtc-step-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dtc-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dtc-step-title {
+  font-weight: 600;
+  color: var(--silver-ink);
+}
+
+.dtc-step-sub {
+  font-size: 11px;
+  color: var(--silver-muted);
+  overflow-wrap: anywhere;
+}
+
+.dtc-step-err {
+  font-size: 11px;
+  color: var(--codex-danger, #c64038);
+  overflow-wrap: anywhere;
+}
+
+.dtc-seen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.dtc-seen code {
+  font-family: var(--codex-mono, Consolas, monospace);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--panel-bg-surface, rgba(128, 128, 128, 0.08));
+  color: var(--codex-ink-soft);
+}
+
+.dtc-section {
+  margin-top: 6px;
+}
+
+.dtc-section summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--silver-muted);
+  user-select: none;
+}
+
+.dtc-diff,
+.dtc-tree {
+  margin: 5px 0 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  max-height: 200px;
+  overflow: auto;
+  background: var(--panel-bg-surface, rgba(128, 128, 128, 0.07));
+  border: 1px solid var(--codex-line-light, var(--panel-border));
+  font: 11px/1.55 var(--codex-mono, Consolas, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dtc-diff-add {
+  color: var(--codex-success, #2e8b57);
+}
+
+.dtc-diff-del {
+  color: var(--codex-danger, #c64038);
+}
+
+.dtc-win-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}

@@ -21,6 +21,18 @@ pub(crate) fn probing() -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn user_structured_output_override() -> Option<bool> {
+    CURRENT
+        .try_with(|attempt| {
+            if attempt.profile.pinned(Feature::StructuredOutput) {
+                Some(attempt.profile.features.get(&Feature::StructuredOutput) == Some(&super::Support::Supported))
+            } else {
+                None
+            }
+        })
+        .unwrap_or(None)
+}
+
 pub(crate) fn cache_tag() -> u64 {
     CURRENT
         .try_with(|a| {
@@ -219,13 +231,11 @@ fn filter_body(
         .get_mut("generationConfig")
         .and_then(Value::as_object_mut)
     {
-        if config.contains_key("responseSchema")
-            && !profile.allows(StructuredOutput)
-            && profile.allows(JsonMode)
-        {
+        if !profile.allows(StructuredOutput) && profile.allows(JsonMode) {
             config.remove("responseSchema");
+            config.remove("responseJsonSchema");
         }
-        if config.contains_key("responseSchema") {
+        if config.contains_key("responseSchema") || config.contains_key("responseJsonSchema") {
             sent.insert(StructuredOutput);
         } else if config
             .get("responseMimeType")

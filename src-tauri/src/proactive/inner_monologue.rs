@@ -205,6 +205,31 @@ impl InnerMonologueGenerator {
         if text.is_empty() || text == "\"\"" || text == "[none]" { episode.defer("没有形成新的阅读札记"); return None; }
         episode.note(text);
         crate::discovery::learning_context::mark_learned(char_id, &plan.query);
+        // 把私下学到的阅读札记沉淀到长期知识记忆与 OwnLifeEngine，避免烧完配额后直接丢弃
+        let _ = memory
+            .add_memory_with_metadata(
+                text,
+                crate::memory::types::MemoryType::Knowledge,
+                0.55,
+                vec!["private_reading".into(), "knowledge".into()],
+                serde_json::json!({
+                    "source": "inner_monologue_reading",
+                    "query": plan.query,
+                    "speaker": char_id,
+                    "listener": char_id,
+                }),
+            )
+            .await;
+        if let Some(brain) = crate::character_registry::get_brain(char_id) {
+            let now_i64 = chrono::Utc::now().timestamp();
+            brain.mind.own_life.record_discovery(
+                crate::mind::own_life::LifeEventKind::Reading,
+                &plan.query,
+                text,
+                vec!["reading".into(), plan.query.clone()],
+                now_i64,
+            );
+        }
         Some(text.to_string())
     }
 
@@ -227,7 +252,7 @@ impl InnerMonologueGenerator {
 
         let lang_norm = crate::pipeline::prompt_modules::normalize_lang(lang);
         let directions: Vec<String> = serde_json::from_str::<serde_json::Value>(
-            crate::character_packages::text(char_id, "thought_directions.json"),
+            &crate::character_packages::text(char_id, "thought_directions.json"),
         )
         .ok()
         .and_then(|v| {

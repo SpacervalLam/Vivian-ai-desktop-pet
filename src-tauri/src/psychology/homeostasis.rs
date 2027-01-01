@@ -175,10 +175,13 @@ fn fluctuate(value: f64, set_point: f64, rate: f64, dt: f64, noise_amp: f64) -> 
     let dt_noise = dt.min(NOISE_DT_CAP);
     let mut rng = rand::rng();
     let noise = rng.random_range(-1.0..1.0) * noise_amp * dt_noise.sqrt();
-    let extreme_pull = if regressed > 0.85 {
-        -(regressed - 0.85) * 0.20 * dt_noise
-    } else if regressed < 0.15 {
-        (0.15 - regressed) * 0.20 * dt_noise
+    // 闭式指数极值回拉：仅在偏离自身稳态基线且落入极端区间时向内温和拉回，
+    // 绝不反抗 sadness/anger/fear 等合法低基线（<0.15），且不会因显式欧拉 dt 过大而过冲爆表。
+    let pull_frac = 1.0 - (-0.15 * dt_noise).exp();
+    let extreme_pull = if regressed > 0.85 && regressed > set_point {
+        -(regressed - 0.85) * pull_frac
+    } else if regressed < 0.15 && regressed < set_point {
+        (0.15 - regressed) * pull_frac
     } else {
         0.0
     };
@@ -188,8 +191,8 @@ fn fluctuate(value: f64, set_point: f64, rate: f64, dt: f64, noise_amp: f64) -> 
 /// Needs 维度的非对称回归（带小幅噪声）
 ///
 /// - 低于 set_point（已满足）：缓慢回归（速率 ×0.5），表示满足感会缓慢消退
-/// - 高于 set_point（未满足）：正常回归，但 set_point 本身会缓慢上升（饥饿感）
-///   这模拟「需求越久未满足，渴望越强」
+/// - 高于 set_point（未满足）：正常回归，但 set_point 本身会缓慢上升（饥饿感），
+///   饥饿感增量按 `NOISE_DT_CAP` 封顶防止长离线单次打满。
 ///
 /// `circadian_offset` 临时偏移回归目标（昼夜节律），不参与饥饿感累积基准。
 fn need_decay(
@@ -202,14 +205,15 @@ fn need_decay(
     let target = (*set_point + circadian_offset).clamp(0.0, 1.0);
     let diff = target - value;
     let mut rng = rand::rng();
+    let dt_capped = dt.min(NOISE_DT_CAP);
     // 噪声 dt 封顶，理由同 fluctuate：需求噪声也不该随离线时长放大
-    let noise = rng.random_range(-1.0..1.0) * 0.003 * dt.min(NOISE_DT_CAP).sqrt();
+    let noise = rng.random_range(-1.0..1.0) * 0.003 * dt_capped.sqrt();
     if diff > 0.0 {
         // 已满足 → 缓慢回归到目标
         (regress(value, target, rate * 0.5, dt) + noise).clamp(0.0, 1.0)
     } else {
-        // 未满足 → 持久化 set_point 缓慢上升（饥饿感增长，但不超过 0.85）
-        let hunger_rate = 0.005 * dt;
+        // 未满足 → 持久化 set_point 缓慢上升（饥饿感增长，dt 封顶，不超过 0.85）
+        let hunger_rate = 0.0008 * dt_capped;
         *set_point = (*set_point + hunger_rate).min(0.85);
         // value 也向目标回归，但更慢
         (regress(value, target, rate * 0.3, dt) + noise).clamp(0.0, 1.0)
@@ -577,6 +581,32 @@ impl HomeostasisEngine {
             emotion.fear = regress(emotion.fear, set_points.fear, FEAR_RATE, 1.0);
         }
     }
+
+    /// 饥饿感回落：当某个 Need 已得到满足（`value < set_point`）且当前 `set_point`
+    /// 因长期未满足被推高至人格基线以上时，温和地向人格基线恢复，防止 `need_set_points`
+    /// 永久锁死在 0.85。
+    pub fn relax_satisfied_set_points(
+        needs: &super::needs::NeedsState,
+        need_set_points: &mut NeedSetPoints,
+        baseline: &NeedSetPoints,
+        dt: f64,
+    ) {
+        let dt_capped = dt.clamp(0.0, NOISE_DT_CAP);
+        if dt_capped <= 0.0 {
+            return;
+        }
+        const RECOVERY_RATE: f64 = 0.0015;
+        let relax = |val: f64, sp: &mut f64, base: f64| {
+            if val < *sp && *sp > base {
+                *sp = regress(*sp, base, RECOVERY_RATE, dt_capped).max(base);
+            }
+        };
+        relax(needs.belonging, &mut need_set_points.belonging, baseline.belonging);
+        relax(needs.autonomy, &mut need_set_points.autonomy, baseline.autonomy);
+        relax(needs.security, &mut need_set_points.security, baseline.security);
+        relax(needs.novelty, &mut need_set_points.novelty, baseline.novelty);
+        relax(needs.expression, &mut need_set_points.expression, baseline.expression);
+    }
 }
 
 #[cfg(test)]
@@ -738,5 +768,44 @@ mod tests {
         assert!((emotion_a.sadness - emotion_b.sadness).abs() < 1e-12);
         assert!((emotion_a.anger - emotion_b.anger).abs() < 1e-12);
         assert!((emotion_a.joy - emotion_b.joy).abs() < 1e-12);
+    }
+
+    /// 闭式极值回拉回归测试：默认低基线负面情绪（set_point=0.05）在 dt=60s 时
+    /// 绝不会被显式欧拉 extreme_pull 反手拍飞到 1.0。
+    #[test]
+    fn test_fluctuate_does_not_spike_low_baseline_negative_emotions() {
+        for _ in 0..200 {
+            let v = fluctuate(0.05, 0.05, 0.02, 60.0, 0.005);
+            assert!(
+                v < 0.15,
+                "低基线负面情绪在 dt=60s 不应被 extreme_pull 推高爆表: {v}"
+            );
+            let det = fluctuate(0.05, 0.05, 0.02, 3600.0, 0.0);
+            assert!((det - 0.05).abs() < 1e-9, "确定性低基线应稳定在 0.05, 实际 {det}");
+        }
+    }
+
+    /// 长离线饥饿感封顶 + 满足后向基线回落测试
+    #[test]
+    fn test_need_hunger_capped_and_recovers_when_satisfied() {
+        let mut sp = 0.5;
+        let _ = need_decay(0.8, &mut sp, 0.0, 0.05, 3600.0);
+        assert!(sp > 0.5 && sp < 0.65, "离线单次 tick 不应把 set_point 直接打满 0.85: {sp}");
+
+        let mut sp_profile = NeedSetPoints {
+            belonging: 0.80,
+            ..Default::default()
+        };
+        let baseline = NeedSetPoints::default(); // belonging = 0.55
+        let satisfied_needs = super::super::needs::NeedsState {
+            belonging: 0.30,
+            ..Default::default()
+        };
+        HomeostasisEngine::relax_satisfied_set_points(&satisfied_needs, &mut sp_profile, &baseline, 60.0);
+        assert!(
+            sp_profile.belonging < 0.80 && sp_profile.belonging >= baseline.belonging,
+            "需求被满足后 set_point 应向人格基线温和回落: {}",
+            sp_profile.belonging
+        );
     }
 }

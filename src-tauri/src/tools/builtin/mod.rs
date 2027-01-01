@@ -56,6 +56,7 @@ pub mod web_fetch_tool;
 pub(crate) mod web_platform_search;
 pub(crate) mod web_platform_fetch;
 pub(crate) mod web_tool_compat;
+pub mod image_search;
 pub mod web_search_tool;
 pub mod work_agent_tools;
 pub mod work_todo_tools;
@@ -90,6 +91,7 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
         Arc::new(system_ops::CloseApplicationTool::new()),
         Arc::new(system_ops::TakeScreenshotTool::new()),
         Arc::new(computer_action::ComputerActionTool),
+        Arc::new(computer_action::ComputerPlanTool),
         Arc::new(computer_action::ComputerStateTool),
         Arc::new(computer_action::GlobalInputTool),
         // 扩展系统工具（前台窗口/内存占用已并入 computer_state 的 action）
@@ -152,9 +154,10 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
         Arc::new(plan_tools::PlanTaskTool::new()),
         // 陪伴侧内部续思考信号：无外部副作用，驱动 ReAct 再运行一轮。
         Arc::new(thinking_tools::ContinueThinkingTool::new()),
-        // 工作智能体桥（陪伴侧以用户身份派发工作任务 + 查询进度）
+        // 工作智能体桥（陪伴侧多轮指挥、进度与产物感知、全生命周期控制）
         Arc::new(work_agent_tools::DelegateToWorkAgentTool::new()),
         Arc::new(work_agent_tools::GetWorkStatusTool::new()),
+        Arc::new(work_agent_tools::ControlWorkSessionTool::new()),
         // 阶段成果播报（工作智能体 → 陪伴角色 → 以人设口吻向用户说话）
         Arc::new(work_agent_tools::NotifyCompanionTool::new()),
         // 子代理报告（子任务循环内向父级回传结果）
@@ -181,6 +184,7 @@ pub fn register_builtin_tools(tool_system: &Arc<ToolSystem>) {
         Arc::new(wallpaper_tools::WallpaperControlTool::new()),
         // 网络搜索（LLM 原生搜索的补充，支持 DuckDuckGo/SearXNG/Tavily）
         Arc::new(web_search_tool::WebSearchTool::new()),
+        Arc::new(image_search::ImageSearch),
         // 统一读取网页与平台正文、字幕、评论、弹幕。
         Arc::new(web_fetch_tool::WebFetchTool::new()),
         // 链接分享（搜索后分享有价值的链接卡片）
@@ -383,11 +387,13 @@ mod merged_family_tests {
         }
         assert_eq!(legacy_action("team", "team"), None);
         assert!(computer_action::ComputerStateTool.is_read_only());
+        assert!(!computer_action::ComputerPlanTool.is_read_only());
+        assert_eq!(computer_action::ComputerPlanTool.risk(), ToolRiskTier::InputControl);
         assert!(!computer_action::GlobalInputTool.is_read_only());
         assert_eq!(computer_action::GlobalInputTool.risk(), ToolRiskTier::InputControl);
         assert!(!computer_action::ComputerStateTool.validate_input(&json!({"action":"global_click","x":1,"y":2}), &ctx).await.result);
         system.set_disabled_tools(vec!["media_control".into(),"computer_state".into()], vec![]);
-        for name in ["local_audio","global_input"] {
+        for name in ["local_audio","global_input","computer_plan"] {
             assert!(system.is_tool_disabled(name, AgentSide::Companion));
             assert!(!system.is_tool_disabled(name, AgentSide::Work));
         }

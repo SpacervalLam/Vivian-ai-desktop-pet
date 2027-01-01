@@ -1,3 +1,4 @@
+import { rustFunction } from './helpers/rust-fixtures.mjs';
 // Fixed-fixture estimates use the production byte/4 estimator, not claimed API billing savings.
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -43,6 +44,7 @@ pub mod types { pub mod response {
 pub mod utils { pub mod token_estimate {const BYTES_PER_TOKEN:usize=4; ${estimate}} }
 pub mod network {pub mod web {#[path="${source('network/web/types.rs')}"]mod types;pub use types::*;} }
 pub mod presence {#[path="${source('presence/token_budget.rs')}"]pub mod token_budget;}
+pub mod pipeline { pub mod prompt_modules { ${rustFunction('utils/mod', 'normalize_lang')} } }
 pub mod proactive {
  pub mod behavior {#[derive(Clone,Default)]pub struct BehaviorContent{pub text:String}}
  #[path="${source('proactive/work_relay.rs')}"]pub mod work_relay;
@@ -103,7 +105,7 @@ pub mod proactive {
    if cache.get(&key,now).is_none() {generations+=1;cache.insert(key.clone(),BehaviorContent{text:"报告生成了，测试通过；部署还没执行。".into()},now);}
   }
   assert_eq!(generations,1);
-  assert_eq!(messages(&key).iter().filter(|m|m.content.contains(&key.facts)).count(),1);
+  assert_eq!(messages(vec![crate::types::response::ChatMessage::system(&key.voice)], &key).iter().filter(|m|m.content.contains(&key.facts)).count(),1);
  }
 }
 `);

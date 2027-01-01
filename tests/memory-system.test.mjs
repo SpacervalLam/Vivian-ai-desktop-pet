@@ -4,7 +4,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { characterAssetPath } from './helpers/character-assets.mjs';
+import { characterAssetPath, packageIds } from './helpers/character-asset-path.mjs';
+import { existsSync } from 'node:fs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = path.join(root, 'tmp', 'memory-system-tests');
 await mkdir(path.join(dir, 'src'), { recursive: true });
@@ -47,6 +48,11 @@ pub mod error {
     impl std::fmt::Display for VivianError { fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"{self:?}")} }
     pub type VivianResult<T> = Result<T,VivianError>;
 }
+pub mod pipeline { pub mod prompt_modules { pub use crate::utils::normalize_lang; } }
+// Memory tests have no notebook persona file, so no custom voice anchor.
+pub mod notebook { pub mod persona_brief {
+    pub fn recall_voice_anchor(_: &str, _: &str) -> String { String::new() }
+} }
 pub mod utils { __PROMPT_TIME__ pub fn normalize_lang(lang:&str)->&'static str {
     let normalized=lang.trim().to_ascii_lowercase();
     if normalized.starts_with("en"){"en"}else if normalized.starts_with("ja"){"ja"}else{"zh"}
@@ -311,19 +317,22 @@ pub mod mind {
 const modules = ['types', 'kinds', 'provenance', 'conversations', 'conversation_semantics', 'session_summary', 'companion_policy', 'pipeline', 'seed', 'note_review', 'redact', 'tokenize', 'memory_md', 'step_health', 'consolidation', 'recall_policy', 'relationship_narrative', 'ongoing_tasks'];
 const visibleConversations = history.match(/    pub fn visible_memory_conversations\([\s\S]*?\n    \}/)?.[0];
 if (!visibleConversations) throw new Error('UI conversation projection not found');
+const historyAccess = history.match(/    fn history_access\([\s\S]*?\n    \}/)?.[0];
+if (!historyAccess) throw new Error('History lifecycle guard not found');
 const historySourceStamp = history.match(/    pub fn history_source_stamp\([\s\S]*?\n    \}/)?.[0];
 if (!historySourceStamp) throw new Error('History source version not found');
 source += `
 #[cfg(test)] mod history_source_version {
     use crate::{dialogue::HistoryEntry,error::VivianResult};
-    struct DialogueManager { history_io:parking_lot::Mutex<()>,buffer:parking_lot::Mutex<Vec<HistoryEntry>>,path:std::path::PathBuf }
+    struct DialogueManager { history_open:parking_lot::RwLock<bool>,history_io:parking_lot::Mutex<()>,buffer:parking_lot::Mutex<Vec<HistoryEntry>>,path:std::path::PathBuf }
     impl DialogueManager {
         fn history_jsonl_file(&self)->std::path::PathBuf{self.path.clone()}
+        ${historyAccess}
         ${historySourceStamp}
     }
     #[test] fn production_source_version_detects_pending_edits_flushes_and_deletion() {
         let root=std::env::temp_dir().join(format!("vivian-source-stamp-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();
-        let manager=DialogueManager{history_io:Default::default(),buffer:Default::default(),path:root.join("history.jsonl")};
+        let manager=DialogueManager{history_open:parking_lot::RwLock::new(true),history_io:Default::default(),buffer:Default::default(),path:root.join("history.jsonl")};
         let empty=manager.history_source_stamp().unwrap();assert_eq!(empty,manager.history_source_stamp().unwrap());
         manager.buffer.lock().push(HistoryEntry{id:"source".into(),role:"user".into(),content:"原始内容".into(),timestamp:1.0,session_id:None,metadata:serde_json::json!({})});
         let pending=manager.history_source_stamp().unwrap();assert_ne!(pending,empty);
@@ -335,13 +344,15 @@ source += `
         assert_eq!(stored,manager.history_source_stamp().unwrap());
         std::fs::write(&manager.path,"a different length").unwrap();assert_ne!(stored,manager.history_source_stamp().unwrap());
         std::fs::remove_file(&manager.path).unwrap();assert_eq!(empty,manager.history_source_stamp().unwrap());
+        *manager.history_open.write()=false;
+        assert!(manager.history_source_stamp().is_err(), "retired managers must not read a new installation");
         std::fs::remove_dir(root).unwrap();
     }
     #[test] #[ignore="synthetic full-history read versus production source-version check"]
     fn history_source_stamp_benchmark() {
         use std::io::Write;
         let root=std::env::temp_dir().join(format!("vivian-stamp-bench-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();
-        let manager=DialogueManager{history_io:Default::default(),buffer:Default::default(),path:root.join("history.jsonl")};
+        let manager=DialogueManager{history_open:parking_lot::RwLock::new(true),history_io:Default::default(),buffer:Default::default(),path:root.join("history.jsonl")};
         let mut output=std::io::BufWriter::new(std::fs::File::create(&manager.path).unwrap());
         for i in 0..20_000 {
             let entry=HistoryEntry{id:format!("turn-{i}"),role:"user".into(),content:"原始对话记录".repeat(40),timestamp:i as f64,session_id:None,metadata:serde_json::json!({})};
@@ -363,12 +374,14 @@ source += `
 }
 `;
 source = source.replace('__VISIBLE_CONVERSATIONS__', visibleConversations);
-// Package-backed seeds use checked-in corpus fixtures, never installed user packages.
-source += `\npub mod character_packages { pub fn text(id:&str,file:&str)->&'static str { match (id,file) {
-${['claude', 'deepseek'].flatMap(id => ['seed_memories.md', 'seed_memories.en.md', 'seed_memories.ja.md', 'seed_group.json'].map(file => {
+// Use project package fixtures, never installed user packages.
+source += `\npub mod character_packages { pub fn text(id:&str,file:&str)->std::sync::Arc<str> { match (id,file) {
+${packageIds().flatMap(id => ['seed_memories.md', 'seed_memories.en.md', 'seed_memories.ja.md', 'seed_group.json']
+  .filter(file => existsSync(rustPath(`character-packs/${id}/prompts/${file}`)))
+  .map(file => {
   return `("${id}","${file}") => include_str!("${rustPath(`character-packs/${id}/prompts/${file}`)}"),`;
 })).join('\n')}
-_ => "", } } pub fn id_for_name(name:&str)->String {name.to_lowercase()} }\n`;
+_ => "", }.into() } pub fn id_for_name(name:&str)->String {name.to_lowercase()} }\n`;
 source = source.replace('__HISTORY_ENTRY__', entry).replace('__STRIP__', strip).replace('__PREFIX__', prefix)
   .replace('__PROMPT_TIME__', `#[path="${rustPath('src-tauri/src/utils/prompt_time.rs')}"] pub mod prompt_time;`)
   .replace('__MODULES__', modules.map((name) => `#[path="${rustPath(`src-tauri/src/memory/${name}.rs`)}"] pub mod ${name};`).join('\n'));
@@ -464,7 +477,14 @@ source += `mod seed_ui_visibility {
     use crate::{dialogue::{DialogueManager,HistoryEntry},memory::{seed,provenance}};
     for character in ["vivian","nana"] {
         let bundle = seed::load(character, seed::LOCALE_ZH).unwrap().expect("内置角色应有种子");
-        assert!(bundle.memories.iter().all(|m| !provenance::visible_in_memory_page(&m.metadata)));
+        assert!(bundle.memories.iter().any(|m| m.metadata["fictional_backstory"] == true));
+        assert!(bundle.memories.iter().any(|m| m.metadata["seed_kind"] == "orientation"));
+        for memory in &bundle.memories {
+            let initial_experience = memory.metadata["seed_kind"] == "orientation"
+                && memory.metadata["fictional_backstory"] == false;
+            assert_eq!(provenance::visible_in_memory_page(&memory.metadata), initial_experience,
+                "only non-fictional orientation is shown: {}", memory.id);
+        }
         let mut originals = bundle.history;
         let stored_count = originals.len()+1;
         originals.push(HistoryEntry{id:"live_user_message".into(),role:"user".into(),content:"今天开始学画画".into(),timestamp:2_000_000_000.0,session_id:Some("live".into()),metadata:serde_json::json!({"source":"direct","speaker":"user","listener":character})});

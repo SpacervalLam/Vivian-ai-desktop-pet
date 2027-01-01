@@ -7,6 +7,13 @@ use std::{
 };
 use tokio::sync::watch;
 
+/// Execution can refresh authority and read the two memory switches. Session
+/// history, model selection and lifecycle operations stay outside the executor.
+pub(crate) trait WorkSessionPolicy: Send + Sync {
+    fn refresh_tool_context(&self, context: &ToolUseContext) -> ToolUseContext;
+    fn tool_execution_policy(&self, context: &ToolUseContext) -> Result<Option<(bool, bool)>, String>;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvalidationReason {
     PermissionChanged,

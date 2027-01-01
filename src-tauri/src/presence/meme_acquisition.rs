@@ -59,7 +59,7 @@ struct PlatformConfig {
 
 /// 按角色 ID 获取平台配置（全部来自角色包 `platforms.json`）
 fn platforms_for(char_id: &str) -> Vec<PlatformConfig> {
-    serde_json::from_str(crate::character_packages::text(char_id, "platforms.json")).unwrap_or_default()
+    serde_json::from_str(&crate::character_packages::text(char_id, "platforms.json")).unwrap_or_default()
 }
 
 /// 采集状态持久化结构
@@ -221,7 +221,7 @@ pub fn spawn_meme_acquisition_loop(
                 continue;
             }
 
-            if crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
+            if crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
                 if !wait_or_cancel(60).await { return; }
                 continue;
             }
@@ -256,12 +256,17 @@ pub fn spawn_meme_acquisition_loop(
                 }
             };
 
-            // 更新持久化状态
+            // 更新持久化状态：仅在成功入库时记满 24h 冷却；0 入库/解析异常时缩短为 4h 后重试，避免单次故障锁死一整天
             let now = chrono::Local::now().timestamp() as f64;
+            let recorded_ts = if result.acquired_count > 0 {
+                now
+            } else {
+                now - 20.0 * 3600.0
+            };
             save_state(
                 &char_id,
                 &MemeAcquisitionState {
-                    last_acquisition_ts: now,
+                    last_acquisition_ts: recorded_ts,
                 },
             );
 
@@ -687,14 +692,14 @@ async fn summarize_meme_results(
             .with_max_tokens(super::token_budget::MEME_OUTPUT_TOKENS).without_framework_instructions().with_reasoning(false))
         .await?;
 
-    // 解析 JSON
-    let parsed: serde_json::Value = serde_json::from_str(resp.trim()).map_err(|e| {
-        VivianError::Serialization(format!(
-            "JSON 解析失败: {} - 原始响应: {}",
-            e,
-            resp.chars().take(200).collect::<String>()
-        ))
-    })?;
+    // 容错解析 JSON（兼容 ```json 围栏或前后附带解释文本）
+    let parsed: serde_json::Value = crate::discovery::parse_json_tolerant(resp.trim())
+        .ok_or_else(|| {
+            VivianError::Serialization(format!(
+                "JSON 解析失败 - 原始响应: {}",
+                resp.chars().take(200).collect::<String>()
+            ))
+        })?;
 
     let default_title = format!("{}热梗速览（{}）", platform, now);
     let title = parsed

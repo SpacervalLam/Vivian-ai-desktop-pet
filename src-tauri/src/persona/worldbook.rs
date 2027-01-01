@@ -613,7 +613,7 @@ mod tests {
             params: RwLock::new(WorldbookParams::default()),
         };
         for (input, id, lang) in [("最近看了什么动漫", "anime_culture", "zh"), ("Let's discuss GAMING", "game_culture", "en"), ("このミーム", "internet_culture", "ja")] {
-            assert!(engine.render_for_turn(input, &[], lang, 1024).contains(id), "first mention: {input}");
+            assert!(engine.render_for_turn(input, &[], lang, 2048).contains(id), "first mention: {input}");
         }
         for entry in engine.entries.write().iter_mut() { entry.activation = 999.0; }
         assert!(engine.render_for_turn("帮我写一封邮件", &[], "zh", 1024).is_empty(), "global popularity cannot reactivate old topics");

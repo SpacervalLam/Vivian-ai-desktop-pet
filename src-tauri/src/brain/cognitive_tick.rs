@@ -302,9 +302,13 @@ impl CognitiveTickRunner {
                 && !context.is_user_chatting
                 && !brain.presence.is_task_in_progress()
             {
-                brain
+                let ev = brain
                     .presence
-                    .transition(PresenceState::Rest, PresenceChangeReason::PersonalNeeds)
+                    .transition(PresenceState::Rest, PresenceChangeReason::PersonalNeeds);
+                if ev.is_some() {
+                    let _ = brain.presence.start_rest_consolidation();
+                }
+                ev
             } else if !resting
                 && presence == PresenceState::Rest
                 && brain
@@ -411,6 +415,27 @@ impl CognitiveTickRunner {
                 .own_life
                 .tick_rhythm(now_i64, presence_rest, context.is_user_chatting);
 
+            // 若私下数字生活有未向用户分享的新鲜发现，且此刻在线空闲，送入思考素材池由大脑自主决定是否自然分享
+            if !presence_rest
+                && !context.is_user_chatting
+                && context.user_present
+                && !context.lay_low
+            {
+                if let Some(disc) = brain.mind.own_life.unshared_discovery_for_user(now_i64) {
+                    let key = format!("own_life_discovery:{}", disc.id);
+                    let fact = format!("私下发现了一个有趣的内容「{}」：{}", disc.title, disc.takeaway);
+                    let admitted = brain
+                        .mind
+                        .conversation_opportunities
+                        .write()
+                        .observe_material(&key, fact, now);
+                    if admitted {
+                        brain.mind.own_life.mark_discovery_shared_with_user(&disc.id, now_i64);
+                        brain.mind.queue_routine_thought(false);
+                    }
+                }
+            }
+
             // 到期个人事务私下复核：触发一次事件驱动想法刷新，决定是否需要跟进
             if brain.mind.personal.review_due(now_i64).unwrap_or(false) {
                 brain
@@ -420,15 +445,21 @@ impl CognitiveTickRunner {
             }
         }
 
-        // mind_tick（30s 节流）
+        // mind_tick（30s 节流；首拍初始化时间戳并夹逼 dt <= 300s，避免开机/休眠唤醒首拍按数十年衰减清空认知状态）
         let mut last = self.last_self_update_at.lock();
-        let dt = now - *last;
-        let decision = if dt >= 30.0 {
-            brain.mind.mind_tick(dt, now as i64);
+        let decision = if *last <= 0.0 {
             *last = now;
-            PhaseDecision::executed()
+            PhaseDecision::skipped("mind_tick initialized baseline timestamp")
         } else {
-            PhaseDecision::skipped(format!("mind_tick throttled (dt={:.0}s < 30s)", dt))
+            let dt = (now - *last).max(0.0);
+            if dt >= 30.0 {
+                let clamped_dt = dt.min(300.0);
+                brain.mind.mind_tick(clamped_dt, now as i64);
+                *last = now;
+                PhaseDecision::executed()
+            } else {
+                PhaseDecision::skipped(format!("mind_tick throttled (dt={:.0}s < 30s)", dt))
+            }
         };
         drop(last);
 
@@ -475,18 +506,21 @@ impl CognitiveTickRunner {
                         .mind
                         .thought_refresh_in_flight
                         .load(std::sync::atomic::Ordering::SeqCst);
-                if can_think {
-                    brain.mind.claim_due_continuation(now as i64);
-                }
+                let has_due_continuation = can_think && brain.mind.has_due_continuation(now as i64);
                 let refresh_requested = brain.mind.thought_refresh_requested();
-                if should_refresh_thought(refresh_requested)
-                    && can_think && brain.router.ambient_available()
+                if (should_refresh_thought(refresh_requested) || has_due_continuation)
+                    && can_think
+                    && brain.router.ambient_available()
                 {
                     let Some(permit) = crate::mind::conversation::ThoughtRefreshPermit::acquire(
                         &brain.mind.thought_refresh_in_flight,
                     ) else {
                         return decision;
                     };
+                    // 仅在准入许可与后台通道都就绪后才真正领取 continuation，避免限流/争用时空烧预算并永久锁死 in_flight。
+                    if has_due_continuation {
+                        brain.mind.claim_due_continuation(now as i64);
+                    }
                     // Only consume after admission. A rapid second user event remains pending.
                     brain.mind.consume_thought_refresh();
                     let mind = Arc::clone(&brain.mind);
@@ -737,7 +771,9 @@ impl CognitiveTickRunner {
             brain.char_id.clone(),
         );
         let mind = Arc::clone(&brain.mind);
-        let tool_ctx = ToolUseContext::default();
+        let tool_ctx = ToolUseContext::default()
+            .with_char_id(brain.char_id.clone())
+            .with_agent_kind(brain.char_id.clone());
         let ctx = context.clone();
         let seq = sequence.clone();
         let char_id = brain.char_id.clone();

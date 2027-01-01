@@ -60,6 +60,17 @@ impl ContinuationState {
         self.pending.is_some()
     }
 
+    /// Read-only readiness check before acquiring permits / checking provider availability.
+    pub fn is_due(&self, anchors: &[ConcernAnchor], now: i64) -> bool {
+        let Some(pending) = self.pending.as_ref() else {
+            return false;
+        };
+        anchors.contains(&pending.anchor)
+            && !pending.in_flight
+            && pending.due_at <= now
+            && self.used(&pending.anchor) < MAX_SELF_STEPS
+    }
+
     /// Context for a claimed in-flight continuation step so synthesis can run a compact pass.
     pub fn in_flight_context(&self) -> Option<ActiveContinuation> {
         let pending = self.pending.as_ref().filter(|p| p.in_flight)?;

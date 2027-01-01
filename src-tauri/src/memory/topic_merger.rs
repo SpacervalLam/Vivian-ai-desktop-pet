@@ -79,13 +79,12 @@ impl TopicMerger {
 
     async fn collect_candidates(&self, manager: &MemoryManager) -> VivianResult<Vec<MemoryItem>> {
         let all = manager.get_all_memories().await?;
-        Ok(all
+        let mut eligible: Vec<MemoryItem> = all
             .into_iter()
             .filter(|m| {
                 m.importance >= MIN_IMPORTANCE_FOR_MERGE
                     && super::kinds::kind(m) == super::kinds::RecordKind::Fact
                     && !m.protected
-                    && m.embedding.is_some()
                     && !m.content.trim().is_empty()
                     && matches!(
                         MemoryType::from_str(&m.memory_type),
@@ -100,7 +99,28 @@ impl TopicMerger {
                         )
                     )
             })
-            .collect())
+            .collect();
+
+        // 记忆条目的向量独立存放在 MemoryVectorStore，序列化 JSON 中 m.embedding 恒为 None；
+        // 从本地向量库按 memory_id 回填向量，使主题语义聚类真正生效。
+        let missing_ids: Vec<String> = eligible
+            .iter()
+            .filter(|m| m.embedding.is_none())
+            .map(|m| m.id.clone())
+            .collect();
+        if !missing_ids.is_empty() {
+            let cached = manager.get_cached_embeddings(&missing_ids);
+            for m in &mut eligible {
+                if m.embedding.is_none() {
+                    if let Some(emb) = cached.get(&m.id) {
+                        m.embedding = Some(emb.clone());
+                    }
+                }
+            }
+        }
+
+        eligible.retain(|m| m.embedding.as_ref().is_some_and(|e| !e.is_empty()));
+        Ok(eligible)
     }
 
     fn cluster_by_similarity(&self, items: Vec<MemoryItem>) -> Vec<Vec<MemoryItem>> {

@@ -1,3 +1,4 @@
+// @test-requires assets
 import assert from 'node:assert/strict';
 import { loadConfigFromFile } from 'vite';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
@@ -15,9 +16,12 @@ const warn = console.warn;
 try {
   await mkdir(path.join(dir, 'public/wallpapers'), { recursive: true });
   for (let i = 0; i < assets.length; i++) await writeFile(path.join(dir, 'public/wallpapers', assets[i]), bytes[i]);
+  await mkdir(path.join(dir, 'public/stickers'), { recursive: true });
+  await writeFile(path.join(dir, 'public/stickers/stale-v2.webp'), 'old package art');
   plugin.configResolved({ root: dir, publicDir: path.join(dir, 'public'), build: { outDir: 'release-ui' } });
   console.warn = () => {};
   plugin.closeBundle();
+  await assert.rejects(readFile(path.join(dir, 'release-ui/stickers/stale-v2.webp')), { code: 'ENOENT' });
   for (let i = 0; i < assets.length; i++) {
     assert.deepEqual(await readFile(path.join(dir, 'release-ui/wallpapers', assets[i])), bytes[i], `${assets[i]} reaches the configured release directory unchanged`);
   }

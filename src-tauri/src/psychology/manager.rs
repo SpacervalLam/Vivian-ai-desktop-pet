@@ -246,6 +246,13 @@ impl PsychologyManager {
                 dt,
                 circadian,
             );
+            let need_baseline = persona_clone.baseline_need_set_points();
+            HomeostasisEngine::relax_satisfied_set_points(
+                &snapshot.needs,
+                &mut snapshot.persona.need_set_points,
+                &need_baseline,
+                dt,
+            );
             snapshot.last_tick_time = now;
             signal
         };
@@ -313,6 +320,30 @@ impl PsychologyManager {
                     circadian,
                 );
             }
+            let need_baseline = persona_clone.baseline_need_set_points();
+            HomeostasisEngine::relax_satisfied_set_points(
+                &snapshot.needs,
+                &mut snapshot.persona.need_set_points,
+                &need_baseline,
+                dt_raw,
+            );
+            // 离线/久未互动临时态维护：>=48h 缺席进入 LowActivity，Soothing 静默 >=2h 自动退出
+            if snapshot.relationship.last_interaction_time > 0.0 {
+                let absent_hours = ((now - snapshot.relationship.last_interaction_time).max(0.0)) / 3600.0;
+                if snapshot.relationship.temporary_stage.is_none() && absent_hours >= 48.0 {
+                    let ev = RelationshipEvent::new(super::relationship::EVENT_LONG_ABSENCE)
+                        .with_duration(absent_hours);
+                    snapshot.relationship.check_temporary_stage(&ev);
+                } else if matches!(
+                    snapshot.relationship.temporary_stage,
+                    Some(super::relationship::TemporaryStage::Soothing)
+                ) && absent_hours >= 2.0
+                {
+                    let ev = RelationshipEvent::new(super::relationship::EVENT_TIME_PASSAGE)
+                        .with_duration(absent_hours);
+                    snapshot.relationship.check_temporary_stage(&ev);
+                }
+            }
             snapshot.last_tick_time = now;
             snapshot.endocrine.detect_biological_signal(&prev_endo)
         };
@@ -335,19 +366,27 @@ impl PsychologyManager {
 
         let _ = now; // 时间戳由 add_event 内部生成
 
-        {
+        let bio_signal = {
             let mut state = self.state.write();
             let snapshot: &mut PsychologySnapshot = &mut *state;
 
+            let mut bio_signal = None;
             let dt_raw = (now - snapshot.last_tick_time).max(0.0);
             if dt_raw >= 1.0 {
                 let emotion_set_points = snapshot.persona.emotion_set_points.clone();
                 let recovery_rates = snapshot.persona.recovery_rates.clone();
+                let persona_clone = snapshot.persona.clone();
+                let trust_for_tick = snapshot.relationship.trust;
                 let local = chrono::Local::now();
                 let hour = local.hour() as f64 + local.minute() as f64 / 60.0;
-                let circadian = CircadianFactors::at_hour(hour);
+                let prev_endo = snapshot.endocrine.clone();
 
                 if dt_raw > 3600.0 {
+                    snapshot
+                        .endocrine
+                        .tick_offline(&persona_clone, trust_for_tick, hour, dt_raw);
+                    let circadian =
+                        CircadianFactors::at_hour(hour).coupled_with_endocrine(&snapshot.endocrine);
                     // 同上：长离线走确定性结算，不让随机噪声替"离线多久"发言
                     HomeostasisEngine::tick_offline(
                         &mut snapshot.needs,
@@ -366,6 +405,11 @@ impl PsychologyManager {
                         circadian,
                     );
                 } else {
+                    snapshot
+                        .endocrine
+                        .tick(&persona_clone, trust_for_tick, hour, dt_raw, 1.15, false);
+                    let circadian =
+                        CircadianFactors::at_hour(hour).coupled_with_endocrine(&snapshot.endocrine);
                     HomeostasisEngine::tick(
                         &mut snapshot.needs,
                         &mut snapshot.emotion,
@@ -376,7 +420,15 @@ impl PsychologyManager {
                         circadian,
                     );
                 }
+                let need_baseline = persona_clone.baseline_need_set_points();
+                HomeostasisEngine::relax_satisfied_set_points(
+                    &snapshot.needs,
+                    &mut snapshot.persona.need_set_points,
+                    &need_baseline,
+                    dt_raw,
+                );
                 snapshot.last_tick_time = now;
+                bio_signal = snapshot.endocrine.detect_biological_signal(&prev_endo);
             }
 
             let trust = snapshot.relationship.trust;
@@ -422,6 +474,11 @@ impl PsychologyManager {
             // 记录情绪采样（供情绪弧线叙事）
             let emotion_after = snapshot.emotion.clone();
             snapshot.add_event(emotion_after);
+            bio_signal
+        };
+
+        if let Some(sig) = bio_signal {
+            *self.pending_bio_signal.lock() = Some(sig);
         }
 
         let _ = self.persist();
@@ -889,6 +946,16 @@ impl PsychologyManager {
     /// 状态只轻微影响措辞和节奏，不要求模型解释或表演情绪；近期事件也只保留
     /// 一个相关时可用的背景钩子，避免把普通聊天写成心理报告。
     pub fn build_psychology_prompt(&self, recent_events_desc: &str, lang: &str) -> String {
+        self.build_psychology_prompt_with_battery(recent_events_desc, 0.6, lang)
+    }
+
+    /// 构建心理学 prompt 上下文（传入真实 `social_battery`，避免内感受永远使用硬编码 0.6）
+    pub fn build_psychology_prompt_with_battery(
+        &self,
+        recent_events_desc: &str,
+        social_battery: f32,
+        lang: &str,
+    ) -> String {
         let state = self.state.read();
         let (dominant, intensity) = state.emotion.dominant();
         let lang = crate::pipeline::prompt_modules::normalize_lang(lang);
@@ -931,7 +998,9 @@ impl PsychologyManager {
         // 仅当生理困意/紧绷等躯体体感显著偏离常态时附一句极克制的自然体感提示，严禁暴露任何数值
         let sp = state.endocrine.sleep_pressure();
         if state.endocrine.is_resting || sp >= 0.58 || state.endocrine.cortisol >= 0.55 {
-            let somatic = state.endocrine.describe_interoception(&state.persona, 0.6, lang);
+            let somatic = state
+                .endocrine
+                .describe_interoception(&state.persona, social_battery, lang);
             lines.push(somatic);
         }
         lines.push(
@@ -1092,6 +1161,22 @@ impl PsychologyManager {
         {
             let mut state = self.state.write();
 
+            // 在覆盖 last_interaction_time 前检查是否久别重逢（>=72h 触发 Reconnecting 或退出 LowActivity）
+            let prior_absent_hours = if state.relationship.last_interaction_time > 0.0 {
+                ((now - state.relationship.last_interaction_time).max(0.0)) / 3600.0
+            } else {
+                0.0
+            };
+            if prior_absent_hours >= 48.0 {
+                let return_ev = RelationshipEvent::new(super::relationship::EVENT_USER_RETURNED)
+                    .with_duration(prior_absent_hours);
+                state.relationship.check_temporary_stage(&return_ev);
+                // 若刚退出 LowActivity 且缺席满 72h，则顺势进入 Reconnecting
+                if prior_absent_hours >= 72.0 && state.relationship.temporary_stage.is_none() {
+                    state.relationship.check_temporary_stage(&return_ev);
+                }
+            }
+
             // 交互统计
             state.relationship.interaction_count += 1;
             state.relationship.last_interaction_time = now;
@@ -1100,7 +1185,7 @@ impl PsychologyManager {
             if sentiment == "happy" || sentiment == "positive" {
                 state.relationship.consecutive_positive += 1;
                 state.relationship.consecutive_negative = 0;
-            } else if sentiment == "sad" || sentiment == "anxious" || sentiment == "angry" {
+            } else if matches!(sentiment, "sad" | "anxious" | "angry" | "frustrated") {
                 state.relationship.consecutive_negative += 1;
                 state.relationship.consecutive_positive = 0;
             } else {

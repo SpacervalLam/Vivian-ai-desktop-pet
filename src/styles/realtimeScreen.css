@@ -1,0 +1,20 @@
+.call-screen { color-scheme: dark; }
+.call-screen:has(> button:only-child) { padding: 3px; width: auto; }
+.call-screen button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.call-screen .call-work-meta button { flex: none; }
+.call-screen .screen-stop { color: #ffcfc9; background: #ff5c5128; }
+.call-screen .screen-frame { position: relative; width: fit-content; max-width: 100%; margin: auto; }
+.call-screen canvas { display: block; border-radius: 10px; width: 100%; height: auto; }
+.call-screen canvas:not([width]) { display: none; }
+.call-screen .screen-frame i {
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px #283248a8, inset 0 0 0 2px #283248a8;
+  border: 2px solid #ffdf62;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.call-screen button[aria-pressed="true"] { background: #6084dd55; }
+.screen-approval { display: grid; gap: 6px; color: #ffdf87; overflow-wrap: anywhere; }

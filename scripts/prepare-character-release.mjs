@@ -26,7 +26,11 @@ async function prepareCharacter(id) {
   // 每个角色（包括最初出场的角色）都从各自的角色包取清单与资源，打包流程完全一致。
   const manifest = await readJson(`character-packs/${id}/character.json`);
   for (const folder of ['assets', 'prompts']) {
-    await cp(join(source, folder), join(stage, folder), { recursive: true });
+    await cp(join(source, folder), join(stage, folder), {
+      recursive: true,
+      // Keep animation source videos beside the masters, out of the runtime package.
+      filter: path => !path.endsWith('-src.mp4'),
+    });
   }
   const artworkDirectory = join(stage, 'assets/chibi');
   manifest.cell_size = RELEASE_CELL;

@@ -8,27 +8,35 @@ use async_trait::async_trait;
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use std::sync::Arc;
 
 use crate::tools::types::{
-    PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,
+    PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext,
+    ValidationResult,
 };
 
-static APP_HANDLE: Lazy<RwLock<Option<AppHandle>>> = Lazy::new(|| RwLock::new(None));
-
-pub fn set_app_handle(handle: AppHandle) {
-    *APP_HANDLE.write() = Some(handle);
+/// The tool never acquires a raw window or accepts a model-supplied window ID.
+pub(crate) trait DockHost: Send + Sync {
+    fn has_pet_window(&self, character: &str) -> bool;
+    fn dock_to_edge(&self, character: &str) -> bool;
 }
 
-fn app_handle() -> Option<AppHandle> {
-    APP_HANDLE.read().clone()
+static HOST: Lazy<RwLock<Option<Arc<dyn DockHost>>>> = Lazy::new(|| RwLock::new(None));
+
+pub(crate) fn set_dock_host(host: Arc<dyn DockHost>) {
+    *HOST.write() = Some(host);
+}
+
+fn dock_host() -> Option<Arc<dyn DockHost>> {
+    HOST.read().clone()
 }
 
 /// 工具是否该出现在这一轮的工具面：必须真有桌宠窗口，且当前不在贴边流程中。
 /// chat-only partner 不进 `state.characters`、没有窗口，这里会挡住误注入。
 pub fn can_show_dock_tool(char_id: &str) -> bool {
-    let Some(app) = app_handle() else { return false; };
-    app.get_webview_window(char_id).is_some() && crate::dock::can_dock(char_id)
+    !char_id.is_empty()
+        && dock_host().is_some_and(|host| host.has_pet_window(char_id))
+        && crate::dock::can_dock(char_id)
 }
 
 pub struct DockToEdgeTool;
@@ -82,12 +90,13 @@ impl Tool for DockToEdgeTool {
         ValidationResult::success(Some(json!({})))
     }
 
-    async fn check_permissions(&self, _input: &Value, context: &ToolUseContext) -> PermissionResult {
+    async fn check_permissions(
+        &self,
+        _input: &Value,
+        context: &ToolUseContext,
+    ) -> PermissionResult {
         // hidden 只是省 token，不是权限边界：这里挡住没有窗口的角色。
-        let has_window = match app_handle() {
-            Some(app) => app.get_webview_window(&context.char_id).is_some(),
-            None => false,
-        };
+        let has_window = dock_host().is_some_and(|host| host.has_pet_window(&context.char_id));
         if context.char_id.is_empty() || !has_window {
             return PermissionResult::deny("当前角色没有可贴边的桌宠窗口");
         }
@@ -105,12 +114,16 @@ impl Tool for DockToEdgeTool {
                 Some(json!({ "applied": false, "docked": true })),
             );
         }
-        let Some(app) = app_handle() else {
+        let Some(host) = dock_host() else {
             return ToolResult::standard_error("窗口句柄不可用", None, None);
         };
-        let applied = crate::commands::window::dock_to_edge(&app, &context.char_id);
+        let applied = host.dock_to_edge(&context.char_id);
         ToolResult::standard_success(
-            if applied { "正在退到屏幕边缘。" } else { "这次没能贴边。" },
+            if applied {
+                "正在退到屏幕边缘。"
+            } else {
+                "这次没能贴边。"
+            },
             Some(json!({ "applied": applied, "docked": applied })),
         )
     }

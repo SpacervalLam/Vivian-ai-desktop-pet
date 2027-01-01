@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::commands::chat::read_text_with_encoding_detection;
+use crate::utils::text_file::read_text_with_encoding_detection;
 use crate::tools::sandbox::is_path_safe;
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,

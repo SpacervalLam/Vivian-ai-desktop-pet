@@ -26,8 +26,11 @@ try {
   put('src-tauri/windows/apartment-installer.nsh', 'current installer hooks');
   put('src-tauri/windows/character-installer.nsh', 'current character hooks');
   put('src-tauri/windows/resource-packages.nsh', '!define FONTS_PACKAGE "fonts.zip"\n');
-  put('tmp/setup-character-packages.nsh', ['vivian', 'nana', 'chatgpt', 'claude', 'deepseek']
-    .map(id => `!define SETUP_${id.toUpperCase()}_ZIP "${id}.zip"`).join('\n'));
+  put('release/characters/catalog.json', JSON.stringify([
+    { id: 'alpha', name: 'Alpha', filename: 'alpha.zip' },
+    { id: 'beta', name: 'Beta', filename: 'beta.zip' },
+  ]));
+  put('tmp/setup-character-packages.nsh', '!macro StarterPages\n!macroend\n');
   put('package.json', '{"version":"1.0.1"}');
   put('src-tauri/installer/target/release/vivian-installer.exe', 'fixture bootstrapper');
   const cargo = process.platform === 'win32'
@@ -65,7 +68,7 @@ try {
   assert.equal(wrapped.subarray(-16).toString('ascii'), 'VIVIAN_SETUP_V1\0');
   const metaLength = Number(wrapped.readBigUInt64LE(wrapped.length - 24));
   const metadata = JSON.parse(wrapped.subarray(-32 - metaLength, -32).toString('utf8'));
-  assert.equal(metadata.characters.find(character => character.id === 'nana').filename, 'nana.zip');
+  assert.equal(metadata.characters.find(character => character.id === 'beta').filename, 'beta.zip');
   const archive = spawnSync('python', ['-c', 'import json,sys; from zipfile import ZipFile; print(json.dumps(ZipFile(sys.argv[1]).namelist()))', join(root, 'release/Vivian_1.0.1_x64-setup.zip')], { encoding: 'utf8' });
   assert.equal(archive.status, 0, archive.stderr);
   assert.deepEqual(JSON.parse(archive.stdout), ['Vivian_1.0.1_x64-small-setup.exe', 'checksums.json', '安装说明.txt']);

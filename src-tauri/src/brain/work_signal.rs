@@ -132,7 +132,7 @@ impl WorkSignal {
         // 4. 新任务系统：只有真的需要人介入的才派生。
         //    WorkJob 上没有 char_id（会话属性不该塞进任务实体），在这里一次性
         //    建立 session → character 映射，避免在状态变化钩子里回查注册表。
-        let sessions = crate::commands::coding_agent::CODING_AGENT.list_sessions();
+        let sessions = crate::brain::coding_agent::CODING_AGENT.list_sessions();
         let mut owners: HashMap<String, String> = HashMap::new();
         let mut has_running_work = false;
         for session in &sessions {

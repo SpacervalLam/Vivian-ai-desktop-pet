@@ -1,32 +1,31 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { build } from 'esbuild';
 
-// Execute the real App effects with controllable IPC and window readiness.
-const source = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
-const start = source.indexOf('  // 监听工具执行确认请求');
-const end = source.indexOf('  // 主动对话流式 chunk 监听', start);
-assert.ok(start >= 0 && end > start);
-const code = ts.transpileModule(source.slice(start, end), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-}).outputText;
+const bundle = await build({
+  entryPoints: ['src/utils/watchToolConfirmations.ts'], bundle: true, write: false,
+  platform: 'node', format: 'esm',
+});
+const { watchToolConfirmations } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const request = { request_id: 1, char_id: 'vivian', tool: 'wallpaper_set' };
 
-async function setup(ready) {
+async function setup(ready, registered = Promise.resolve()) {
   const handlers = new Map(), sent = [], cleanups = [];
   const pendingConfirmRef = { current: [] }, completedConfirmRef = { current: new Set() };
   const toastReadyRef = { current: ready };
   let snapshot = [request], tick, release;
   const ensureToastWindow = () => ready ? Promise.resolve() : new Promise(resolve => { release = resolve; });
-  new Function('useEffect', 'listen', 'safeUnlisten', 'getCharacterId', 'emit', 'invoke',
-    'ensureToastWindow', 'pendingConfirmRef', 'completedConfirmRef', 'toastReadyRef', 'window', code)(
-    effect => cleanups.push(effect()),
-    async (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
-    fn => fn?.(), () => 'vivian', async (name, payload) => sent.push({ name, payload }),
-    async () => snapshot, ensureToastWindow, pendingConfirmRef, completedConfirmRef, toastReadyRef,
-    { setInterval(fn) { tick = fn; return 1; }, clearInterval() {} },
-  );
+  cleanups.push(watchToolConfirmations({
+    listen: async (name, fn) => {
+      await registered;
+      handlers.set(name, fn);
+      return () => handlers.delete(name);
+    },
+    safeUnlisten: fn => fn?.(), getCharacterId: () => 'vivian',
+    emit: async (name, payload) => sent.push({ name, payload }),
+    invoke: async () => snapshot, ensureToastWindow, pendingConfirmRef, completedConfirmRef, toastReadyRef,
+    timers: { setInterval(fn) { tick = fn; return 1; }, clearInterval() {} },
+  }));
   await flush();
   return { handlers, sent, pendingConfirmRef, toastReadyRef,
     recover: async () => { tick(); await flush(); },
@@ -58,4 +57,15 @@ await racing.release();
 assert.equal(racing.sent.length, 0, 'completion during window creation suppresses the captured snapshot');
 racing.cleanup();
 assert.equal(racing.handlers.size, 0, 'confirmation listeners are cleaned up');
+let resume;
+const late = await setup(true, new Promise(resolve => { resume = resolve; }));
+late.cleanup();
+resume();
+await flush();
+assert.equal(late.handlers.size, 0, 'unmount before registration leaves no listeners');
+const drained = await setup(false);
+drained.pendingConfirmRef.current = [];
+await drained.release();
+assert.equal(drained.sent.length, 0, 'toast:ready already delivered the queue');
+drained.cleanup();
 console.log('Tool confirmation recovery: delivered queues, completed IDs, late events and window creation race passed.');

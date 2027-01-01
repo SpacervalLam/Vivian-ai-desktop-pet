@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { factEventLabel, conversationThreads, unifiedConversationThreads, sharedEventTimeline, isMemoryFact, isMemorySummary, isVisibleMemoryFact,
-  ongoingTaskOf, isVisibleOngoingTask, ongoingLabel, ongoingSearchText } from '../src/components/mind-inspector/pages/memoryPresentation.ts';
+import { cleanMemoryDisplayText, factEventLabel, conversationThreads, unifiedConversationThreads, sharedEventTimeline, isMemoryFact, isMemorySummary, isVisibleMemoryFact,
+  ongoingTaskOf, isVisibleOngoingTask, ongoingLabel, ongoingSearchText,
+  workRecordOf, isVisibleWorkRecord, workRecordLabel, workRecordSearchText } from '../src/components/mind-inspector/pages/memoryPresentation.ts';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { registerCharacters } from '../src/characters.js';
@@ -35,6 +36,32 @@ assert.equal(ongoingLabel('planned'), '计划中');
 assert.equal(ongoingLabel('candidate', 'en'), 'Possible interest');
 assert.equal(mobile.isVisibleOngoingTask(ongoing), true);
 assert.equal(mobile.ongoingSearchText(ongoing), ongoingSearchText(ongoing));
+const workRecord = { ...base, metadata: { record_kind: 'work_record', source: 'work_session', session_id: 'code-demo-1', work_record: {
+  session_id: 'code-demo-1', title: '新闻简报 PPT', objective: '搜集新闻并制作两页演示文稿', status: 'completed',
+  turns: 2, auto_turns: 1, verified_count: 1, updated_at: 25,
+  deliverables: ['G:/work/news-brief.pptx'],
+  milestones: ['[dispatched] 第1轮搜集素材', '[auto_turn] 第2轮补图并导出'],
+  review_notes: ['复查第二页图例'],
+  lessons: ['明暗背景要分别验证对比度'],
+  summary: '已完成两页新闻 PPT 并导出至 G:/work/news-brief.pptx',
+  remaining_work: [],
+} } };
+assert.equal(isMemoryFact(workRecord), false, 'work records do not masquerade as user facts');
+assert.equal(isVisibleMemoryFact(workRecord), false);
+assert.equal(isVisibleWorkRecord(workRecord), true);
+assert.equal(isVisibleWorkRecord({ ...workRecord, consolidated: true }), false);
+assert.equal(isVisibleWorkRecord({ ...workRecord, metadata: { ...workRecord.metadata, source: 'system_seed' } }), false);
+assert.equal(workRecordOf({ ...base, metadata: { record_kind: 'work_record' } }), undefined);
+assert.match(workRecordSearchText(workRecord), /news-brief\.pptx/);
+assert.match(workRecordSearchText(workRecord), /第2轮补图/);
+assert.match(workRecordSearchText(workRecord), /复查第二页图例/);
+assert.match(workRecordSearchText(workRecord), /分别验证对比度/);
+assert.equal(workRecordLabel('work_record'), '工作记录');
+assert.equal(workRecordLabel('completed', 'en'), 'Completed');
+assert.equal(workRecordLabel('partial', 'ja'), '一部完了');
+assert.equal(mobile.isVisibleWorkRecord(workRecord), true);
+assert.equal(mobile.workRecordSearchText(workRecord), workRecordSearchText(workRecord));
+assert.equal(mobile.workRecordLabel('work_record', 'zh'), '工作记录');
 const threads = conversationThreads([{ id: 'session', title: '与你的对话', started_at: 1, ended_at: 2, participants: ['user','vivian'], channels: ['direct'], turns: [
   { id: 'a', speaker: 'user', listener: 'vivian', text: '你好（挥手）', timestamp: 1, channel: 'direct' },
   { id: 'b', speaker: 'user', listener: 'vivian', text: '你好（挥手）', timestamp: 2, channel: 'direct' },
@@ -153,4 +180,34 @@ console.log('desktop/mobile memory projections agree');
  assert.deepEqual(thread.participants, ['DeepSeek','Claude']);
  assert(merged.some(t=>t.owner==='claude'&&t.sourceIds.includes('claude:user')));
  console.log('New companion memories: explicit owners, correct names and mirrored peer dialogue deduplication passed.');
+}
+
+// Internal speaker prefixes and busy-wakeup context markers stay hidden on the memory page.
+{
+  const cases = [
+    ['[User says to everyone] （你从忙碌状态下被用户呼唤）\n有时候我会想，我要是有钱人多好啊', '有时候我会想，我要是有钱人多好啊'],
+    ['（你从忙碌状态下被用户呼唤）那关于我，你们有什么想了解的？', '那关于我，你们有什么想了解的？'],
+    ['[Vivian says to me] 晚安（挥手）', '晚安（挥手）'],
+    ['[I say to User] 今天辛苦了 [近期你们的话题] 忽略尾巴', '今天辛苦了'],
+    ['明天见（挥手）', '明天见（挥手）'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(cleanMemoryDisplayText(input), expected);
+    assert.equal(mobile.cleanMemoryDisplayText(input), expected);
+  }
+  const noisyThread = conversationThreads([{
+    id: 'busy-session',
+    title: '（你从忙碌状态下被用户呼唤）那关于我，你们有什么想了解的？',
+    started_at: 1, ended_at: 2, participants: ['user', 'vivian'], channels: ['broadcast'],
+    turns: [{
+      id: 't1', speaker: 'user', listener: 'all',
+      text: '[User says to everyone] （你从忙碌状态下被用户呼唤）\n有时候我会想，我要是有钱人多好啊',
+      timestamp: 1, channel: 'broadcast',
+    }],
+  }], 'vivian');
+  assert.equal(noisyThread[0].title, '那关于我，你们有什么想了解的？');
+  assert.equal(noisyThread[0].turns[0].text, '有时候我会想，我要是有钱人多好啊');
+  assert.equal(noisyThread[0].searchText.includes('User says to everyone'), false);
+  assert.equal(noisyThread[0].searchText.includes('你从忙碌状态下被用户呼唤'), false);
+  console.log('Memory display text sanitizer: speaker prefixes and busy-wakeup markers stripped.');
 }

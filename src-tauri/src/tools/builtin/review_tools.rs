@@ -8,7 +8,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::commands::git::{detect_default_base, run_git, run_git_opt};
+use crate::utils::git_repository::{detect_default_base, run_git, run_git_opt};
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext,
     ValidationResult,

@@ -175,6 +175,7 @@ pub fn create_backend(engine: &super::tts::TtsEngine) -> VivianResult<Box<dyn Tt
         TtsEngine::Mimo => Box::new(super::tts_mimo::MimoBackend::new()),
         TtsEngine::ElevenLabs => Box::new(super::tts_elevenlabs::ElevenLabsBackend::new()),
         TtsEngine::Gemini => Box::new(super::tts_gemini::GeminiTtsBackend::new()),
+        TtsEngine::Moss => Box::new(super::tts_moss::MossBackend),
     })
 }
 

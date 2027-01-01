@@ -1,7 +1,9 @@
 import { ReplyWaiting } from '../chibi/replyWaiting';
+import { createThoughtPlayback, thinkingStages } from '../chibi/stagedThinking';
 import { characterAnimation, characterAssetSource, characterVisuals } from '../characterPackages';
 import { CrossPresentation, type CrossPresentationEvent } from '../chibi/crossPresentation';
 import { speechDisplayMotion } from '../chibi/speechPose';
+import { CORNER_PHONE, CORNER_PHONE_ENTRY, cornerPhoneAt, isCornerPhone, type CornerPhone } from '../chibi/cornerPhone';
 import {
   forwardRef,
   useCallback,
@@ -25,6 +27,7 @@ import {
   CHIBI_CHARACTER_IDS,
   frameDurationMs,
   frameStyle,
+  idleSheetSource,
   getMotion,
   IDLE_ACCENT,
   nativeMotion,
@@ -67,7 +70,6 @@ import type { FleeGeometry } from '../chibi/fleePlan';
 import { TapAngerLedger } from '../chibi/tapAnger';
 import { isDissatisfied } from '../chibi/sulkMood';
 import { SheetLoader } from '../chibi/sheetLoader';
-import { optionalAssetSource } from '../utils/optionalResources';
 import { FocusExpression } from '../chibi/focusExpression';
 import type { FocusCue } from '../types';
 import { IdleAccentRhythm } from '../chibi/idleAccentRhythm';
@@ -144,6 +146,17 @@ const IDLE_SLOT = IDLE_SPEC.slot;
 const TEND_SPEC = animation('tend');
 const TEND_OUT_SPEC = animation('tend-out');
 const SLEEP_WAKE_AFTER_MS = 5 * 60_000;
+
+// Chromium shares an animated WebP's playback position with the preloaded
+// image. A new React key alone can display the previous run's final frame.
+// Re-select the same cached source once, after React's initial src update.
+// Synchronous assignments in the same commit are coalesced by the browser.
+function restartNativeAnimation(image: HTMLImageElement | null) {
+  if (!image) return;
+  requestAnimationFrame(() => {
+    if (image.isConnected && image.complete && image.naturalWidth) image.src = image.src;
+  });
+}
 
 /** 接话走位序列进行中仍可插入的动作：由用户操作或物理状态直接驱动。 */
 const PEER_SEQUENCE_INTERRUPTS = new Set(['drag', 'land', 'dizzy', 'thinking', 'sleep', 'wake']);
@@ -521,6 +534,10 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     const poseNameRef = useRef<ChibiPose>('idle');
     const waitingForReplyRef = useRef(false);
     const thinkingExitRef = useRef<{ motion: string; durationMs?: number } | null>(null);
+    const [failedStages, setFailedStages] = useState('');
+    const stages = thinkingStages(characterId);
+    const stagesPath = stages ? sheetUrl(stages, characterId, 'left') : '';
+    const staged = !!stagesPath && stagesPath !== failedStages;
     const crossPresentationRef = useRef(new CrossPresentation(characterId));
     const peerFacingRef = useRef<{ peer: string; direction: ChibiDirection; token: number; shown: number; sideOn: boolean } | null>(null);
     const [, setCrossVersion] = useState(0);
@@ -578,8 +595,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       const timer = window.setTimeout(() => sheetLoader.clear(true), 8_000);
       return () => window.clearTimeout(timer);
     }, [gameMode, poseName, sheetLoader]);
-    const idleSheet = optionalAssetSource(`/chibi/${characterId}-idle-sheet.webp`)
-      ?? optionalAssetSource(`/chibi/motion/${characterId}/${characterId}-idle-sheet.webp`);
+    const idleSheet = idleSheetSource(characterId);
     useEffect(() => {
       if (!idleSheet) return;
       let cancelled = false;
@@ -1042,6 +1058,52 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       return { token, done };
     }, [characterId, clearPoseTimer, playFrames, previewMode, sheetLoader]);
 
+    // 入场和起身共用逐帧图集。记录实际播到的帧，刚坐下一半也可以原路起身。
+    const cornerSession = useRef<{
+      token: number; entry: ChibiAnimationSpec; side: ChibiDirection; frame: number; leaving: boolean;
+    } | null>(null);
+    const leaveCornerPhone = useCallback(() => {
+      const session = cornerSession.current;
+      if (!session || session.token !== sequenceTokenRef.current) return false;
+      if (session.leaving) return true;
+      clearPoseTimer();
+      session.leaving = true;
+      const token = ++sequenceTokenRef.current;
+      session.token = token;
+      const { entry, side, frame } = session;
+      const frames = Array.from({ length: frame }, (_, i) => frame - i - 1);
+      const finish = () => {
+        if (cornerSession.current === session) cornerSession.current = null;
+        returnToTone(token);
+      };
+      if (!frames.length) finish();
+      else void playFrames(entry, frames, frames.map(i => frameDurationMs(entry, i)),
+        token, entry.name, side).then(finish);
+      return true;
+    }, [clearPoseTimer, playFrames, returnToTone]);
+
+    const enterCornerPhone = useCallback(async (motion: CornerPhone, entry: ChibiAnimationSpec,
+      source: string, token: number, holdMs: number) => {
+      const side: ChibiDirection = motion === 'corner-phone-left' ? 'left' : 'right';
+      const session = { token, entry, side, frame: 0, leaving: false };
+      cornerSession.current = session;
+      const frames = Array.from({ length: entry.frames }, (_, i) => i);
+      const ready = await sheetLoader.load(source);
+      if (sequenceTokenRef.current !== token) return;
+      const entered = ready && await playFrames(entry, frames, entry.durations, token,
+        entry.name, side, index => { session.frame = index; });
+      if (sequenceTokenRef.current !== token) return;
+      if (!entered) {
+        cornerSession.current = null;
+        returnToTone(token);
+        return;
+      }
+      setActivePose(motion);
+      poseTimerRef.current = setTimeout(() => {
+        if (sequenceTokenRef.current === token) leaveCornerPhone();
+      }, holdMs);
+    }, [leaveCornerPhone, playFrames, returnToTone, setActivePose, sheetLoader]);
+
     /**
      * 应用一个动作名。
      *
@@ -1064,13 +1126,14 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         && !PEER_SEQUENCE_INTERRUPTS.has(name)) return;
       if (phoneTimerRef.current !== null && phoneAnimationPhaseRef.current !== 'idle'
         && !PHONE_SEQUENCE_INTERRUPTS.has(name)) return;
-      if (poseNameRef.current === 'thinking'
+      if ((!previewMode || (staged && name === 'talk')) && poseNameRef.current === 'thinking'
         && !THINKING_INTERRUPTS.has(name)) {
         if (name === 'thinking') {
           // A new request takes over without restarting the current thought frame.
           thinkingExitRef.current = null;
         } else if (!waitingForReplyRef.current) {
           // Keep the latest reply gesture until the thought animation has left naturally.
+          if (previewMode) clearPoseTimer();
           thinkingExitRef.current = { motion: raw, durationMs };
         }
         return;
@@ -1083,6 +1146,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       }
       if (name === 'wake') { wakeUp(); return; }
       if (wakeUp(() => applyMotion(raw, durationMs))) return;
+      if (spec.name === 'idle' && leaveCornerPhone()) return;
       // 角色未配备专属动作时不请求不存在的图集。
       if ((name === 'tend' || name === 'tend-out') && !supportsTend) return;
       if (name === 'lean') {
@@ -1120,9 +1184,25 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       if (spec.loop) {
         walkFrameDelayMsRef.current = null;
         walkTargetFramesRef.current = null;
+        if (isCornerPhone(spec.name)) {
+          const entry = getMotion(CORNER_PHONE_ENTRY, characterId);
+          const source = nativeMotion(spec, characterId)?.path;
+          if (entry?.kind === 'animation' && entry.sheet && source) {
+            void enterCornerPhone(spec.name, entry, source, token, durationMs || totalDurationMs(spec));
+            return;
+          }
+        }
         // Reserve reply-waiting immediately; its frame timer waits for loading
         // below, while incoming text must still see the thinking state.
-        if (spec.name === 'thinking') { setActivePose(spec.name); return; }
+        if (spec.name === 'thinking' && (!previewMode || staged)) {
+          setActivePose(spec.name);
+          if (previewMode && durationMs) {
+            poseTimerRef.current = setTimeout(() => {
+              if (sequenceTokenRef.current === token) thinkingExitRef.current = { motion: 'idle' };
+            }, durationMs);
+          }
+          return;
+        }
         const enterLoop = () => {
           const holdMs = durationMs && durationMs > 0 ? durationMs : totalDurationMs(spec);
           if (spec.name === 'walk') {
@@ -1167,7 +1247,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         // hold 动作（如睡觉）播完停在末帧，不回基调。
         if (completed && !spec.hold) returnToTone(token);
       })();
-    }, [beginLean, characterId, clearPoseTimer, playFrames, returnToTone, setActivePose, sheetLoader, startBusy, stopBusy, startIdleRoutine, wakeUp]);
+    }, [beginLean, characterId, clearPoseTimer, enterCornerPhone, leaveCornerPhone, playFrames, previewMode, returnToTone, setActivePose, sheetLoader, staged, startBusy, stopBusy, startIdleRoutine, wakeUp]);
 
     /** 原地演示转身（不移动窗口）。 */
     const previewTurn = useCallback((direction: ChibiDirection) => {
@@ -1555,7 +1635,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         if (spec.kind === 'animation' && spec.directions) {
           setWalkDirection(/right|east|右/i.test(group) ? 'right' : 'left');
         }
-        applyMotion(group, spec.name === 'walk' ? 1_500 : POSE_HOLD_MS);
+        applyMotion(group, previewMode && spec.kind === 'animation' && spec.name === 'thinking'
+          ? (staged ? 3800 : totalDurationMs(spec)) : spec.name === 'walk' ? 1_500 : POSE_HOLD_MS);
       },
       focus: (x, y) => {
         const stage = stageRef.current;
@@ -1572,6 +1653,12 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         scaleRef.current = 1;
       },
       resetExpression: () => {
+        if (leaveCornerPhone()) return;
+        if (previewMode && staged && poseNameRef.current === 'thinking') {
+          clearPoseTimer();
+          thinkingExitRef.current = { motion: 'idle' };
+          return;
+        }
         if (wakeUp(() => {})) return;
         // 打断当前动作并回落到 idle：基准姿态只有 idle，没有常驻的「心情底色」，
         // 因此直接回落即可。
@@ -1592,7 +1679,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       startCast,
       cancelCast,
       stopCast,
-    }), [applyMotion, cancelCast, clearPoseTimer, onScaleChange, previewBlink, previewTurn, previewWalk, returnToTone, startBusy, startCast, stopBusy, stopCast, playTurn, playTurnBack, playWalk, walkWhileMoving, startVerticalMove, wakeUp]);
+    }), [applyMotion, cancelCast, clearPoseTimer, leaveCornerPhone, onScaleChange, previewBlink, previewMode, previewTurn, previewWalk, returnToTone, staged, startBusy, startCast, stopBusy, stopCast, playTurn, playTurnBack, playWalk, walkWhileMoving, startVerticalMove, wakeUp]);
 
     // Docking moves the window outside the selected monitor. The clip also
     // hides the body when another monitor occupies the neighbouring space.
@@ -1802,8 +1889,58 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       };
     }, [characterId, sheetLoader]);
 
+    // This clock owns the staged sheet until the hand has returned to rest.
+    // Changes to audio, direction or other loaded sheets must not restart it.
+    const nextMotionRef = useRef(applyMotion);
+    nextMotionRef.current = applyMotion;
+    const stagedPath = staged && poseName === 'thinking' ? stagesPath : '';
+    useEffect(() => {
+      if (!stagedPath) return;
+      const sheet = thinkingStages(characterId);
+      if (!sheet) return;
+      let cancelled = false;
+      let timer: number | undefined;
+      void sheetLoader.load(stagedPath).then(ready => {
+        if (cancelled || poseNameRef.current !== 'thinking') return;
+        if (!ready) {
+          setFailedStages(stagedPath);
+          return;
+        }
+        setSheetVersion(v => v + 1);
+        const playback = createThoughtPlayback(sheet);
+        const started = performance.now();
+        let due = 0;
+        let exiting = false;
+        const tick = () => {
+          if (cancelled || poseNameRef.current !== 'thinking') return;
+          const pending = thinkingExitRef.current;
+          const now = performance.now();
+          if (now >= due || exiting !== !!pending) {
+            exiting = !!pending;
+            const step = playback.next(now - started, !pending ? 'wait' : pending.motion === 'idle' ? 'cancel' : 'reply');
+            if (!step) {
+              thinkingExitRef.current = null;
+              setActivePose('idle');
+              if (pending) nextMotionRef.current(pending.motion, pending.durationMs);
+              return;
+            }
+            setFrame(step.frame);
+            due = now + step.ms;
+          }
+          // Even a long closed-eye hold can yield immediately to incoming text.
+          timer = window.setTimeout(tick, Math.min(45, Math.ceil(due - now)));
+        };
+        tick();
+      });
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }, [characterId, stagedPath, sheetLoader, setActivePose]);
+
     // 循环型帧序列（走动、看手机、思考中）自推进；一次性动作由 applyMotion 自行播完。
     useEffect(() => {
+      if (stagedPath) return undefined;
       const spec = getMotion(poseName, characterId);
       if (!spec || spec.kind !== 'animation' || !spec.loop) {
         return undefined;
@@ -1838,7 +1975,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           }
           // One-based loop bounds: Vivian 4..9, Nana 3..9.
           // Play the intro, then ping-pong without repeating endpoints.
-          if (thinking && !thinkingExitRef.current) {
+          if (thinking && !native && !thinkingExitRef.current) {
             if (current >= Math.min(8, spec.frames - 2)) direction = -1;
             else if (current <= thinkingLoopStart) direction = 1;
           }
@@ -1848,7 +1985,9 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             if (current >= spec.frames - 1) direction = -1;
             else if (current <= 0) direction = 1;
           }
-          const next = thinking
+          // Native WebP loops play straight through. Keep the exit clock in sync
+          // instead of replaying the sheet-only ping-pong segment.
+          const next = thinking && !native
             ? current + (thinkingExitRef.current ? 1 : direction)
             : phoneLoop ? current + direction : (current + 1) % spec.frames;
           if (!native) setFrame(next);
@@ -1860,7 +1999,77 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         cancelled = true;
         if (timer !== null) window.clearTimeout(timer);
       };
-    }, [poseName, characterId, walkDirection, sheetVersion, sheetLoader, applyMotion, setActivePose]);
+    }, [poseName, characterId, walkDirection, sheetVersion, sheetLoader, applyMotion, setActivePose, stagedPath]);
+
+    const freeForIdleAccent = useCallback(() => presenceModeRef.current === 'online' && isAtRest() && dockOff()
+      && canBlink() && !waitingForReplyRef.current && !flingActiveRef.current
+      && phoneTimerRef.current === null && !positioningCoordinator.ambientMoveInFlight
+      && !positioningCoordinator.smartPositioningInFlight && !positioningCoordinator.fleeInFlight
+      && !positioningCoordinator.physicsInFlight, [canBlink, isAtRest]);
+
+    // 角落刷手机只占用一段空闲时间，独立于工作忙碌和贴边。移动后重新计时，
+    // 不轮询窗口位置，也不主动把桌宠移进角落。
+    const lastCornerPhone = useRef<{ motion: CornerPhone; time: number } | null>(null);
+    const cornerAllowed = ambientMotionEnabled && !gameMode && presenceMode === 'online'
+      && dockState === 'Off' && !pressed && !physics.airborne && !fling.active
+      && !speakingRef.current && !crossPresentationRef.current.motion;
+    useEffect(() => {
+      if (previewMode) return;
+      const playing = isCornerPhone(poseName) || poseName === CORNER_PHONE_ENTRY;
+      const stop = () => {
+        if (poseNameRef.current !== poseName || !dockOff() || presenceModeRef.current !== 'online') return;
+        if (leaveCornerPhone()) return;
+        clearPoseTimer();
+        returnToTone();
+      };
+      if (!cornerAllowed) {
+        if (playing) stop();
+        return;
+      }
+      if ((!playing && poseName !== 'idle') || !CORNER_PHONE.some(name => getMotion(name, characterId))) return;
+      const win = getCurrentWindow();
+      let disposed = false;
+      let revision = 0;
+      let timer: number | undefined;
+      const free = () => freeForIdleAccent() && phoneAnimationPhaseRef.current === 'idle'
+        && sleepPhaseRef.current === 'idle' && !focusExpressionRef.current?.quiet(performance.now());
+      const check = async (request: number) => {
+        if (!free()) return;
+        const token = sequenceTokenRef.current;
+        const [position, size, monitor] = await Promise.all([win.outerPosition(), win.outerSize(), currentMonitor()]);
+        if (!monitor || request !== revision) return;
+        const motion = cornerPhoneAt(position, size, monitor.workArea);
+        if (!motion) { lastCornerPhone.current = null; return; }
+        const last = lastCornerPhone.current;
+        if (last?.motion === motion && performance.now() - last.time < 90_000) return;
+        const spec = getMotion(motion, characterId);
+        if (spec?.kind !== 'animation' || !spec.loop) return;
+        const source = nativeMotion(spec, characterId)?.path ?? sheetUrl(spec, characterId, 'left');
+        if (!source) return;
+        const entry = getMotion(CORNER_PHONE_ENTRY, characterId);
+        const assets = [source];
+        if (entry?.kind === 'animation' && entry.sheet) assets.push(sheetUrl(entry, characterId, 'left'));
+        const ready = await Promise.all(assets.map(path => sheetLoader.load(path)));
+        if (!ready.every(Boolean) || request !== revision || token !== sequenceTokenRef.current || !free()) return;
+        lastCornerPhone.current = { motion, time: performance.now() };
+        applyMotion(motion, 16_000);
+      };
+      const moved = () => {
+        if (disposed) return;
+        const request = ++revision;
+        window.clearTimeout(timer);
+        if (playing) return stop();
+        timer = window.setTimeout(() => void check(request).catch(console.warn), 3_000);
+      };
+      if (!playing) moved();
+      const off = win.onMoved(moved).catch(() => undefined);
+      return () => {
+        disposed = true;
+        revision++;
+        window.clearTimeout(timer);
+        void off.then(unlisten => unlisten?.());
+      };
+    }, [cornerAllowed, previewMode, poseName, characterId, applyMotion, clearPoseTimer, freeForIdleAccent, leaveCornerPhone, returnToTone, sheetLoader]);
 
     // 待机点缀：静息时按间隔插播一次循环小动作（如四处张望）。
     //
@@ -1869,7 +2078,12 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
     useEffect(() => {
       if (!IDLE_ACCENT || previewMode) return undefined;
       const { intervalSecs, probability, durationMs } = IDLE_ACCENT;
-      const expression = new FocusExpression(characterId);
+      // One-shot clips play in full. A long look would outlast the second
+      // gesture, so use the short listening pose for that character.
+      const look = resolveMotion('look', characterId);
+      const shortLook = look.name === 'look'
+        && (look.kind === 'pose' || look.loop || totalDurationMs(look) <= durationMs);
+      const expression = new FocusExpression(characterId, shortLook ? 'look' : 'listen');
       const offAttention = listen<Pick<AttentionCue, 'posture' | 'meeting'> | null>(
         'pet:attention', ({ payload }) => expression.observeAttention(payload, performance.now()),
       ).catch(() => undefined);
@@ -1892,11 +2106,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         timer = window.setTimeout(() => {
           timer = null;
           if (cancelled) return;
-          const free = presenceModeRef.current === 'online' && isAtRest() && dockOff()
-            && canBlink() && !waitingForReplyRef.current && !flingActiveRef.current
-            && phoneTimerRef.current === null && !positioningCoordinator.ambientMoveInFlight
-            && !positioningCoordinator.smartPositioningInFlight && !positioningCoordinator.fleeInFlight
-            && !positioningCoordinator.physicsInFlight;
+          const free = freeForIdleAccent();
           const now = performance.now();
           // 音乐停了（超过约 1s 没再收到 PCM）就把律动幅度收回，避免定格在最后一拍。
           if (lastPcmAtRef.current && now - lastPcmAtRef.current > 900) {
@@ -1905,14 +2115,22 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
             physicsLayerRef.current?.style?.setProperty('--music-bounce', '0');
           }
           // 情绪余韵的小拍子（戳后偷瞄/回正、开心回味）优先于常规待机点缀。
-          const beat = directorRef.current?.next(Date.now(), free) ?? null;
+          const quiet = expression.quiet(now);
+          if (gameMode || !dockOff() || presenceModeRef.current !== 'online'
+            || !canBlink() || speakingRef.current || waitingForReplyRef.current || pressedRef.current
+            || positioningCoordinator.peerConversationInProgress || positioningCoordinator.ambientMoveInFlight
+            || positioningCoordinator.physicsInFlight || positioningCoordinator.fleeInFlight) {
+            expression.interrupt();
+          }
+          const beat = directorRef.current?.next(Date.now(), free && !quiet) ?? null;
           if (beat) {
+            expression.interrupt();
             applyMotion(beat.motion, beat.durationMs);
             rhythm.played(now, beat.durationMs);
             arm(nextDelay());
             return;
           }
-          if (free && mouseFollowMode !== 'off') {
+          if (free && !quiet && mouseFollowMode !== 'off') {
             // 空闲时的视线扫视：精力越足、心情越好，看得越勤；生闷气时收敛一点。
             const affect = directorRef.current?.bias(Date.now());
             const energy = useAppStore.getState().currentMood?.energy;
@@ -1938,7 +2156,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         if (focusExpressionRef.current === expression) focusExpressionRef.current = null;
         void off.then(unlisten => unlisten?.());
       };
-    }, [applyMotion, canBlink, characterId, isAtRest, mouseFollowMode, previewMode, setStageGaze]);
+    }, [applyMotion, canBlink, characterId, gameMode, freeForIdleAccent, mouseFollowMode, previewMode, setStageGaze]);
 
     useEffect(() => {
       if (previewMode) {
@@ -2124,13 +2342,44 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           applyMotion(getMotion('music', characterId) ? 'music' : 'happy', 3200);
         }
       });
+      const NEGATIVE_EXPRESSIONS = new Set([
+        'angry', 'sad', 'cry', 'crying', 'upset', 'sulking', 'pout', 'disappointed',
+        'fear', 'scared', 'anxious', 'worried', 'tired', 'sleepy', 'annoyed', 'mad', 'hurt',
+      ]);
+      let lastReplyExpression = '';
+      void add<{ character_id?: string; expression?: string }>('chat:meta', (p) => {
+        if (mine(p.character_id) && p.expression) {
+          lastReplyExpression = p.expression.toLowerCase();
+        }
+      });
+      void add<{ character_id?: string; type?: string; name?: string }>('chat:inline_meta', (p) => {
+        if (mine(p.character_id) && p.type === 'expression' && p.name) {
+          lastReplyExpression = p.name.toLowerCase();
+        }
+      });
+      void add<{ character_id?: string; type?: string; state?: string }>('realtime:event', (p) => {
+        if (!mine(p.character_id)) return;
+        if (p.type === 'ai_audio_started') {
+          setAudioPlaying(true);
+          if (mayShowSpeechFeedback()) applyMotion('talk');
+        } else if (p.type === 'ai_audio_finished' || (p.type === 'state_changed' && p.state === 'idle')) {
+          setAudioPlaying(false);
+          if (mayShowSpeechFeedback()) applyMotion('idle');
+        }
+      });
       void add<{ character_id?: string }>('tts:started', (p) => {
         if (mine(p.character_id)) setAudioPlaying(true);
         // Audio is a display overlay; it must not cancel dragging, sleep or walking.
       });
       void add<{ character_id?: string }>('tts:finished', (p) => {
         if (mine(p.character_id)) setAudioPlaying(false);
-        if (mine(p.character_id) && mayShowSpeechFeedback()) applyMotion('happy', 700);
+        if (mine(p.character_id) && mayShowSpeechFeedback()) {
+          if (NEGATIVE_EXPRESSIONS.has(lastReplyExpression)) {
+            applyMotion('idle');
+          } else {
+            applyMotion('happy', 700);
+          }
+        }
       });
       void add<{ character_id?: string }>('tts:error', (p) => {
         if (mine(p.character_id)) setAudioPlaying(false);
@@ -2265,6 +2514,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
           return;
         }
         if (p.channel !== 'wechat') return;
+        focusExpressionRef.current?.interrupt();
         clearMeetings();
         cross.clear();
         refreshCross();
@@ -2280,6 +2530,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       const startReply = (p: ReplyEvent) => {
         if (!mine(p.character_id) || p.channel === 'wechat') return;
         // Direct user conversation takes over; late peer chunks cannot reclaim it.
+        focusExpressionRef.current?.interrupt();
         clearMeetings();
         cross.clear();
         refreshCross();
@@ -2293,13 +2544,21 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
         updateWaiting();
         applyMotion('talk');
       });
-      const finishReply = (p: ReplyEvent, success = false) => {
+      const finishReply = (p: ReplyEvent & { expression?: string }, success = false) => {
         if (!mine(p.character_id) || p.channel === 'wechat') return;
+        if (p.expression) lastReplyExpression = p.expression.toLowerCase();
         waiting.finish(p.stream_id ?? '');
         updateWaiting();
-        // 聊完一轮开心的话，余温会停留一阵子并影响接下来的巡游与反应。
-        if (success) directorRef.current?.notePraise(Date.now(), 1);
-        if (success && !waiting.thinking && mayShowSpeechFeedback()) applyMotion('happy', 850);
+        // 仅在正向/平和情绪下触发余温表扬与 happy 微动作；生气/委屈/难过/疲惫时绝不强行笑场。
+        const isNegative = NEGATIVE_EXPRESSIONS.has(lastReplyExpression);
+        if (success && !isNegative) directorRef.current?.notePraise(Date.now(), 1);
+        if (success && !waiting.thinking && mayShowSpeechFeedback()) {
+          if (isNegative) {
+            applyMotion('idle');
+          } else {
+            applyMotion('happy', 850);
+          }
+        }
       };
       void add<ReplyEvent>('chat:done', p => finishReply(p, true));
       for (const event of ['chat:error', 'chat:cancelled', 'chat:config_error', 'chat:presence_blocked', 'chat:yielded', 'chat:waiting-ended']) {
@@ -2845,6 +3104,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
 
     /** 连戳到阈值就立即反应，单击仍等待双击判定。 */
     const handleClick = () => {
+      focusExpressionRef.current?.interrupt();
       if (presenceModeRef.current === 'rest' || !dockOff()) return;
       if (scalePressRef.current || Date.now() < suppressClickUntilRef.current) return;
       wakeUp();
@@ -2956,7 +3216,8 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       : speechDisplayMotion(physicalMotion, speakingRef.current, pressed, crossPresentationRef.current.motion);
     // 底边贴边沿用默认比例，窗口与素材接触线对齐。
     const bottomDocked = dockState !== 'Off' && dockPlanRef.current?.side === 'bottom';
-    const activeSpec = resolveMotion(displayMotion, characterId);
+    const activeSpec = displayMotion === 'thinking' && stagedPath && stages
+      ? stages : resolveMotion(displayMotion, characterId);
     const facingNow = peerFacingRef.current?.token === sequenceTokenRef.current;
     // 侧身对望有两种站位：原生转身播完停在单次动图的末帧（姿态仍是 turn），
     // 已经走动的则直接沿用走动收尾的侧身格（姿态是 walk 的第 0 格）。
@@ -3103,6 +3364,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
                 const bounds = event.currentTarget.getBoundingClientRect();
                 const direction = event.clientX < bounds.left + bounds.width / 2 ? 'right' : 'left';
                 hoverDodgeDirectionRef.current = direction;
+                if (focusExpressionRef.current?.quiet(performance.now())) return;
                 const now = Date.now();
                 if (moodDissatisfied || tapLedgerRef.current.isAnnoyed(now)) {
                   reactToDissatisfaction(direction);
@@ -3110,12 +3372,20 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
                 }
                 // 偷看被抓包：正在张望或偷瞄时被鼠标凑近，立刻装作若无其事。
                 if (!gameMode && poseNameRef.current === 'look' && presenceModeRef.current === 'online' && dockOff()) {
+                  focusExpressionRef.current?.interrupt();
                   applyMotion('smug');
                   return;
                 }
                 // 开心余韵：凑过来时主动亲近一下（有冷却），而不是毫无反应。
                 const bias = directorRef.current?.bias(now);
-                if (!bias?.warm || now - lastWarmGreetAtRef.current < WARM_GREET_COOLDOWN_MS) return;
+                if (!bias?.warm) {
+                  if (!gameMode && !previewMode && mouseFollowMode !== 'off' && isAtRest() && dockOff()
+                    && presenceModeRef.current === 'online' && !waitingForReplyRef.current) {
+                    focusExpressionRef.current?.hover(true, performance.now());
+                  }
+                  return;
+                }
+                if (now - lastWarmGreetAtRef.current < WARM_GREET_COOLDOWN_MS) return;
                 const coordinator = positioningCoordinator;
                 if (gameMode || presenceModeRef.current !== 'online' || !dockOff() || !isAtRest()
                   || pressAliveRef.current || waitingForReplyRef.current
@@ -3124,10 +3394,12 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
                   || coordinator.smartPositioningInFlight || coordinator.fleeInFlight
                   || coordinator.peerConversationInProgress || sleepPhaseRef.current !== 'idle'
                   || phoneAnimationPhaseRef.current !== 'idle') return;
+                focusExpressionRef.current?.interrupt();
                 lastWarmGreetAtRef.current = now;
                 applyMotion(Math.random() < 0.5 ? 'happy' : 'smug');
               }}
               onMouseDown={(event) => {
+                focusExpressionRef.current?.interrupt();
                 if (event.button !== 0 || (!previewMode && !event.ctrlKey)) return;
                 if (!dockOff() && edgeSettledRef.current) { onModelClick?.(); return; }
                 if (event.ctrlKey && (previewMode || event.shiftKey)) {
@@ -3154,6 +3426,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
                   onModelClick?.();
                   return;
                 }
+                if (leaveCornerPhone()) return;
                 const spec = getMotion(poseNameRef.current, characterId);
                 // 点击期间保留看手机动作，并继续向调用方报告点击。
                 const phoneAnimation = isPhoneAnimation(spec);
@@ -3191,6 +3464,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
                 if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) cancelScaleHold();
               }}
               onMouseLeave={() => {
+                focusExpressionRef.current?.hover(false, performance.now());
                 hoverDodgeDirectionRef.current = null;
                 cancelScaleHold();
                 lastPressDurationRef.current = undefined;
@@ -3213,6 +3487,7 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
               {playingNative && nativeSpec && (
                 <img
                   key={`${nativeSpec.path}:${nativeRun}`}
+                  ref={nativeSpec.loop ? undefined : restartNativeAnimation}
                   className="chibi-pet-native"
                   src={nativeSpec.path}
                   alt=""

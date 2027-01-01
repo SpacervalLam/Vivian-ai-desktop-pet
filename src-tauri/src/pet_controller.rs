@@ -874,8 +874,10 @@ mod tests {
 
     #[test]
     fn sprite_motion_uses_frontend_vocabulary_without_motion_files() {
-        let loader = ResourceLoader::new("nonexistent-test-resources", "vivian");
-        let manifest = crate::engine::manifest::ResourceManifest::from_loader(&loader);
+        let loader = ResourceLoader::new("nonexistent-test-resources", "custom-pet");
+        let model = crate::engine::manifest::ModelManifest::from_chibi_vocab_for_test("custom-pet")
+            .expect("chibi motion vocabulary");
+        let manifest = crate::engine::manifest::ResourceManifest::from_manifest(model);
         assert!(loader.get_motion("happy").is_none());
         assert_eq!(motion_target(&manifest, " happy "), ("happy".into(), true));
         assert_eq!(motion_target(&manifest, "idle"), ("idle".into(), true));

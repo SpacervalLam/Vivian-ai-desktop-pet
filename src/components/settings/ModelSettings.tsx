@@ -635,6 +635,7 @@ export const WorkModelProviderSelector: React.FC<{
     provider_type: string;
     endpoint: string;
     model?: string;
+    context_window?: number;
     api_key: string;
     api_secret: string;
     app_id: string;
@@ -678,11 +679,12 @@ export const WorkModelProviderSelector: React.FC<{
       | null;
     const cachedProfile = cached && typeof cached === 'object' ? cached : null;
 
-    // ③ 覆盖 provider_type / endpoint / model，并写入（或清空）凭据
+    // ③ 覆盖 provider_type / endpoint / model / context_window，并写入（或清空）凭据
     const patch: {
       provider_type: string;
       endpoint: string;
       model?: string;
+      context_window?: number;
       api_key: string;
       api_secret: string;
       app_id: string;
@@ -695,6 +697,9 @@ export const WorkModelProviderSelector: React.FC<{
     };
     if (preset.defaultModel) {
       patch.model = preset.defaultModel;
+    }
+    if (preset.contextWindow) {
+      patch.context_window = preset.contextWindow;
     }
     onPatch(patch);
   };

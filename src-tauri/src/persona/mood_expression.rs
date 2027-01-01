@@ -17,12 +17,12 @@ struct MoodProfile {
     attention: String,
     event: String,
 }
-fn profile(id:&str)->Option<&'static MoodProfile>{
- static CACHE:once_cell::sync::Lazy<std::sync::Mutex<BTreeMap<String,&'static MoodProfile>>>=once_cell::sync::Lazy::new(||std::sync::Mutex::new(BTreeMap::new()));
- let raw = crate::character_packages::text(id, "mood.json");
- if raw.is_empty(){return None;}
- let mut cache=CACHE.lock().unwrap();if let Some(p)=cache.get(raw){return Some(*p);}
- let p=Box::leak(Box::new(serde_json::from_str::<MoodProfile>(raw).ok()?));cache.insert(raw.into(),p);Some(p)
+fn profile(id: &str) -> Option<MoodProfile> {
+    // Parsed only for a mood-specific prompt. Never keep historical package
+    // contents alive in a second, process-wide cache.
+    let raw = crate::character_packages::text(id, "mood.json");
+    if raw.is_empty() { return None; }
+    serde_json::from_str(&raw).ok()
 }
 fn group(label: EmotionLabel) -> &'static str {
     match label {
@@ -64,7 +64,7 @@ fn directive_for(p: &MoodProfile, base: CharacterExpression, dominant: EmotionLa
     Some(format!("{marker} {body} {limit}"))
 }
 pub fn directive(id: &str, dominant: EmotionLabel, intensity: f64, lang: &str) -> Option<String> {
-    directive_for(profile(id)?,default_persona_for(id).expression,dominant,intensity,lang)
+    directive_for(&profile(id)?,default_persona_for(id).expression,dominant,intensity,lang)
 }
 fn inner_for(p: &MoodProfile, dominant: EmotionLabel, intensity: f64, topic: Option<&str>, event: &str) -> Option<String> {
     let topic=topic.map(str::trim).filter(|t|!t.is_empty());let has_event=!event.trim().is_empty();
@@ -77,22 +77,47 @@ fn inner_for(p: &MoodProfile, dominant: EmotionLabel, intensity: f64, topic: Opt
     (!lines.is_empty()).then(||lines.join("；"))
 }
 pub fn inner_reaction(id: &str, dominant: EmotionLabel, intensity: f64, topic: Option<&str>, event: &str, _lang: &str) -> Option<String> {
-    inner_for(profile(id)?,dominant,intensity,topic,event)
+    inner_for(&profile(id)?,dominant,intensity,topic,event)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture(id: &str)->(MoodProfile,CharacterExpression){
-        let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let root=if root.join("../character-packs").is_dir(){root.join("../character-packs")}else{root.join("../../character-packs")};
-        let read=|file:&str|std::fs::read_to_string(root.join(id).join("prompts").join(file)).unwrap();
-        (serde_json::from_str(&read("mood.json")).unwrap(),serde_json::from_str(&read("traits.json")).unwrap())
+    fn fixture(kind: &str)->(MoodProfile,CharacterExpression){
+        let anger_sass = if kind == "sharp" { 0.18 } else { -0.15 };
+        let inner_anger = if kind == "sharp" { ["有点较真了", "忍住直接拆台"] } else { ["先缓一缓", "把节奏放慢"] };
+        let mut groups = BTreeMap::new();
+        for (name, sass_delta, inner) in [
+            ("positive", 0.05, ["挺轻快的", "心情很不错"]),
+            ("low", -0.08, ["有点低落", "想安静待着"]),
+            ("anger", anger_sass, inner_anger),
+            ("curiosity", 0.02, ["有点在意", "想多看两眼"]),
+        ] {
+            let mut delta = BTreeMap::new();
+            delta.insert("sass".into(), sass_delta);
+            delta.insert("genki".into(), 0.05);
+            groups.insert(name.into(), MoodGroup {
+                delta,
+                phrasing: ["语气更贴合当下感受。".into(), "今の気分に合う口調にする。".into(), "match the current tone naturally.".into()],
+                inner: [inner[0].into(), inner[1].into()],
+            });
+        }
+        let profile = MoodProfile {
+            groups,
+            quip: kind == "sharp",
+            attention: "注意到 {topic}".into(),
+            event: "记着刚才的变动".into(),
+        };
+        let traits = CharacterExpression {
+            tsundere: 0.4, clingy: 0.4, genki: 0.5, sass: 0.5,
+            healing: 0.5, curiosity: 0.5, ritual: 0.5, habit_awareness: 0.5,
+        };
+        (profile, traits)
     }
     #[test]
     fn optional_mood_profiles_preserve_distinct_voices_and_bounded_parameters(){
-        for id in ["deepseek","claude","chatgpt"] {
-            let(p,base)=fixture(id);
+        for kind in ["sharp", "calm"] {
+            let(p,base)=fixture(kind);
             for label in [EmotionLabel::Joy,EmotionLabel::Closeness,EmotionLabel::Anger,EmotionLabel::Sadness,EmotionLabel::Fear,EmotionLabel::Loneliness,EmotionLabel::Curiosity]{
                 for intensity in [0.0,0.2,0.31,0.9,1.0,f64::NAN]{
                     let e=adjust(base.clone(),p.groups.get(group(label)),gain(intensity));
@@ -104,14 +129,14 @@ mod tests {
             assert!(inner_for(&p,EmotionLabel::Joy,0.2,None," ").is_none());
             let line=inner_for(&p,EmotionLabel::Anger,0.8,Some("空数组"),"需求变化").unwrap();assert!(line.contains("空数组"));assert!(!line.contains("气死我了"));
         }
-        let(ds,db)=fixture("deepseek");let(cl,cb)=fixture("claude");
-        assert!(adjust(db.clone(),ds.groups.get("anger"),1.0).sass>db.sass);
-        assert!(adjust(cb.clone(),cl.groups.get("anger"),1.0).sass<cb.sass);
-        assert_ne!(inner_for(&ds,EmotionLabel::Anger,0.8,None,""),inner_for(&cl,EmotionLabel::Anger,0.8,None,""));
+        let(sharp,sb)=fixture("sharp");let(calm,cb)=fixture("calm");
+        assert!(adjust(sb.clone(),sharp.groups.get("anger"),1.0).sass>sb.sass);
+        assert!(adjust(cb.clone(),calm.groups.get("anger"),1.0).sass<cb.sass);
+        assert_ne!(inner_for(&sharp,EmotionLabel::Anger,0.8,None,""),inner_for(&calm,EmotionLabel::Anger,0.8,None,""));
     }
     #[test]
     fn absent_packages_never_inject_another_characters_voice(){
-        for id in ["uninstalled", "vivian", "nana"] {
+        for id in ["uninstalled", "custom-a", "custom-b"] {
             assert!(directive(id,EmotionLabel::Joy,1.0,"zh").is_none());
             assert!(inner_reaction(id,EmotionLabel::Joy,1.0,None,"event","zh").is_none());
         }

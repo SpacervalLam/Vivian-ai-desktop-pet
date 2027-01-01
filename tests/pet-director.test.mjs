@@ -57,15 +57,19 @@ assert.ok(afterPraise < beforePraise * 0.6, 'praise dilutes the guard');
 
 // ── 角色脾气 ────────────────────────────────────────────────────────────────
 
-assert.ok(profileFor('vivian').peekDelayMs < profileFor('deepseek').peekDelayMs, 'vivian forgives sooner than deepseek');
-assert.ok(profileFor('vivian').patience > profileFor('claude').patience, 'vivian is more patient than claude');
+assert.deepEqual(profileFor('test-a'), profileFor('test-b'));
+const custom = profileFor('test-a', { peekDelayMs: 1200, patience: 1.25, glowMotion: 'happy' });
+assert.equal(custom.peekDelayMs, 1200);
+assert.equal(custom.patience, 1.25);
+assert.equal(custom.glowMotion, 'happy');
+assert.deepEqual(profileFor('test-b', { patience: NaN, peekDelayMs: -1 }), profileFor());
 assert.equal(profileFor('unknown').peekDelayMs, profileFor(undefined).peekDelayMs, 'unknown characters use the base profile');
 
 // ── 戳后余韵：生闷气 → 偷瞄 → 回正 ─────────────────────────────────────────
 
 {
-  const director = new PetDirector('vivian', 0);
-  const profile = profileFor('vivian');
+  const director = new PetDirector('test-a', 0);
+  const profile = profileFor('test-a');
   director.notePoke(0, true);
   assert.equal(director.bias(0).sullen, true);
   assert.equal(director.next(profile.peekDelayMs - 1, true), null, 'it does not peek while still fuming');
@@ -82,8 +86,8 @@ assert.equal(profileFor('unknown').peekDelayMs, profileFor(undefined).peekDelayM
 
 // 舞台被占用时偷瞄顺延，而不是丢掉；繁忙期间不偷瞄。
 {
-  const director = new PetDirector('vivian', 0);
-  const profile = profileFor('vivian');
+  const director = new PetDirector('test-a', 0);
+  const profile = profileFor('test-a');
   director.notePoke(0, true);
   assert.equal(director.next(profile.peekDelayMs, false), null, 'busy stage defers the peek');
   assert.equal(director.nextDueAt(), profile.peekDelayMs + 600);
@@ -92,23 +96,23 @@ assert.equal(profileFor('unknown').peekDelayMs, profileFor(undefined).peekDelayM
 
 // 只要还在戳，偷瞄就继续往后推，不会先服软。
 {
-  const director = new PetDirector('vivian', 0);
+  const director = new PetDirector('test-a', 0);
   director.notePoke(0, true);
   director.notePoke(2_000, false);
-  const profile = profileFor('vivian');
+  const profile = profileFor('test-a');
   assert.equal(director.next(profile.peekDelayMs, true), null);
   assert.equal(director.next(2_000 + profile.peekDelayMs, true)?.kind, 'peek');
 }
 
 // 被夸时直接顺毛：取消偷瞄余韵，改为安静后的回味（强度不够则不回味）。
 {
-  const director = new PetDirector('deepseek', 0);
+  const director = new PetDirector('test-b', 0);
   director.notePoke(0, true);
   director.notePraise(1_000, 0.5);
   assert.equal(director.next(6_000, true), null, 'praise cancels the pending sulk aftertaste');
 
-  const glowing = new PetDirector('deepseek', 0);
-  const profile = profileFor('deepseek');
+  const glowing = new PetDirector('test-b', 0);
+  const profile = profileFor('test-b');
   glowing.notePraise(0, 1);
   assert.equal(glowing.bias(0).warm, true);
   assert.equal(glowing.next(profile.glowDelayMs - 1, true), null);
@@ -118,8 +122,8 @@ assert.equal(profileFor('unknown').peekDelayMs, profileFor(undefined).peekDelayM
 
 // 忙碌时回味顺延。
 {
-  const director = new PetDirector('vivian', 0);
-  const profile = profileFor('vivian');
+  const director = new PetDirector('test-a', 0);
+  const profile = profileFor('test-a');
   director.notePraise(0, 1);
   assert.equal(director.next(profile.glowDelayMs, false), null);
   assert.equal(director.next(profile.glowDelayMs + 600, true)?.kind, 'glow');
@@ -127,8 +131,8 @@ assert.equal(profileFor('unknown').peekDelayMs, profileFor(undefined).peekDelayM
 
 // 生闷气时被轻轻摸头：当作被哄，直接消气且不再偷瞄。
 {
-  const director = new PetDirector('vivian', 0);
-  const profile = profileFor('vivian');
+  const director = new PetDirector('test-a', 0);
+  const profile = profileFor('test-a');
   director.notePoke(0, true);
   assert.equal(director.bias(profile.peekDelayMs).sullen, true);
   director.noteGentleTouch(profile.peekDelayMs + 200, true);

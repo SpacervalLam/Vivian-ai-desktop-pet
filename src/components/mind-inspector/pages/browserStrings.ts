@@ -57,4 +57,4 @@ const strings = {
     settings: 'ブラウザー設定', clearData: '現在のプロファイルのサイトデータを消去', clearDataHint: '現在の通常またはプライベートプロファイルの Cookie、サイトストレージ、キャッシュ、サイト権限を消去します。ブックマーク、履歴、ダウンロード済みファイルは保持されます。', clearDataConfirm: '現在のプロファイルのサイトデータを消去しますか？サイトからログアウトされます。',
   },
 };
-for (const [language, values] of Object.entries(strings)) i18n.addResourceBundle(language, 'translation', { embeddedBrowser: values }, true, false);
+for (const [language, values] of Object.entries(strings)) i18n.addResourceBundle(language, 'workbench', { embeddedBrowser: values }, true, false);

@@ -85,14 +85,12 @@ assert.match(reaction, /fn clean_relay\(/, 'the relay has its own cleaner that k
 assert.match(reaction, /VISUAL_RELAY_MAX_CHARS: usize = 140/, 'the relay gets a wider budget than a 60-char touch reaction');
 
 // —— 4. 下拉文案三语齐全 ——
-const i18n = await readFile('src/i18n/index.ts', 'utf8');
-for (const key of ['tool_notes', 'tool_shortcuts', 'tool_screen', 'tool_settings', 'screen_saved', 'screen_copied']) {
-  assert.equal((i18n.match(new RegExp(`\\b${key}:`, 'g')) ?? []).length, 3, `${key} must exist in zh / en / ja`);
-}
-// 转述走的是 pet_reaction 档位，设置面板的说明必须说清它现在还承担什么。
-assert.equal((i18n.match(/routing_pet_reaction_help:/g) ?? []).length, 3, 'the routing help must exist in zh / en / ja');
-for (const help of [/转述/, /relaying screen-analysis/, /言い換え/]) {
-  assert.match(i18n, help, 'each language explains the relay role');
+for (const [language, relay] of [['zh-CN', /转述/], ['en', /relaying screen-analysis/], ['ja', /言い換え/]]) {
+  const catalog = await readFile(`src/i18n/locales/${language}.ts`, 'utf8');
+  for (const key of ['tool_notes', 'tool_shortcuts', 'tool_screen', 'tool_settings', 'screen_saved', 'screen_copied', 'routing_pet_reaction_help']) {
+    assert.equal((catalog.match(new RegExp(`\\b${key}:`, 'g')) ?? []).length, 1, `${language}: ${key}`);
+  }
+  assert.match(catalog, relay, `${language} explains screen-analysis relay`);
 }
 
 delete globalThis.invoke;

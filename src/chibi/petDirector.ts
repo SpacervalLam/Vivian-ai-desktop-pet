@@ -48,15 +48,6 @@ const BASE_PROFILE: DirectorProfile = {
   glowMotion: 'smug',
 };
 
-/** 各角色被哄好的节奏不同：好哄的偷瞄来得早，慢热的要晾久一点。 */
-const PROFILES: Record<string, Partial<DirectorProfile>> = {
-  vivian: { peekDelayMs: 2800, forgiveDelayMs: 1500, glowDelayMs: 2300, patience: 1.15, warmthHalfLifeMs: 110_000 },
-  nana: { peekDelayMs: 3300, forgiveDelayMs: 1800, glowDelayMs: 2800, patience: 1.1, warmthHalfLifeMs: 95_000, glowMotion: 'happy' },
-  deepseek: { peekDelayMs: 4200, forgiveDelayMs: 2500, glowDelayMs: 3000, patience: 0.9, warmthHalfLifeMs: 80_000 },
-  claude: { peekDelayMs: 4600, forgiveDelayMs: 2600, glowDelayMs: 3200, patience: 0.85, warmthHalfLifeMs: 75_000 },
-  chatgpt: { peekDelayMs: 3200, forgiveDelayMs: 1900, glowDelayMs: 2600, patience: 1.05, warmthHalfLifeMs: 90_000, glowMotion: 'happy' },
-};
-
 const NUMERIC_PROFILE_FIELDS = [
   'peekDelayMs', 'peekMs', 'forgiveDelayMs', 'glowDelayMs', 'patience', 'warmthHalfLifeMs',
 ] as const;
@@ -69,11 +60,10 @@ const MOTION_PROFILE_FIELDS = ['peekMotion', 'calmMotion', 'glowMotion'] as cons
  * 非空动作名；异常字段被忽略并回落内置值，坏配置不会让节奏变成 NaN。
  */
 export function profileFor(
-  characterId?: string | null,
+  _characterId?: string | null,
   overrides?: Partial<DirectorProfile>,
 ): DirectorProfile {
-  const id = (characterId ?? '').trim().toLowerCase();
-  const profile: DirectorProfile = { ...BASE_PROFILE, ...(PROFILES[id] ?? {}) };
+  const profile: DirectorProfile = { ...BASE_PROFILE };
   if (!overrides) return profile;
   const mutable = profile as unknown as Record<string, number | string>;
   for (const field of NUMERIC_PROFILE_FIELDS) {

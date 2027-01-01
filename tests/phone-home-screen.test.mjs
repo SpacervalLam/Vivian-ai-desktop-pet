@@ -23,6 +23,7 @@ const built = await build({
       export const invoke=(...args)=>window.nativeInvoke(...args);
       export const convertFileSrc=p=>p;
       export const emit=async(name,payload)=>window.nativeCalls.push({command:'emit',name,payload});
+      export const emitTo=async(target,name,payload)=>window.nativeCalls.push({command:'emitTo',target,name,payload});
       export const listen=async(name,callback)=>{(window.nativeListeners[name]??=new Set()).add(callback);return()=>window.nativeListeners[name].delete(callback)};
       export const getCurrentWindow=()=>({label:'chat',startDragging:async()=>window.nativeCalls.push({command:'start_dragging'}),isVisible:async()=>true,onDragDropEvent:async()=>()=>{},onFocusChanged:async()=>()=>{},setFocus:async()=>{},hide:async()=>{}});
       export class WebviewWindow {static getByLabel=async()=>null;}
@@ -66,8 +67,15 @@ try {
         if(command==='get_system_mute')return true;
         if(command==='list_gallery_images')return [...(window.imported||[]),...Array.from({length:5},(_,i)=>({name:'chat-'+(i+1)+'.png',path:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="hsl('+(i*62+200)+' 55% 55%)"/><text x="60" y="72" text-anchor="middle" fill="white" font-size="30">'+(i+1)+'</text></svg>'),modified:Date.now()/1000-i*60}))];
         if(command==='get_recognition_status')return false;
+        if(command==='get_realtime_status')return {state:window.callId?'active':'idle',character_id:args.characterId,call_id:window.callId,muted:false,speaker_on:true};
+        if(command==='start_realtime_call'){
+          window.callId='phone-fixture';
+          window.dispatchNative('realtime:event',{type:'state_changed',character_id:args.characterId,state:'active'});
+          return;
+        }
+        if(command==='stop_realtime_call'){window.callId=null;return;}
+        if(command==='realtime_work_items')return [{session_id:'demo',title:'筛选西安城墙附近的酒店',steps:6,running:true,revision:4,stage:'working'}];
         if(command==='get_chat_history')return[{id:'h1',role:'assistant',content:'天色慢慢暗下来了，城市的灯刚好亮起。',timestamp:Date.now()-60000,metadata:{channel:'wechat'}},{id:'h2',role:'user',content:'一起看看曼哈顿的晚霞吧。',timestamp:Date.now()-30000,metadata:{channel:'wechat'}}];
-        if(command==='get_user_avatar_data_url')return null;
         if(command==='get_avatar_url')return '/icons/vivian.webp';
         return[];
       };
@@ -269,6 +277,10 @@ try {
   await page.locator('.phone-weather-page').waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '时钟', exact: true }).click();
   await page.locator('.phone-clock-page').waitFor();
+  const formatButton = page.locator('.phone-clock-format');
+  await formatButton.hover();
+  assert.equal(await formatButton.getAttribute('data-glass-hovered'), '');
+  assert.match(await formatButton.evaluate(el => getComputedStyle(el).backdropFilter), /blur/);
   assert.equal(await page.locator('.phone-world-clock-row').count(), 4, 'clock page shows the world clock list');
   await page.getByRole('button',{name:'切换时间格式',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'切换时间格式',exact:true}).getAttribute('aria-pressed'),'true');
@@ -282,6 +294,7 @@ try {
   // The Photos widget opens an in-phone gallery with chat photos and bundled wallpapers.
   await page.locator('.phone-photo-widget').click();
   await page.locator('.phone-gallery-page').waitFor();
+  assert.match(await page.locator('.phone-gallery-tabbar').evaluate(el => getComputedStyle(el).backdropFilter), /blur/);
   await page.waitForFunction(() => document.querySelectorAll('.phone-gallery-cell').length === 7);
   await page.getByRole('button',{name:'导入照片',exact:true}).click();
   await page.keyboard.press('Escape');
@@ -466,7 +479,25 @@ try {
   await draft.fill('还没发出的草稿');
   await page.locator('.chat-thread-bubble.is-user').waitFor();
   await page.locator('.chat-page-departing').waitFor({ state: 'hidden' });
+  const outgoing = page.locator('.chat-thread-bubble.is-user').first();
+  assert.deepEqual(await outgoing.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.borderTopLeftRadius, style.borderBottomRightRadius, getComputedStyle(el, '::before').content];
+  }), ['rgb(0, 122, 255)', '20px', '5px', 'none']);
+  assert.equal(await page.locator('.chat-user-avatar').first().innerText(), '我');
+  assert.equal(await page.locator('.chat-sender-name').first().innerText(), 'Vivian');
   const controls = page.locator('.is-chat-room :is(.chat-app-navigation, .chat-title, .chat-icon-button, .chat-composer-pill, .chat-composer-dock)');
+  await page.locator('.chat-nav-actions button[aria-label="语音通话"]').click();
+  await page.locator('.call-work').waitFor();
+  await page.evaluate(() => window.dispatchNative('realtime:event', { type: 'asr_partial', character_id: 'vivian', text: '每晚预算改到四百五十元以内。' }));
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(31000);
+  assert.equal(await page.locator('.chat-device-screen.is-locked').count(), 0);
+  assert.equal(await page.evaluate(() => window.nativeCalls.find(c => c.command === 'start_realtime_call').args.characterId), 'vivian');
+  if (process.env.PHONE_SCREENSHOTS) await page.locator('.chat-device').screenshot({ path: path.join(process.env.PHONE_SCREENSHOTS, 'phone-call.png') });
+  await page.getByRole('button', { name: '挂断', exact: true }).click();
+  await page.locator('.call-work').waitFor({ state: 'detached' });
+  assert.equal(await draft.inputValue(), '还没发出的草稿');
   assert.ok(await controls.evaluateAll(nodes => nodes.length >= 5 && nodes.every(el => getComputedStyle(el).backdropFilter === 'none')), 'LINE uses flat app controls');
   const more = page.locator('.chat-nav-actions button').last();
   await more.hover();
@@ -483,6 +514,31 @@ try {
   assert.ok(await bottomInset() >= (await page.locator('.chat-composer-dock').boundingBox()).height, 'multiline input leaves room for the last message');
   await draft.fill('还没发出的草稿');
   if (process.env.PHONE_SCREENSHOTS) await page.locator('.chat-device').screenshot({ path: path.join(process.env.PHONE_SCREENSHOTS, 'phone-conversation.png') });
+  // Check actual LINE draft and sent-message layout without writing to the system clipboard.
+  await draft.evaluate(async input => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 450;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#406994';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve))], 'wide.png', {type:'image/png'}));
+    input.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
+    window.dispatchNative('chat:user_image', {channel:'wechat', character_id:'vivian', data_url:canvas.toDataURL()});
+  });
+  for (const selector of ['.chat-composer-pill img[alt="wide.png"]', '.chat-image-thumb']) {
+    const size = await page.locator(selector).last().evaluate(async img => {
+      await img.decode();
+      const box = img.getBoundingClientRect();
+      const frame = img.parentElement.getBoundingClientRect();
+      return {width:box.width, height:box.height, frameWidth:frame.width, frameHeight:frame.height};
+    });
+    assert.ok(Math.abs(size.width / size.height - 16 / 9) < 0.001, selector);
+    assert.equal(size.frameWidth, size.width, selector);
+    assert.equal(size.frameHeight, size.height, selector);
+  }
+  await page.locator('.chat-composer-pill img[alt="wide.png"] + button').click();
   await page.evaluate(() => { window.themeSetting='dark';window.dispatchNative('config:theme-changed', { theme: 'dark' }); });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   assert.equal(await page.locator('.chat-device-screen').evaluate(el => getComputedStyle(el).getPropertyValue('--ios-content').trim()), '#0b0b0d');

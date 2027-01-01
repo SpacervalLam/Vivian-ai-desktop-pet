@@ -212,7 +212,7 @@ pub fn clear_pair_history_for_test() {
 pub fn topic_peer_affinity(target_id: &str, title: &str, tags: &[String]) -> f64 {
     let combined = format!("{} {}", title, tags.join(" ")).to_lowercase();
     let raw = crate::character_packages::text(&target_id.to_ascii_lowercase(), "topic_interests.json");
-    let keywords: Vec<String> = serde_json::from_str::<serde_json::Value>(raw)
+    let keywords: Vec<String> = serde_json::from_str::<serde_json::Value>(&raw)
         .ok()
         .map(|value| {
             if let Some(arr) = value.get("peer_affinity_keywords").and_then(|v| v.as_array()) {

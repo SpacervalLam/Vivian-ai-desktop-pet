@@ -232,14 +232,14 @@ mod tests {
     use super::*;
     #[test]
     fn analysis_character_protocol_preserves_explicit_targets() {
-        let ids=["vivian".to_string(),"nana".to_string()].into_iter().chain(crate::character_packages::active().into_iter().map(|p|p.id));
-        for id in ids {
-            let target=AnalysisCharacter::try_from(id).unwrap();
+        for pkg in crate::character_packages::active() {
+            let target = AnalysisCharacter::try_from(pkg.id).unwrap();
             let encoded = serde_json::to_string(&target).unwrap();
             assert_eq!(encoded, format!("\"{}\"", target.id()));
             assert_eq!(serde_json::from_str::<AnalysisCharacter>(&encoded).unwrap(), target);
         }
         assert!(serde_json::from_str::<AnalysisCharacter>("\"unknown\"").is_err());
+        assert!(AnalysisCharacter::try_from("uninstalled-custom-pet".to_string()).is_err());
     }
     #[test]
     fn only_explicit_save_actions_write_files() {

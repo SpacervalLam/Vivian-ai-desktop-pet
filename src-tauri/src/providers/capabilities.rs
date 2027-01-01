@@ -258,7 +258,14 @@ pub fn default_context_window(model: &str) -> u64 {
         VendorId::OpenAi => 400_000,
         VendorId::Anthropic => 200_000,
         VendorId::Gemini => 1_000_000,
-        VendorId::Deepseek => 128_000,
+        VendorId::Deepseek => {
+            let lower = model.to_ascii_lowercase();
+            if lower.starts_with("deepseek-v4") || lower.starts_with("deepseek-flash") {
+                1_000_000
+            } else {
+                128_000
+            }
+        }
         VendorId::Glm => 131_072,
         VendorId::Kimi => 131_072,
         VendorId::Qwen => 131_072,
@@ -267,5 +274,19 @@ pub fn default_context_window(model: &str) -> u64 {
         VendorId::Mimo => 131_072,
         VendorId::Wenxin | VendorId::Spark => 8_192,
         VendorId::Unknown => 131_072,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_context_window_recognizes_deepseek_v4_and_flash() {
+        assert_eq!(default_context_window("deepseek-flash"), 1_000_000);
+        assert_eq!(default_context_window("deepseek-v4-flash"), 1_000_000);
+        assert_eq!(default_context_window("deepseek-v4-pro"), 1_000_000);
+        assert_eq!(default_context_window("deepseek-chat"), 128_000);
+        assert_eq!(default_context_window("deepseek-reasoner"), 128_000);
     }
 }

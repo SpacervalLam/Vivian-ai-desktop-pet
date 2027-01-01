@@ -1,6 +1,9 @@
 import i18n from 'i18next';
 const strings = {
   "zh-CN": {
+    "projectControllersList": "{{names}} 可操控此项目",
+    "projectReadOnlyAll": "所有桌宠均为只读",
+    "companionPermissions": "桌宠操控权限（未勾选为只读）",
     "filterLabel": "筛选任务状态",
     "filterAll": "全部",
     "filterRunning": "运行中",
@@ -43,6 +46,9 @@ const strings = {
     "openProject": "在资源管理器中打开"
   },
   "en": {
+    "projectControllersList": "{{names}} can control this project",
+    "projectReadOnlyAll": "All pets have read-only access",
+    "companionPermissions": "Pets with control access (unchecked pets can only read)",
     "filterLabel": "Filter by task status",
     "filterAll": "All",
     "filterRunning": "Running",
@@ -85,6 +91,9 @@ const strings = {
     "openProject": "Open in File Explorer"
   },
   "ja": {
+    "projectControllersList": "操作できるデスクトップペットは {{names}} です",
+    "projectReadOnlyAll": "すべてのデスクトップペットが読み取り専用です",
+    "companionPermissions": "操作を許可するデスクトップペット（未選択は読み取り専用）",
     "filterLabel": "タスクの状態で絞り込む",
     "filterAll": "すべて",
     "filterRunning": "実行中",
@@ -127,4 +136,4 @@ const strings = {
     "openProject": "エクスプローラーで開く"
   }
 };
-for (const [lang, values] of Object.entries(strings)) i18n.addResourceBundle(lang, 'translation', { sessionSidebar: values }, true, false);
+for (const [lang, values] of Object.entries(strings)) i18n.addResourceBundle(lang, 'workbench', { sessionSidebar: values }, true, false);

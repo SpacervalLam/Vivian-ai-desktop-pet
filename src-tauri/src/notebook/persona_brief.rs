@@ -352,14 +352,16 @@ mod tests {
 
     #[test]
     fn brief_names_the_character() {
-        let brief = brief_zh("vivian");
-        assert!(brief.contains("Vivian"), "应含角色名: {brief}");
+        let mut cfg = load_persona_for_notes("custom-pet");
+        cfg.identity.name = "CustomPet".into();
+        let brief = brief_from_config(&cfg, Lang::Zh);
+        assert!(brief.contains("CustomPet"), "应含角色名: {brief}");
     }
 
     #[test]
     fn brief_fits_the_budget() {
         // 人设精简版每轮都进 prompt，超预算就失去意义
-        for id in ["vivian", "nana"] {
+        for id in ["custom-a", "custom-b"] {
             for lang in [Lang::Zh, Lang::En] {
                 let brief = brief_from_config(&load_persona_for_notes(id), lang);
                 assert!(
@@ -432,8 +434,10 @@ mod tests {
 
     #[test]
     fn english_brief_is_produced() {
-        let brief = brief_en("vivian");
-        assert!(brief.contains("Vivian"), "{brief}");
+        let mut cfg = load_persona_for_notes("custom-pet");
+        cfg.identity.name = "CustomPet".into();
+        let brief = brief_from_config(&cfg, Lang::En);
+        assert!(brief.contains("CustomPet"), "{brief}");
         assert!(
             !brief.contains("；"),
             "英文版不该残留中文分号: {brief}"

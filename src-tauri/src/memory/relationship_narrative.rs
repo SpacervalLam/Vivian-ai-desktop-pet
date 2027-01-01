@@ -95,6 +95,15 @@ pub fn append(char_id: &str, incoming: Vec<NarrativeEntry>) -> VivianResult<()> 
     save(char_id, &merge_entries(load(char_id), incoming, MAX_ENTRIES))
 }
 
+pub fn clear(char_id: &str) -> VivianResult<()> {
+    let _guard = WRITE_LOCK.lock();
+    let path = file_path(char_id);
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
 fn save(char_id: &str, entries: &[NarrativeEntry]) -> VivianResult<()> {
     let path = file_path(char_id);
     let raw = serde_json::to_string_pretty(entries)

@@ -46,6 +46,7 @@ pub fn music_feedback_enabled() -> bool { MUSIC_FEEDBACK.load(Ordering::Relaxed)
 
 pub fn quiet_reason(state: &AppState) -> Option<&'static str> {
     if crate::companion_quiet::active() { return Some("do_not_disturb"); }
+    if crate::commands::realtime_voice::any_in_call(state) { return Some("realtime_call"); }
     let config = state.config.read().get_all().companion;
     if config.game_companion && crate::game_companion::active() { return Some("game_companion"); }
     config.quiet_reason(chrono::Local::now().hour())

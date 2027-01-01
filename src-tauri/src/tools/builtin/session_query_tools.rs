@@ -344,7 +344,7 @@ fn find_session(session_id: &str, current: &str, char_id: &str) -> Option<Value>
 /// 仍然完整保存在会话里，正是「压缩后还能读回原文」的数据源。
 fn session_doc(session_id: &str, ctx: &ToolUseContext) -> Option<Value> {
     if session_id == ctx.session_id {
-        let session = crate::commands::coding_agent::CODING_AGENT.get_session(session_id)?;
+        let session = crate::brain::coding_agent::CODING_AGENT.get_session(session_id)?;
         return Some(json!({
             "session_id": session.session_id,
             "char_id": session.char_id,

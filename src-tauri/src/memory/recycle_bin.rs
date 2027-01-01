@@ -62,6 +62,14 @@ impl RecycleBin {
         Ok(())
     }
 
+    pub fn clear_all(&self) {
+        self.inner.lock().entries.clear();
+        *self.dirty.lock().unwrap() = true;
+        if let Err(e) = self.save() {
+            tracing::warn!("[RecycleBin] 清空落盘失败: {e}");
+        }
+    }
+
     pub fn push(&self, item: MemoryItem, reason: impl Into<String>) {
         let mut data = self.inner.lock();
         data.entries.push(RecycleEntry {

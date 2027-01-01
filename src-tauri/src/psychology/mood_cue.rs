@@ -432,16 +432,7 @@ fn default_rules() -> Vec<CueRule> {
                 weight: 0.5,
             },
         },
-        // 情绪低落：负效价 → 持续低落
-        CueRule {
-            name: "sad",
-            condition: Box::new(|m| m.valence < -0.3),
-            cue: MoodCue {
-                accent: "dizzy".into(),
-                weight: 0.6,
-            },
-        },
-        // 委靡无力：明显低落 + 低唤醒 → 持续无力（仅真正「闷到极点」才晕）
+        // 委靡无力：明显低落 + 低唤醒 → 持续无力（必须排在更宽泛的 sad 之前，否则永远不可达）
         // 阈值抬高：valence 仅略低于 0（日常「有点闷/有点丧」）不应闪晕脸，
         // 回落到 idle 更自然；只有 valence < -0.45 这种明确低落才进 dizzy（与 sad 兜底呼应）。
         CueRule {
@@ -450,6 +441,15 @@ fn default_rules() -> Vec<CueRule> {
             cue: MoodCue {
                 accent: "dizzy".into(),
                 weight: 0.45,
+            },
+        },
+        // 情绪低落：负效价 → 持续低落
+        CueRule {
+            name: "sad",
+            condition: Box::new(|m| m.valence < -0.3),
+            cue: MoodCue {
+                accent: "dizzy".into(),
+                weight: 0.6,
             },
         },
         // 好奇观察：中性效价 + 中唤醒 → 思考打量
@@ -752,9 +752,11 @@ mod tests {
 
     #[test]
     fn test_listless_rule() {
-        // 明显低落 + 低唤醒（valence < -0.45）→ 闪一张无力脸
+        // 明显低落 + 低唤醒（valence < -0.45, arousal < 0.25）→ 命中 listless（weight 0.45），不被 sad 遮蔽
         let mood = make_mood(-0.5, 0.2, 20.0, 10.0);
-        assert_eq!(mood_to_cue(&mood).accent, "dizzy");
+        let cue = mood_to_cue(&mood);
+        assert_eq!(cue.accent, "dizzy");
+        assert!((cue.weight - 0.45).abs() < 1e-6, "listless 应优先于 sad 命中，实际 weight={}", cue.weight);
     }
 
     #[test]

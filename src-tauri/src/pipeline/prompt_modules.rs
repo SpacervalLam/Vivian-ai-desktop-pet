@@ -587,6 +587,7 @@ pub fn section_heading(id: &str, lang: &str) -> &'static str {
             "memory_group" => "## Things you remember",
             "memory_md" => "### Your long-term memory notes (you wrote these yourself)",
             "memory_recall" => "### What comes to mind right now",
+            "ongoing_stories" => "## Ongoing Stories",
             "user_profile_group" => "## What you know about them",
             _ => "",
         },
@@ -640,6 +641,7 @@ pub fn section_heading(id: &str, lang: &str) -> &'static str {
             "memory_group" => "## 覚えていること",
             "memory_md" => "### あなたの長期メモ（自分で書き溜めたもの）",
             "memory_recall" => "### 今ふと思い浮かぶこと",
+            "ongoing_stories" => "## 続いている話題・出来事",
             "user_profile_group" => "## ユーザについて知っていること",
             _ => "",
         },
@@ -693,6 +695,7 @@ pub fn section_heading(id: &str, lang: &str) -> &'static str {
             "memory_group" => "## 你记得的事",
             "memory_md" => "### 你的长期记忆笔记（你自己写下的）",
             "memory_recall" => "### 此刻浮上心头的",
+            "ongoing_stories" => "## 进行中的故事",
             "user_profile_group" => "## 你对用户的了解",
             _ => "",
         },
@@ -825,7 +828,7 @@ pub fn build_notebook_persona_brief_all(lang: &str) -> String {
 /// 语言标志与语言指令按界面语言（lang）动态生成，不固定为中文。
 pub(super) fn character_voice_guide(char_id: &str, section: &str, lang: &str) -> Option<String> {
     let lang_norm = normalize_lang(lang);
-    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "voice_guides.json"))
+    serde_json::from_str::<serde_json::Value>(&crate::character_packages::text(char_id, "voice_guides.json"))
         .ok()
         .and_then(|v| v.get(section)?.get(lang_norm)?.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
 }
@@ -1064,6 +1067,8 @@ pub struct PromptParts {
     /// 不是原始消息列表，而是封包后的经历摘要，让 LLM 理解"最近发生过什么"
     /// 而不是"数据库里有哪几条记忆"。
     pub episode_section: Option<String>,
+    /// 跨日进行中的故事线（来自日记 OngoingStories，让白天对话自然延续长周期生活叙事）
+    pub ongoing_stories_section: Option<String>,
     /// 内联表情/动作标签使用说明（可选，inline_expression 启用时注入）
     ///
     /// 告知 LLM 可在回复文本中嵌入 <e name="happy" dur="3000"/>、<m name="wave"/> 标签，
@@ -1147,6 +1152,8 @@ pub struct PromptParts {
     pub available_tool_names: Vec<String>,
     /// Discovery may remain available when network access is disabled.
     pub can_discover_web_search: bool,
+    /// 本轮是否允许通过直接工具或 `ChatLookup` 软工具联网核验公开事实。
+    pub has_web_search: bool,
     /// 本轮是否与持续约定 / 待办维护相关。
     ///
     /// 由 `agreement_context_relevant` 判定（记忆里带约定记录、或本轮话在
@@ -1159,6 +1166,10 @@ pub struct PromptParts {
     pub own_life_section: Option<String>,
     /// 本轮轻量对话动量提示（纯规则零延迟），辅助接住玩梗/吐槽/深聊/实务语域。
     pub turn_momentum_section: Option<String>,
+    /// Stable, factual summary of runtime capabilities enabled for this companion
+    /// (filtered by `disabled_names(AgentSide::Companion)`). Decoupled from per-turn
+    /// tool schema visibility so casual chat never falsely denies enabled abilities.
+    pub enabled_capabilities_summary: Option<String>,
     pub agreement_context: bool,
 }
 
@@ -1843,7 +1854,9 @@ mod tests {
             assert_eq!(build_tools_block(Some("sample_tool"), false, lang), english);
         }
         assert!(build_tools_block(Some("sample_tool"), true, "zh").is_empty());
-        assert!(build_tool_minimal_identity("nana", "ja").contains("優しく"));
+        let identity = build_tool_minimal_identity("test-presenter", "ja");
+        assert!(identity.contains("LANG_JA_JP_ONLY"));
+        assert!(identity.contains("Test-presenter"));
     }
 
     /// 广播渠道风格指南：明确告知模型用户只说了一遍、是对在场所有人说的。
@@ -1890,8 +1903,12 @@ mod tests {
     #[test]
     fn notebook_brief_all_lists_every_character() {
         let all = build_notebook_persona_brief_all("zh");
-        assert!(all.contains("Vivian"), "{all}");
-        assert!(all.contains("Nana"), "{all}");
+        let packages = crate::character_packages::active();
+        if packages.is_empty() {
+            assert!(all.is_empty());
+            return;
+        }
+        for package in packages { assert!(all.contains(&package.name), "{all}"); }
         assert!(all.contains("认领"), "应说明按角色认领: {all}");
     }
 

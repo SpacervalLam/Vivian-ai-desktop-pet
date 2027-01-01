@@ -335,17 +335,28 @@ pub fn build_relational_arm(
         return Vec::new();
     }
 
-    // 构建实体名 → 记忆 ID 映射
-    let mut entity_to_memories: HashMap<String, Vec<String>> = HashMap::new();
-    for entry in all_entries {
-        let result = super::entity_extract::extract(&entry.content);
-        for entity in &result.entities {
-            entity_to_memories
-                .entry(entity.name.clone())
-                .or_default()
-                .push(entry.id.clone());
+    // 直接基于图谱已有索引（source_memory_id + entity.memory_ids）并受 allowed_ids 边界约束，
+    // 不再每次查询全量重跑正则/jieba entity_extract::extract。
+    let allowed_ids: std::collections::HashSet<&str> =
+        all_entries.iter().map(|e| e.id.as_str()).collect();
+    let collect_entity_mids = |entity_name: &str, source_mid: &str| -> Vec<String> {
+        let mut mids = Vec::new();
+        if !source_mid.is_empty() && allowed_ids.contains(source_mid) {
+            mids.push(source_mid.to_string());
         }
-    }
+        for mid in graph.entity_memory_ids(&[entity_name], limit.saturating_mul(2).max(8)) {
+            if allowed_ids.contains(mid.as_str()) && !mids.contains(&mid) {
+                mids.push(mid);
+            }
+        }
+        mids
+    };
+
+    let fanout_dir = match parsed.direction {
+        RelationDirection::Out => super::graph_store::FanoutDirection::Out,
+        RelationDirection::In => super::graph_store::FanoutDirection::In,
+        RelationDirection::Both => super::graph_store::FanoutDirection::Both,
+    };
 
     let mut hits = Vec::new();
 
@@ -354,8 +365,8 @@ pub fn build_relational_arm(
         let seed1 = parsed.seeds[0].as_str();
         let seed2 = parsed.seeds[1].as_str();
 
-        let fanout1 = graph.fanout(&[seed1], &parsed.relation_types, 2, limit * 2);
-        let fanout2 = graph.fanout(&[seed2], &parsed.relation_types, 2, limit * 2);
+        let fanout1 = graph.fanout_directed(&[seed1], &parsed.relation_types, fanout_dir, 2, limit * 2);
+        let fanout2 = graph.fanout_directed(&[seed2], &parsed.relation_types, fanout_dir, 2, limit * 2);
 
         // 找交集
         let entities1: HashMap<String, &FanoutResult> = fanout1
@@ -370,35 +381,38 @@ pub fn build_relational_arm(
         for (name, r1) in &entities1 {
             if let Some(r2) = entities2.get(name) {
                 // 共同邻居
-                if let Some(memory_ids) = entity_to_memories.get(name) {
-                    for mid in memory_ids {
-                        hits.push(RelationalHit {
-                            memory_id: mid.clone(),
-                            hop: r1.hop + r2.hop,
-                            via_relation: r1.via_relation.clone(),
-                            seed: format!("{}+{}", seed1, seed2),
-                            edge_weight: (r1.edge_weight + r2.edge_weight) / 2.0,
-                        });
-                    }
+                let mut mids = collect_entity_mids(name, &r1.source_memory_id);
+                if !r2.source_memory_id.is_empty()
+                    && allowed_ids.contains(r2.source_memory_id.as_str())
+                    && !mids.contains(&r2.source_memory_id)
+                {
+                    mids.push(r2.source_memory_id.clone());
+                }
+                for mid in mids {
+                    hits.push(RelationalHit {
+                        memory_id: mid,
+                        hop: r1.hop + r2.hop,
+                        via_relation: r1.via_relation.clone(),
+                        seed: format!("{}+{}", seed1, seed2),
+                        edge_weight: (r1.edge_weight + r2.edge_weight) / 2.0,
+                    });
                 }
             }
         }
     } else {
-        // 单 seed：直接 fanout
+        // 单 seed：按解析出的方向执行定向 fanout
         let seed_strs: Vec<&str> = parsed.seeds.iter().map(|s| s.as_str()).collect();
-        let fanout = graph.fanout(&seed_strs, &parsed.relation_types, 2, limit * 2);
+        let fanout = graph.fanout_directed(&seed_strs, &parsed.relation_types, fanout_dir, 2, limit * 2);
 
         for result in &fanout {
-            if let Some(memory_ids) = entity_to_memories.get(&result.entity_name) {
-                for mid in memory_ids {
-                    hits.push(RelationalHit {
-                        memory_id: mid.clone(),
-                        hop: result.hop,
-                        via_relation: result.via_relation.clone(),
-                        seed: parsed.seeds[0].clone(),
-                        edge_weight: result.edge_weight,
-                    });
-                }
+            for mid in collect_entity_mids(&result.entity_name, &result.source_memory_id) {
+                hits.push(RelationalHit {
+                    memory_id: mid,
+                    hop: result.hop,
+                    via_relation: result.via_relation.clone(),
+                    seed: parsed.seeds[0].clone(),
+                    edge_weight: result.edge_weight,
+                });
             }
         }
     }
@@ -593,5 +607,66 @@ mod tests {
         // 无匹配 → 默认 friend_of
         let types = infer_social_relation_types_from_query("小明的关系网");
         assert!(types.contains(&RelationType::FriendOf));
+    }
+
+    #[test]
+    fn test_build_relational_arm_respects_direction_and_uses_graph_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(KnowledgeGraph::new(dir.path().join("graph.json")));
+        // 入边：红杉 -> 腾讯（投资了）；出边：腾讯 -> 哔哩哔哩（投资了）
+        let r_in = super::super::entity_extract::ExtractionResult {
+            entities: vec![
+                super::super::entity_extract::Entity {
+                    name: "红杉".into(),
+                    entity_type: super::super::entity_extract::EntityType::Organization,
+                    salience: 0.9,
+                },
+                super::super::entity_extract::Entity {
+                    name: "腾讯".into(),
+                    entity_type: super::super::entity_extract::EntityType::Organization,
+                    salience: 0.9,
+                },
+            ],
+            relations: vec![super::super::entity_extract::Relation {
+                subject: "红杉".into(),
+                object: "腾讯".into(),
+                relation_type: RelationType::InvestedIn,
+                context: "红杉投资了腾讯".into(),
+                confidence: 0.9,
+            }],
+        };
+        let r_out = super::super::entity_extract::ExtractionResult {
+            entities: vec![
+                super::super::entity_extract::Entity {
+                    name: "腾讯".into(),
+                    entity_type: super::super::entity_extract::EntityType::Organization,
+                    salience: 0.9,
+                },
+                super::super::entity_extract::Entity {
+                    name: "哔哩哔哩".into(),
+                    entity_type: super::super::entity_extract::EntityType::Organization,
+                    salience: 0.9,
+                },
+            ],
+            relations: vec![super::super::entity_extract::Relation {
+                subject: "腾讯".into(),
+                object: "哔哩哔哩".into(),
+                relation_type: RelationType::InvestedIn,
+                context: "腾讯投资了哔哩哔哩".into(),
+                confidence: 0.9,
+            }],
+        };
+        graph.ingest_extraction(&r_in, "mem_in", 100.0);
+        graph.ingest_extraction(&r_out, "mem_out", 200.0);
+
+        let mut m_in = MemoryItem::new("红杉投资了腾讯".into(), super::super::types::Granularity::Summary, 0.8);
+        m_in.id = "mem_in".into();
+        let mut m_out = MemoryItem::new("腾讯投资了哔哩哔哩".into(), super::super::types::Granularity::Summary, 0.8);
+        m_out.id = "mem_out".into();
+
+        // “谁投资了腾讯” 是 In 方向：只应召回入边 mem_in，不混淆出边 mem_out
+        let hits = build_relational_arm(&graph, "谁投资了腾讯", &[m_in, m_out], 5);
+        assert!(hits.iter().any(|h| h.memory_id == "mem_in"), "应召回入边记忆: {hits:?}");
+        assert!(!hits.iter().any(|h| h.memory_id == "mem_out"), "In 方向查询不应混入出边记忆: {hits:?}");
     }
 }

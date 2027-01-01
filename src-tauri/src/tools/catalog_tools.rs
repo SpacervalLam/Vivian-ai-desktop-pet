@@ -408,7 +408,7 @@ impl Tool for ToolSearchTool {
                 },
                 "max_results": {
                     "type": "integer",
-                    "description": "Maximum tools returned by keyword search or select, default 5, at most 20",
+                    "description": "Maximum tools returned by keyword search, group or select, default 5, at most 20",
                     "minimum": 1,
                     "maximum": 20
                 }
@@ -559,7 +559,9 @@ mod tests {
             system.register_tool(Arc::new(Named(name)));
         }
         assert!(search.search("group:media", 5, true).1.is_empty());
+        assert!(search.search("group:media", 0, false).1.is_empty());
         assert_eq!(search.search("group:media", 1, false).1, ["media_control"]);
+        assert_eq!(search.search("group:media", 2, false).1, ["media_control", "local_audio"]);
         assert_eq!(search.search_allowed("group:media", 5, false, Some(&["local_audio".into()])).1, ["local_audio"]);
         system.set_disabled_tools(vec!["media_control".into()], vec![]);
         assert!(search.search("group:media", 5, false).1.is_empty());

@@ -2,9 +2,8 @@ import { StrictMode } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { invoke } from '@tauri-apps/api/core';
 import { setCharacterId } from './characterContext';
-import { mountApartment } from './utils/apartmentLoader';
+import { initializeWindowLanguage } from './i18n/windows';
 import { initializeCharacterPackages } from './characterPackages';
 import { initializeOptionalResources } from './utils/optionalResources';
 
@@ -25,7 +24,7 @@ const WINDOW_COMPONENTS = new Map<string, () => Promise<{ default: ComponentType
   ['restart_prompt', () => import('./components/RestartPromptWindow')],
 ]);
 
-// Auxiliary windows that do not call `t(...)` from the full 556 KB translation catalog
+// Auxiliary windows that do not call `t(...)` from the translation catalog
 // only need lightweight `i18n.language` tracking.
 // `toast` is NOT lite: its ConfirmToast / Toast components call `t('tool_confirm.*')`
 // and `t('common.close')`, so an empty resource bundle renders raw keys to the user.
@@ -57,6 +56,13 @@ function showError(msg: string): void {
       <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{msg}</pre>
     </div>
   );
+}
+
+async function initializeWindowResources(view: string | null) {
+  await initializeCharacterPackages();
+  if (!view || view === 'config' || view === 'memory') {
+    await initializeOptionalResources();
+  }
 }
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -95,22 +101,13 @@ if (!isTauri && params.get('view') === 'rig_preview') {
         window.dispatchEvent(new Event('character-packages:changed'));
         if (event.payload.phase === 'loaded' && !view && currentWindowLabel === event.payload.id) window.location.reload();
       });
-      await initializeCharacterPackages();
-      if (!view || view === 'room' || view === 'config' || view === 'memory') {
-        await initializeOptionalResources();
-      }
-      if (view === 'room') {
-        await mountApartment(container);
-        return;
-      }
-
-      // i18n 初始化有副作用（i18next init），必须在渲染任何窗口组件前完成
-      if (view && LITE_I18N_VIEWS.has(view)) {
-        await import('./i18n/lite');
-      } else {
-        await import('./i18n');
-      }
-      await import('./styles/global.css');
+      // Register changes first. Every window module expects resources and
+      // translations to be ready when its top-level code runs.
+      await Promise.all([
+        initializeWindowResources(view),
+        initializeWindowLanguage(view !== null && LITE_I18N_VIEWS.has(view)),
+        import('./styles/global.css'),
+      ]);
 
       const loadWindow = view ? WINDOW_COMPONENTS.get(view) : undefined;
       const { default: WindowComponent } = await (loadWindow ? loadWindow() : import('./App'));
@@ -133,7 +130,6 @@ if (!isTauri && params.get('view') === 'rig_preview') {
         setTimeout(showWindow, 2000);
       }
     } catch (e) {
-      if (view === 'room') void invoke('set_room_mode', { active: false }).catch(() => {});
       showError(String(e instanceof Error ? e.message : e));
     }
   })();

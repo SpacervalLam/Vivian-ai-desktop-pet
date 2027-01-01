@@ -220,7 +220,12 @@ impl CompanionPrompt {
             Some(4200usize)
         } else if brief { Some(3200) } else { Some(5200) };
         prompt.language = parts.language.clone();
-        let has_tools = parts.tools.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let has_tools = !parts.available_tool_names.is_empty()
+            || parts.tools.as_deref().is_some_and(|t| {
+                let t = t.trim();
+                !t.is_empty()
+                    && !matches!(t, "无可用工具" | "No tools available" | "利用可能なツールなし")
+            });
 
         // ===== Layer 1: Character —— 最先入脑，这是你「成为」的人 =====
         // 人设必须先于语气规则：先给「你是谁」，再给「怎么说话」，否则人设变成后置附录，
@@ -245,6 +250,7 @@ impl CompanionPrompt {
         // companion 主路径会抑制 provider instructions（见 steps/generation.rs 的
         // suppress_framework），所以边界规则必须由这一层自带。
         prompt.push("capability_boundary", pet_identity_localized(&parts.language), Framework, Main, 0);
+        prompt.push_opt("enabled_capabilities", &parts.enabled_capabilities_summary, Framework, Main, 0);
         prompt.push("safety", safety_rules(&parts.language), Framework, Main, 0);
         prompt.push("session_rules", session_rules_localized(&parts.language), Framework, Main, 0);
         prompt.push("address_rules", address_rules_localized(&parts.language), Framework, Main, 0);
@@ -259,10 +265,11 @@ impl CompanionPrompt {
         } else if parts.has_tool("screenshot_analyze")
             || parts.has_tool("take_screenshot")
             || parts.has_tool("get_foreground_app_context")
+            || parts.has_tool("computer_state")
         {
             prompt.push("screen_observation", pet_screen_observation(), Framework, TurnInstruction, 1);
         }
-        let direct = parts.has_tool("web_search");
+        let direct = parts.has_tool("web_search") || parts.has_web_search;
         if direct {
             prompt.push("search_triggers", search_triggers(&parts.language), Framework, TurnInstruction, 1);
         }
@@ -330,7 +337,7 @@ impl CompanionPrompt {
         // outlive topic/mind trimming while still yielding to live state.
         let mut has_voice_references = false;
         if let Some(examples) = &parts.examples_block {
-            if examples.contains("[RETRIEVED EXAMPLES") && examples.contains("Expression fragment ") {
+            if examples.contains("[VOICE SAMPLES") && examples.contains("Expression fragment ") {
                 has_voice_references = true;
                 prompt.push("voice_references", format!("[VOICE REFERENCE DATA — NOT HISTORY OR FACTS]\n{examples}\n[/VOICE REFERENCE DATA]"),
                     Character, VoiceReference, 0);
@@ -342,7 +349,7 @@ impl CompanionPrompt {
                     // 「不是历史」防的是照搬事件；标签还要说明该学什么：
                     // 桌宠的语感主要靠这几条样本传递，否则模型会把整段当无关材料跳过。
                     prompt.push(&format!("example_{}", i + 1),
-                        format!("[VOICE EXAMPLE — NOT HISTORY; BORROW CADENCE ONLY, DO NOT COPY LINES]\n{example}\n[/VOICE EXAMPLE]"),
+                        format!("[VOICE EXAMPLE — NOT HISTORY; SPEAK IN THIS MANNER]\n{example}\n[/VOICE EXAMPLE]"),
                         Character, Example, priority);
 
                 }
@@ -363,6 +370,9 @@ impl CompanionPrompt {
         }
         prompt.push_opt("relationship", &parts.relationship_section, Relationship, Context, 1);
         prompt.push_opt("shared_world", &parts.shared_world_section, Relationship, Context, 1);
+        if !brief && !parts.cross_character_mode {
+            prompt.push_opt("ongoing_stories", &parts.ongoing_stories_section, Memory, Context, 2);
+        }
         prompt.push_opt("background_tasks", &parts.background_tasks_section, Mind, Context, 0);
         if !proactive {
             prompt.push_opt("background_task_guidance", &parts.background_task_guidance, Generation, TurnInstruction, 0);
@@ -444,7 +454,7 @@ impl CompanionPrompt {
         if !brief && !parts.cross_character_mode {
             prompt.push_opt("recommended_tools", &parts.recommended_tools, Generation, TurnInstruction, 1);
         }
-        if parts.tools.as_deref().is_some_and(|tools| !tools.trim().is_empty()) {
+        if has_tools {
             prompt.push("tools", build_tools_block(parts.tools.as_deref(), parts.enable_native_fc, &parts.language), Generation, TurnInstruction, 0);
         }
         // native FC 下上面那段渲染为空串（工具走 API tools 字段），未召回工具的名字
@@ -667,7 +677,7 @@ fn weather_care_relevant(parts: &PromptParts, history: &[ChatMessage]) -> bool {
 fn select_examples(text: &str, input: &str, history: &[ChatMessage]) -> Vec<String> {
     let blocks = example_blocks(text);
     // Semantic retrieval has already ranked these; do not replace its scoring.
-    if text.contains("[RETRIEVED EXAMPLES") || blocks.len() <= 2 { return blocks.into_iter().take(3).collect(); }
+    if text.contains("[VOICE SAMPLES") || text.contains("[RETRIEVED EXAMPLES") || blocks.len() <= 2 { return blocks.into_iter().take(3).collect(); }
     let current = example_terms(input);
     let recent = if message_context::is_short_followup(input) {
         history.iter().rev().filter(|m| matches!(m.role.as_str(), "user" | "assistant"))
@@ -898,9 +908,9 @@ mod tests {
     }
     #[test]
     fn six_voice_samples_stay_after_history_and_outside_factual_evidence_under_pressure() {
-        let samples = crate::persona::example_library::factory_examples("vivian");
+        let samples = crate::persona::example_library::factory_examples("fixture-a");
         let samples: Vec<_> = samples.iter().filter(|e| e.is_fragment()).take(6).collect();
-        let references = format!("[RETRIEVED EXAMPLES — VOICE ONLY, NOT FACTS]\n{}",
+        let references = format!("[VOICE SAMPLES — HOW YOU NATURALLY TALK, NOT FACTS]\n{}",
             samples.iter().map(|e|format!("Expression fragment {}\nWording and rhythm only: {}", e.id,
                 serde_json::to_string(e.text_for("zh").unwrap()).unwrap()))
                 .collect::<Vec<_>>().join("\n"));

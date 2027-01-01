@@ -10,6 +10,8 @@ pub mod bundle_reader;
 pub mod character_behavior;
 pub mod character_registry;
 pub mod character_packages;
+#[cfg(test)]
+mod character_integration_tests;
 pub mod character_residency;
 pub mod chat_partner;
 pub mod chat_partner_memory;
@@ -18,6 +20,10 @@ pub mod sns_runtime;
 pub mod chat_partner_policy;
 pub mod commands;
 pub(crate) mod spoken_turn;
+pub(crate) mod chat_delivery;
+pub(crate) mod presence_delivery;
+pub(crate) mod webview_lifecycle;
+pub(crate) mod inspector_attention;
 pub mod config;
 pub mod companion_policy;
 pub mod companion_runtime;
@@ -75,6 +81,7 @@ pub mod plugin_contract;
 pub mod plugin_advisor_contract;
 pub mod plugin_advisor;
 pub mod provider_preset_updates;
+pub(crate) mod provider_preset_service;
 pub mod desktop_contract;
 pub mod desktop_native;
 mod desktop_guide;
@@ -92,6 +99,7 @@ pub mod startup;
 mod recovery;
 #[cfg(windows)]
 pub use recovery::run_supervisor as run_recovery_supervisor;
+mod generation;
 pub mod state;
 pub mod storage;
 pub mod tools;
@@ -379,6 +387,7 @@ pub fn run() {
             commands::character_packages::import_character_package,
             commands::character_packages::import_character_packages,
             commands::character_packages::uninstall_character_package,
+            commands::character_packages::retry_character_cleanup,
             commands::character_package_updates::check_character_package_updates,
             commands::character_package_updates::update_character_packages,
             commands::characters::list_chat_partners,
@@ -581,7 +590,6 @@ pub fn run() {
             commands::history::get_chat_history_all,
             commands::history::get_latest_previews,
             commands::history::search_chat_history,
-            commands::chat::update_last_assistant_timestamp,
             commands::pet_reaction::generate_pet_reaction,
             commands::window::set_window_position,
             commands::window::sync_desktop_pet_contacts,
@@ -598,6 +606,7 @@ pub fn run() {
             commands::window::stop_cursor_tracking,
             commands::window::start_window_drag,
             commands::window::stop_window_drag,
+            commands::window::drag_window_until_release,
             commands::window::start_edge_menu_watcher,
             commands::coding_agent::coding_new_session,
             commands::coding_agent::coding_isolation_preview,
@@ -612,6 +621,9 @@ pub fn run() {
             commands::coding_agent::coding_set_workspace_read_only,
             commands::coding_agent::coding_set_permission,
             commands::coding_agent::coding_permission_status,
+            commands::coding_agent::coding_list_project_permissions,
+            commands::coding_agent::coding_set_project_companion_access,
+            commands::coding_agent::coding_set_project_controllers,
             commands::coding_agent::coding_set_model,
             commands::coding_agent::coding_set_reasoning_level,
             commands::coding_agent::coding_memory_snapshot,
@@ -667,7 +679,8 @@ pub fn run() {
             commands::tasks::get_agent_task,
             commands::tasks::cancel_agent_task,
             commands::plugins::list_plugins,
-            commands::apartment::apartment_plugin_status,
+            commands::plugins::plugin_advisor_state,
+            commands::plugins::plugin_advisor_action,
             commands::optional_resources::optional_resource_status,
             commands::optional_resources::install_optional_resource,
             commands::plugins::plugin_paths,
@@ -719,10 +732,6 @@ pub fn run() {
             commands::window::ensure_chat_interactive,
             commands::window::freeze_window_webview,
             commands::window::thaw_window_webview,
-            commands::apartment_host::set_room_mode,
-            commands::apartment_host::watch_room_escape,
-            commands::apartment_host::stop_room_escape_watcher,
-            commands::apartment_host::set_room_escape_suppressed,
             commands::window::show_chat_animated,
             edge_menu::edge_menu_ready,
             edge_menu::edge_menu_status,
@@ -819,6 +828,7 @@ pub fn run() {
             commands::tts::prefetch_tts,
             commands::tts::list_tts_voices,
             commands::tts::test_tts,
+            commands::tts::moss_tts_action,
             commands::tts::start_gpt_sovits_service,
             commands::tts::stop_gpt_sovits_service,
             commands::tts::get_gpt_sovits_service_status,
@@ -839,6 +849,12 @@ pub fn run() {
             commands::realtime_voice::get_realtime_config,
             commands::realtime_voice::set_realtime_config,
             commands::realtime_voice::send_realtime_text,
+            commands::realtime_voice::set_realtime_audio,
+            commands::realtime_voice::test_moss_live_connection,
+            commands::moss_screen::moss_screen_control,
+            commands::moss_screen::moss_screen_frame,
+            commands::realtime_voice::realtime_work_items,
+            commands::realtime_voice::control_realtime_work,
             commands::rag::add_rag_document,
             commands::rag::delete_rag_document,
             commands::rag::list_rag_documents,
@@ -850,9 +866,6 @@ pub fn run() {
             commands::environment::get_pet_attention_cue,
             commands::environment::update_environment,
             commands::environment::get_startup_greeting,
-            commands::config::save_user_avatar,
-            commands::config::get_user_avatar_data_url,
-            commands::config::clear_user_avatar,
             commands::config::get_settings_catalog,
             commands::config::get_desktop_settings,
             commands::config::get_work_models,
@@ -1004,6 +1017,7 @@ pub fn run() {
                         || crate::companion_runtime::quiet_reason(&gate_app.state::<Arc<AppState>>()).is_none()
                 }));
                 crate::brain::work_notices::set_app_handle(app.handle().clone());
+                crate::brain::work_supervisor::set_app_handle(app.handle().clone());
                 let inbox_app = app.handle().clone();
                 crate::brain::work_notices::set_message_sink(Arc::new(move |character, id, session, title, body| {
                     crate::brain::interaction_runtime::receive_work(&inbox_app, character, id, session, title, body);
@@ -1020,7 +1034,7 @@ pub fn run() {
                 crate::tools::builtin::work_subagent_tools::set_app_handle(app.handle().clone());
                 crate::tools::builtin::pet_tools::set_app_handle(app.handle().clone());
                 crate::tools::builtin::presence_tools::set_app_handle(app.handle().clone());
-                crate::tools::builtin::dock_tools::set_app_handle(app.handle().clone());
+                crate::tools::builtin::dock_tools::set_dock_host(std::sync::Arc::new(app.handle().clone()));
                 crate::tools::builtin::question_tools::set_app_handle(app.handle().clone());
                 crate::tools::builtin::plan_tools::set_app_handle(app.handle().clone());
                 crate::tools::builtin::work_agent_tools::set_app_handle(app.handle().clone());
@@ -1061,7 +1075,7 @@ pub fn run() {
                     app.handle().clone(),
                 );
                 crate::tools::services::TodoService::load();
-                commands::proactive::load_arbitration_state();
+                proactive::arbitration::load_arbitration_state();
                 commands::speech::start_asr_event_forwarder(
                     app.handle().clone(),
                     state.asr.clone(),
@@ -1636,50 +1650,10 @@ pub fn run() {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     recovery::window_destroyed(window.label());
                     commands::workspace_watch::window_destroyed(window.label());
-                    commands::window::remove_freeze_state(window.label());
+                    webview_lifecycle::remove_freeze_state(window.label());
                 }
                 if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) { embedded_browser::window_destroyed(window.label()); }
                 commands::inspector::enforce_inspector_fullscreen(window, event);
-                // 公寓窗口关闭：兜底退出房间模式，把角色窗口和心智观察器放回来。
-                //
-                // 前端 RoomWindow 卸载时会 invoke set_room_mode(false)，但那条路径
-                // 不一定跑得完——直接 close、进程被系统收掉、webview 崩溃都会跳过它。
-                // 这里兜底保证无论怎么关，桌面桌宠都能恢复。两条路径都调同一个
-                // 幂等实现，先到先执行，后到的被 ROOM_MODE_ACTIVE 挡掉。
-                if window.label() == commands::apartment_host::ROOM_WINDOW_LABEL {
-                    match event {
-                        tauri::WindowEvent::CloseRequested { .. } => {
-                            let app = window.app_handle();
-                            // 恢复角色窗口与心智观察器。这里不碰 room 窗口本身——
-                            // 在 CloseRequested 里调 hide() 会干扰关闭流程，导致窗口关不掉。
-                            if let Some(state) =
-                                app.try_state::<std::sync::Arc<crate::state::AppState>>()
-                            {
-                                commands::apartment_host::set_room_mode_internal(
-                                    app,
-                                    state.inner(),
-                                    false,
-                                );
-                            }
-                            return;
-                        }
-                        tauri::WindowEvent::Destroyed => {
-                            let app = window.app_handle();
-                            if let Some(state) =
-                                app.try_state::<std::sync::Arc<crate::state::AppState>>()
-                            {
-                                commands::apartment_host::set_room_mode_internal(
-                                    app,
-                                    state.inner(),
-                                    false,
-                                );
-                            }
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
                     let app = window.app_handle();
                     if let Some(state) =
@@ -1711,7 +1685,7 @@ pub fn run() {
                         async {
                             // 退出前落盘 token 用量（防抖期间未写入的当日数据）
                             crate::providers::usage_store::flush();
-                            if let Some(agent) = once_cell::sync::Lazy::get(&crate::commands::coding_agent::CODING_AGENT) {
+                            if let Some(agent) = once_cell::sync::Lazy::get(&crate::brain::coding_agent::CODING_AGENT) {
                                 if let Err(error) = agent.flush_for_backup() {
                                     tracing::error!("[exit] Work persistence flush failed: {error}");
                                 }
@@ -1738,8 +1712,6 @@ pub fn run() {
                                 commands::window::stop_edge_menu_watcher_internal();
                                 // 停止 聊天窗口 全局鼠标 Hook 线程
                                 commands::window::stop_chat_outside_click_hook_internal();
-                                // 停止 room 窗口的 ESC 看护线程
-                                commands::apartment_host::stop_room_escape_watcher();
                             }
                             // Ollama 刻意不停止：作为常驻服务跨应用生命周期存活，
                             // 下次启动直接复用（start 内 check_port 检测），避免
@@ -1822,11 +1794,7 @@ fn character_window_size(_char_id: &str) -> (f64, f64) {
 
 /// 为运行时安装的角色注册 capability。
 ///
-/// 静态 capability（`capabilities/default.json`）的 windows 列表在构建期固定，
-/// 只能覆盖内置角色；角色包是运行时安装的，id 在构建期未知，其窗口匹配不到任何
-/// capability，前端挂载后的第一个 IPC（`plugin:event|listen`）就被 ACL 拒绝，
-/// 窗口只剩一屏红字报错。这里在建窗前按角色 id 注册一份与 default 同权限的运行时
-/// capability，覆盖该角色的主窗口与覆盖层窗口。
+/// 角色 ID 在安装后确定，每个主窗口与覆盖层都按精确标签授权。
 fn ensure_character_capability(handle: &tauri::AppHandle, id: &str) {
     use std::collections::HashSet;
     use std::sync::Mutex;
@@ -1838,15 +1806,6 @@ fn ensure_character_capability(handle: &tauri::AppHandle, id: &str) {
             .expect("capabilities/default.json 必须是合法 JSON")
     });
 
-    // 内置角色已被静态 capability 覆盖，不重复注册
-    if TEMPLATE["windows"]
-        .as_array()
-        .map_or(false, |windows| {
-            windows.iter().any(|w| w.as_str() == Some(id))
-        })
-    {
-        return;
-    }
     if !REGISTERED.lock().unwrap().insert(id.to_string()) {
         return;
     }
@@ -2285,17 +2244,13 @@ pub(crate) fn start_character_services(handle: &tauri::AppHandle, instance: &cra
         let mind_for_rest = brain.mind.clone();
         let world_state_for_rest = brain.world_state.clone();
         presence.set_rest_task_spawner(std::sync::Arc::new(move || {
-            crate::presence::spawn_memory_consolidation(
+            // 记忆沉淀与用户认知整理串行共享同一 activity_budget 许可，避免并发互锁导致认知整理恒被跳过
+            crate::presence::spawn_rest_consolidation(
                 char_id_for_rest.clone(),
                 app_for_rest.clone(),
                 presence_for_rest.clone(),
                 pipeline.clone(),
                 memory_for_rest.clone(),
-            );
-            // 用户认知整理：从行为日志提炼习惯 Belief（独立任务，不阻塞记忆沉淀）
-            crate::presence::spawn_user_cognition_consolidation(
-                char_id_for_rest.clone(),
-                app_for_rest.clone(),
                 router_for_rest.clone(),
                 mind_for_rest.clone(),
                 world_state_for_rest.clone(),

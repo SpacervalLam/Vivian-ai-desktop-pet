@@ -41,13 +41,14 @@ import { useGameCompanion } from './hooks/useGameCompanion';
 import { positioningCoordinator } from './hooks/positioningCoordinator';
 import { FLEE_TAKEOVER_HOLD_MS } from './chibi/fleeTrack';
 import { changeLanguage } from './i18n';
+import { synchronizeWindowLanguage } from './utils/windowLanguage';
 import type { BubblePosition } from './components/MessageBubble';
 import { getCharacterId } from './characterContext';
+import { watchToolConfirmations, type ToolConfirmPayload } from './utils/watchToolConfirmations';
 import { stripActions } from './utils/ActionText';
 import { placeBubble } from './utils/bubbleLayout';
 import { bubbleContentKey, STICKER_BUBBLE_SIZE } from './utils/bubbleContent';
 import { raiseWindow, isWindowOnScreen, RAISE_UNLISTEN } from './utils/windowRaiser';
-import { openRoomWindow } from './utils/roomWindow';
 import { buildPetRectQuery, buildPrewarmQuery, emitPetReveal, PET_PREWARM_READY_EVENT, type PetPrewarmReady, type PetRect } from './utils/petReveal';
 import HoldProgressRing from './components/HoldProgressRing';
 
@@ -177,17 +178,6 @@ const REBUILD_TOAST_KEY = 864201;
 /** 嵌入模型就绪 toast 的固定 key：防止 listener 泄漏导致重复弹窗时原地刷新 */
 const OLLAMA_READY_TOAST_KEY = 864202;
 
-/** 后端 tool:confirmation_request 事件载荷（原样转发给 toast 子窗口渲染三按钮确认卡片） */
-interface ToolConfirmPayload {
-  request_id: number;
-  tool: string;
-  arguments: unknown;
-  reason: string;
-  risk_level: 'low' | 'medium' | 'high';
-  char_id: string;
-  allow_always_scope: 'persistent' | 'session' | 'task' | 'once';
-}
-
 /**
  * 安全调用 Tauri unlisten 函数。
  * Tauri v2 的 listen() 在 Rust 端通过 eval() 异步注册 JS 侧监听器，但 invoke 在 eval
@@ -288,8 +278,6 @@ const CLOSE_CLEANUP_REGISTERED = new Set<string>();
 /** 共享子窗口集合：任一角色右键菜单打开的都是同一实例。
  *  这些窗口在顶部提供 Vivian / Nana / 综合 三视图切换，不绑定具体角色。
  *  其余子窗口（bubble/toast）按角色隔离，各自独立。 */
-// 注：room（3D 公寓）不在其中——它有独立的固定全屏/无边框/透明形态，
-// 走 utils/roomWindow 的专用入口，不走这里的通用 openWindow。
 const SHARED_SUBWINDOWS = new Set(['chat', 'config', 'memory', 'input']);
 
 /** 子窗口 label 生成。
@@ -783,24 +771,40 @@ export default function App() {
     let disposed = false;
     let cleanup: (() => void) | undefined;
     let revision = 0;
-    const apply = (active: boolean) => {
+    let backendRevision = -1;
+    const apply = (active: boolean, fromInitialSync: boolean) => {
       quietModeRef.current = active;
       document.documentElement.style.visibility = active ? 'hidden' : '';
       if (active) {
         BubbleController.closeAll();
-        void getCurrentWindow().hide().catch(() => {});
+        bubbleFrozenRef.current = true;
+        // 切换期间窗口显隐由后端 `set_companion_quiet` 权威执行；
+        // 前端不再在事件回调里异步调用 `hide()`，避免快速连点 开→关 时旧 `hide()` 晚到把刚恢复显示的窗口重新藏掉。
+        if (fromInitialSync) {
+          void getCurrentWindow().hide().catch(() => {});
+        }
         void invoke('stop_speaking', { characterId: getCharacterId() }).catch(() => {});
+      } else {
+        bubbleFrozenRef.current = false;
       }
     };
     void (async () => {
-      const stop = await listen<{ active: boolean }>('companion:quiet-changed', event => {
-        if (!disposed) { revision++; apply(event.payload.active); }
+      const stop = await listen<{ active: boolean; revision?: number }>('companion:quiet-changed', event => {
+        if (disposed) return;
+        const incoming = typeof event.payload.revision === 'number' ? event.payload.revision : null;
+        if (incoming !== null && incoming < backendRevision) return;
+        if (incoming !== null) backendRevision = incoming;
+        revision++;
+        apply(event.payload.active, false);
       });
       if (disposed) { stop(); return; }
       cleanup = stop;
       const before = revision;
-      const current = await invoke<{ active: boolean }>('companion_quiet_status');
-      if (!disposed && revision === before) apply(current.active);
+      const current = await invoke<{ active: boolean; revision?: number }>('companion_quiet_status');
+      if (!disposed && revision === before) {
+        if (typeof current.revision === 'number') backendRevision = current.revision;
+        apply(current.active, true);
+      }
     })().catch(() => {});
     return () => { disposed = true; cleanup?.(); document.documentElement.style.visibility = ''; };
   }, []);
@@ -812,8 +816,6 @@ export default function App() {
   const lastActiveWindowRef = useRef<string>('');
   const dragDistanceRef = useRef<number>(0);
   const lastBubbleFromProactiveRef = useRef<number>(0);
-  // 主动对话流式文本累积
-  const proactiveStreamTextRef = useRef<string>('');
   // 其他角色最近发言时间戳（毫秒），用于延迟本角色 tick 避免同时发言
   const otherSpokenAtRef = useRef<number>(0);
   // 跨角色冷却时长（毫秒），由后端 effective_cross_cooldown_ms 动态下发
@@ -1174,8 +1176,9 @@ export default function App() {
     if (quietModeRef.current) {
       cancelBubbleFreeze();
       void WebviewWindow.getByLabel(bubbleLabel).then(async window => {
-        if (!window) return;
+        if (!window || !quietModeRef.current) return;
         await window.hide();
+        if (!quietModeRef.current) return;
         bubbleFrozenRef.current = true;
         await invoke('freeze_window_webview', { label: bubbleLabel }).catch(() => {});
       }).catch(() => {});
@@ -1464,14 +1467,12 @@ export default function App() {
 
   // 初始化：加载语言、心情、启动问候、TTS 配置、启动主动对话
   useEffect(() => {
+    const language = synchronizeWindowLanguage(changeLanguage);
+    let cancelled = false;
     void (async () => {
       console.log(`[DIAG] init useEffect START, char=${getCharacterId()}, time=${Date.now()}`);
-      try {
-        const lang = await configApi.get<string>('base.language').catch(() => '');
-        if (lang) await changeLanguage(lang);
-      } catch {
-        /* ignore */
-      }
+      await language.ready;
+      if (cancelled) return;
       console.log(`[DIAG] init: lang done, char=${getCharacterId()}`);
       try {
         const mood = await moodApi.getCurrent();
@@ -1480,13 +1481,6 @@ export default function App() {
         /* ignore */
       }
       console.log(`[DIAG] init: mood done, char=${getCharacterId()}`);
-      // 加载用户自定义头像（data URL，null 表示使用默认头像）
-      try {
-        const dataUrl = await invoke<string | null>('get_user_avatar_data_url');
-        useAppStore.getState().setUserAvatarUrl(dataUrl ?? null);
-      } catch {
-        /* ignore */
-      }
       // 加载 TTS 配置（后端 enabled 是唯一真相源，前端只做镜像）
       try {
         ttsConfigRef.current = await ttsApi.getConfig();
@@ -1577,6 +1571,7 @@ export default function App() {
       }
       console.log(`[DIAG] init useEffect COMPLETE, char=${getCharacterId()}, time=${Date.now()}`);
     })();
+    return () => { cancelled = true; language.dispose(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1593,30 +1588,6 @@ export default function App() {
         });
         if (cancelled) { safeUnlisten(unlistenFn); return; }
         console.log(`[DIAG] listen registered: tray:show, char=${getCharacterId()}`);
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      cancelled = true;
-      safeUnlisten(unlistenFn);
-    };
-  }, []);
-
-  // 设置窗口保存后同步语言切换（ConfigWindow 是独立 WebviewWindow，无法直接更新主窗口的 i18n）
-  useEffect(() => {
-    let cancelled = false;
-    let unlistenFn: (() => void) | undefined;
-    void (async () => {
-      try {
-        unlistenFn = await listen<{ language: string }>(
-          'config:language-changed',
-          (event) => {
-            const lang = event.payload?.language;
-            if (lang) void changeLanguage(lang);
-          },
-        );
-        if (cancelled) { safeUnlisten(unlistenFn); return; }
       } catch {
         /* ignore */
       }
@@ -1828,13 +1799,19 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     let unlistenFn: (() => void) | undefined;
+    let version = 0;
     void (async () => {
       try {
-        unlistenFn = await listen<{ enabled: boolean }>(
+        unlistenFn = await listen<{ enabled: boolean; character_id?: string }>(
           'tts:config-changed',
           async (event) => {
-            const ttsOn = !!event.payload?.enabled;
-            ttsConfigRef.current = await ttsApi.getConfig().catch(() => ttsConfigRef.current);
+            const id = event.payload?.character_id;
+            if (cancelled || (id && getCharacterId() && id !== getCharacterId())) return;
+            const request = ++version;
+            const config = await ttsApi.getConfig().catch(() => null);
+            if (cancelled || request !== version) return;
+            if (config) ttsConfigRef.current = config;
+            const ttsOn = config?.enabled ?? !!event.payload?.enabled;
             useAppStore.getState().setTtsEnabled(ttsOn);
             // setEnabled(false) 内部会 stop()，正在播放的朗读随之打断
             TtsStreamQueue.setEnabled(ttsOn);
@@ -2102,98 +2079,10 @@ export default function App() {
     return () => { cancelled = true; stop?.(); };
   }, [showToast, t]);
 
-  // 监听工具执行确认请求（文件操作、屏幕截取等隐私敏感工具）
-  // 后端 emit tool:confirmation_request → 转发给 toast 子窗口渲染三按钮确认卡片
-  // （拒绝 / 放行一次 / 始终允许），由 toast 窗口 invoke confirm_tool_execution 回传结果
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    let unlistenDone: (() => void) | undefined;
-    void (async () => {
-      try {
-        unlistenDone = await listen<{ request_id: number }>('toast:confirm_done', ({ payload }) => {
-          completedConfirmRef.current.add(payload.request_id);
-          pendingConfirmRef.current = pendingConfirmRef.current.filter(p => p.request_id !== payload.request_id);
-        });
-        if (cancelled) { safeUnlisten(unlistenDone); return; }
-        unlisten = await listen<ToolConfirmPayload>('tool:confirmation_request', (event) => {
-          const payload = event.payload;
-          if (completedConfirmRef.current.has(payload.request_id)) return;
-          // 仅处理本角色的确认请求（Tauri emit 广播到所有窗口，需按 char_id 过滤）
-          if (payload.char_id && payload.char_id !== getCharacterId()) return;
-          if (toastReadyRef.current) {
-            void emit('toast:confirm', payload);
-          } else {
-            pendingConfirmRef.current.push(payload);
-            void ensureToastWindow();
-          }
-        });
-        if (cancelled) { safeUnlisten(unlisten); return; }
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      cancelled = true;
-      safeUnlisten(unlisten);
-      safeUnlisten(unlistenDone);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensureToastWindow]);
-
-  // Recover confirmations lost while the toast window is closing or its listeners reload.
-  // The backend registry, rather than successful event emission, owns pending requests.
-  useEffect(() => {
-    let cancelled = false;
-    let busy = false;
-    const recover = async () => {
-      if (busy || cancelled) return;
-      busy = true;
-      try {
-        const requests = await invoke<ToolConfirmPayload[]>('get_pending_tool_confirmations');
-        if (cancelled) return;
-        const mine = requests.filter(p => (!p.char_id || p.char_id === getCharacterId())
-          && !completedConfirmRef.current.has(p.request_id));
-        pendingConfirmRef.current = mine;
-        if (mine.length === 0) return;
-        await ensureToastWindow();
-        if (cancelled || !toastReadyRef.current) return;
-        // Once delivered, these must not be replayed by a later toast:ready event.
-        pendingConfirmRef.current = [];
-        for (const request of mine) {
-          if (!completedConfirmRef.current.has(request.request_id)) await emit('toast:confirm', request);
-        }
-      } catch (error) {
-        console.warn('[ToolConfirm] pending request recovery failed:', error);
-      } finally {
-        busy = false;
-      }
-    };
-    void recover();
-    const timer = window.setInterval(() => { void recover(); }, 2000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [ensureToastWindow]);
-
-  // 主动对话流式 chunk 监听：后端生成期间推送 proactive:chunk 事件
-  // 流式期间只缓存文本，不喂 TTS 也不显示气泡——等 proactive_tick 返回后
-  // 根据 delivery_channel 分发：bubble 渠道喂 TTS + showBubble，chat_window 渠道跳过 TTS
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void (async () => {
-      try {
-        unlisten = await listen<{ text: string; character_id?: string }>('proactive:chunk', (event) => {
-          if (event.payload?.character_id && event.payload.character_id !== getCharacterId()) return;
-          proactiveStreamTextRef.current += event.payload.text;
-        });
-        if (!unlisten) return;
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      safeUnlisten(unlisten);
-    };
-  }, []);
+  useEffect(() => watchToolConfirmations({
+    listen, emit, invoke, getCharacterId, safeUnlisten, ensureToastWindow,
+    pendingConfirmRef, completedConfirmRef, toastReadyRef, timers: window,
+  }), [ensureToastWindow]);
 
   // 主动旁观插话监听：用户与角色 A 对话时，旁观者 B 经 LLM 判断后主动插话
   // 后端 emit proactive:bubble 事件，前端负责 showBubble + TTS + 写入 chat:assistant_message
@@ -2516,12 +2405,16 @@ export default function App() {
         user_emotion: useAppStore.getState().lastUserEmotion ?? '',
       };
       try {
-        proactiveStreamTextRef.current = '';
+        const tickCharacter = getCharacterId();
         // A window change is an observed event, not an acknowledgement of speech.
         // Consume this snapshot even when the model stays silent or delivery fails.
         lastActiveWindowRef.current = ctx.active_window;
         const resp = await proactiveApi.tick(ctx);
-        if (resp.messages && resp.messages.length > 0) {
+        // A new chat, quiet mode or a character switch owns the stage even if
+        // the preceding autonomous tick has already finished on the backend.
+        const canPresent = () => !cancelled && !ChatController.isStreaming
+          && !quietModeRef.current && getCharacterId() === tickCharacter;
+        if (canPresent() && resp.messages?.length) {
           for (const msg of resp.messages as ProactiveMessage[]) {
             // 按 delivery_channel 分流：
             // - chat_window（微信渠道）：后端已写入 dialogue(channel=wechat) + emit chat:assistant_message
@@ -2529,17 +2422,18 @@ export default function App() {
             //   不 showBubble（不弹桌宠气泡）也不重复 emit chat:assistant_message。
             // - bubble（桌宠气泡）：前端负责 TTS + showBubble + emit chat:assistant_message(channel=proactive)，
             //   后端不发任何事件。
-            if (msg.delivery_channel === 'chat_window') {
-              // 微信渠道：跳过 TTS，关闭流式期间可能残留的桌宠气泡
-              BubbleController.closeAll();
-              continue;
-            }
+            if (msg.delivery_channel === 'chat_window') continue;
+            if (!canPresent()) break;
             // bubble 渠道：首段语音开始时逐字显示，播放结束后解除气泡保留。
             let shown = false;
             let release: (() => void) | undefined;
             const show = () => {
-              if (shown || cancelled) return;
+              if (shown || !canPresent()) return;
               shown = true;
+              if (msg.expression && !TtsStreamQueue.isEnabled()) {
+                petRef.current?.setExpression(msg.expression, 2400);
+              }
+              lastBubbleFromProactiveRef.current = Date.now();
               BubbleController.showBubble(msg.content);
               if (TtsStreamQueue.isEnabled()) release = BubbleController.holdForSpeech();
               void emit('chat:assistant_message', {
@@ -2551,6 +2445,8 @@ export default function App() {
             };
             try {
               if (TtsStreamQueue.isEnabled()) {
+                TtsStreamQueue.beginStream(`proactive-${msg.timestamp}-${msg.trigger}`, tickCharacter ?? undefined);
+                TtsStreamQueue.setPresentation({ expression: msg.expression ?? '', motion: '', expressionDurationMs: 2400 });
                 TtsStreamQueue.feedSync(msg.content, { onFirstAudioStart: show });
                 await TtsStreamQueue.flushSync();
               }
@@ -2560,9 +2456,6 @@ export default function App() {
               release?.();
             }
           }
-          lastBubbleFromProactiveRef.current = now;
-        } else if (proactiveStreamTextRef.current) {
-          BubbleController.closeAll();
         }
         // 自适应 tick 间隔：后端根据用户空闲时间推荐下次 tick 延迟
         if (typeof resp.recommended_next_interval_ms === 'number' && resp.recommended_next_interval_ms > 0) {
@@ -3524,15 +3417,7 @@ export default function App() {
 
   // 初始化 ChatController + 设置 onMeta 回调（在 text 流式之前提前播放 桌宠动画）
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        await ChatController.init();
-        if (cancelled) ChatController.cleanup();
-      } catch (err) {
-        console.warn('[ChatController] 初始化失败:', err);
-      }
-    })();
+    void ChatController.init().catch(err => console.warn('[ChatController] 初始化失败:', err));
     // 设置 onMeta 回调：chat:meta 事件在 chat:chunk 之前到达
     ChatController.setHandlers({
       onMeta: (meta) => {
@@ -3545,10 +3430,7 @@ export default function App() {
         if (meta.motion) petRef.current?.playMotion(meta.motion);
       },
     });
-    return () => {
-      cancelled = true;
-      ChatController.cleanup();
-    };
+    return () => ChatController.cleanup();
   }, []);
 
   // 补充回复监听：首条回复发出后，后端用 LLM 规划关键词并行检索遗漏记忆，
@@ -3807,14 +3689,6 @@ export default function App() {
   // 长按 0.1s 触发的动作：提前加载心智观察器（见 startHold 的预热定时器）
   prewarmActionRef.current = prewarmMemory;
 
-  // 3D 公寓窗口：固定屏幕尺寸 + 无边框 + 透明背景。
-  // 与心智观察器共用 utils/roomWindow 的入口，保证两处打开的是同一个实例。
-  // 触发来源：Rust 侧全局快捷键（base.shortcut_room，默认 Ctrl+Shift+R）emit
-  // "window:shortcut" 的 room 分支，以及心智观察器的「进入公寓」按钮。
-  const openRoom = useCallback(() => {
-    void openRoomWindow(t('room.title', { defaultValue: '公寓' }));
-  }, [t]);
-
   // 窗口快捷键：后端 emit "window:shortcut" 事件，前端根据 action 打开对应窗口
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -3831,16 +3705,13 @@ export default function App() {
           case 'memory':
             openMemory();
             break;
-          case 'room':
-            openRoom();
-            break;
         }
       });
       // 迟到 resolve 兜底：cleanup 先于监听器注册完成时，当场解绑防泄漏
       if (cancelled) { safeUnlisten(unlisten); unlisten = undefined; }
     })();
     return () => { cancelled = true; safeUnlisten(unlisten); unlisten = undefined; };
-  }, [openChat, openConfig, openMemory, openRoom]);
+  }, [openChat, openConfig, openMemory]);
 
   useEffect(() => {
     let cancelled = false;

@@ -11,7 +11,7 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::commands::coding_agent::CODING_AGENT;
+use crate::brain::coding_agent::CODING_AGENT;
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,
 };

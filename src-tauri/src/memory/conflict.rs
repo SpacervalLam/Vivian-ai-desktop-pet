@@ -162,12 +162,15 @@ pub fn detect_local_contradiction(new_content: &str, existing_content: &str) -> 
         return None;
     }
 
-    // 词法矛盾对检测
+    // 词法矛盾对检测：先判断否定词，再在剥离否定词后的文本上检测肯定词，
+    // 防止 `"喜欢" ⊂ "不喜欢"` 把两条同向否定句误判为自相矛盾。
     for (positive, negatives) in CONTRADICTION_PAIRS {
-        let new_has_pos = new_lower.contains(positive);
-        let old_has_pos = old_lower.contains(positive);
         let new_has_neg = negatives.iter().any(|n| new_lower.contains(n));
         let old_has_neg = negatives.iter().any(|n| old_lower.contains(n));
+        let new_stripped = strip_phrases(&new_lower, negatives);
+        let old_stripped = strip_phrases(&old_lower, negatives);
+        let new_has_pos = new_stripped.contains(positive);
+        let old_has_pos = old_stripped.contains(positive);
 
         // 正反词互斥：(新正+旧反) 或 (旧正+新反)
         if (new_has_pos && old_has_neg) || (old_has_pos && new_has_neg) {
@@ -176,6 +179,16 @@ pub fn detect_local_contradiction(new_content: &str, existing_content: &str) -> 
     }
 
     None
+}
+
+fn strip_phrases(text: &str, phrases: &[&str]) -> String {
+    let mut cleaned = text.to_string();
+    for phrase in phrases {
+        if !phrase.is_empty() && cleaned.contains(phrase) {
+            cleaned = cleaned.replace(phrase, " ");
+        }
+    }
+    cleaned
 }
 
 /// 主题共享检测：提取主题词，判断是否有交集
@@ -438,8 +451,20 @@ pub fn build_score_input(
             || item.disputation != 0.0
             || item.metadata.get("source_memory_id").and_then(|v| v.as_str()).is_some()
             || item.metadata.get("evidence_ids").and_then(|v| v.as_array()).is_some_and(|v| !v.is_empty())
+            || item.metadata.get("source_message_ids").and_then(|v| v.as_array()).is_some_and(|v| !v.is_empty())
+            || item.metadata.get("source_quote").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
             || item.metadata.get("source").and_then(|v| v.as_str()).is_some_and(|s| {
-                matches!(s, "user_explicit" | "user_correction" | "system_seed")
+                matches!(
+                    s,
+                    "user_explicit"
+                        | "user_correction"
+                        | "system_seed"
+                        | "dialogue_extraction"
+                        | "llm_extracted"
+                )
+            })
+            || item.metadata.get("knowledge_source").and_then(|v| v.as_str()).is_some_and(|s| {
+                matches!(s, "direct" | "broadcast" | "llm_extracted")
             })
     };
     let new_has_meta = has_evidence(new_item);
@@ -785,5 +810,24 @@ mod tests {
     fn test_simple_merge_substring() {
         assert_eq!(simple_merge("猫", "我喜欢猫"), "我喜欢猫");
         assert_eq!(simple_merge("我喜欢猫", "猫"), "猫");
+    }
+
+    #[test]
+    fn test_no_false_self_contradiction_on_double_negative() {
+        // 两条都是“不喜欢猫”，不得因为“喜欢”是“不喜欢”的子串而误判矛盾
+        assert!(detect_local_contradiction("我不喜欢猫", "我也不喜欢猫").is_none());
+        assert!(detect_local_contradiction("我不喜欢猫", "我讨厌猫").is_none());
+        assert!(detect_local_contradiction("我喜欢猫", "我不喜欢猫").is_some());
+    }
+
+    #[test]
+    fn test_build_score_input_recognizes_dialogue_provenance_evidence() {
+        let mut a = MemoryItem::new("用户喜欢咖啡".into(), crate::memory::types::Granularity::Summary, 0.7);
+        a.metadata = serde_json::json!({"source": "dialogue_extraction", "source_message_ids": ["m1"]});
+        let mut b = MemoryItem::new("用户不喜欢咖啡".into(), crate::memory::types::Granularity::Summary, 0.7);
+        b.metadata = serde_json::json!({"knowledge_source": "direct", "source_quote": "我不喜欢咖啡"});
+        let input = build_score_input(&b, &a, Some(0.82), false);
+        assert_eq!(input.evidence, EvidenceLevel::Both);
+        assert!(input.local_contradiction);
     }
 }

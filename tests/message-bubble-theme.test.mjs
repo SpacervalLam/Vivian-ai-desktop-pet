@@ -1,3 +1,4 @@
+// @test-requires character-packs
 /**
  * 桌宠消息气泡的角色配色回归测试。
  *

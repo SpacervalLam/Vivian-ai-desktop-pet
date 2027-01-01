@@ -13,6 +13,8 @@ mod i18n;
 mod messages;
 #[path = "provider-core-modules.rs"]
 mod providers;
+#[path = "../src-tauri/src/brain/work_response.rs"]
+pub(crate) mod work_response;
 #[path = "../src-tauri/src/resilience/mod.rs"]
 mod resilience;
 #[path = "../src-tauri/src/types/response.rs"]
@@ -29,6 +31,8 @@ pub use audit_log as coding_event_log;
 pub mod audit_capture;
 mod brain {
     pub use crate::audit_log as coding_event_log;
+    #[cfg(test)]
+    pub(crate) use crate::work_response;
 }
 
 mod config {

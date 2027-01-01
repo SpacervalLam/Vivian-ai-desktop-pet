@@ -10,6 +10,10 @@ const productionRuntime = name => {
  const found=runtime.match(new RegExp(`pub\\(crate\\) (?:async )?fn ${name}\\([\\s\\S]*?\\n\\}`))?.[0];
  if(!found)throw new Error(`Missing runtime ${name}`);return found;
 };
+const social = (await readFile(source('proactive/peer_social.rs'), 'utf8')).replaceAll('\r\n', '\n');
+const maxHops = social.match(/pub const MAX_AUTONOMOUS_PEER_HOPS:.*?;/)?.[0];
+const pacer = social.match(/pub struct PeerExchangePacer;[\s\S]*?impl PeerExchangePacer \{[\s\S]*?\n\}/)?.[0];
+if (!pacer || !maxHops) throw new Error('Missing peer conversation pacing policy');
 const receipt=runtime.slice(runtime.indexOf('pub(crate) struct UserReceipt'),runtime.indexOf('pub(crate) fn receive_peer'));
 const notices=(await readFile(source('brain/work_notices.rs'),'utf8')).replaceAll('\r\n','\n');
 const reportId=notices.match(/fn report_message_id\([\s\S]*?\n\}/)?.[0];
@@ -49,10 +53,21 @@ mod state {
  pub struct AppState {pub characters:std::collections::HashMap<String,Character>,pub busy:std::sync::atomic::AtomicBool}
  impl AppState {pub fn get_character(&self,id:Option<&str>)->Result<Character,String>{self.characters.get(id.unwrap()).cloned().ok_or("missing role".into())}}
 }
+mod companion_runtime {
+ pub fn quiet_reason(_: &crate::state::AppState) -> Option<()> { None }
+ pub fn chat_input_active() -> bool { false }
+}
+mod proactive { ${maxHops}
+ ${pacer}
+}
 mod brain {
  use super::*;
- #[derive(Clone)] pub struct Brain {pub char_id:String,pub mind:Arc<Mind>}
- pub struct Mind {pub inbox:Arc<inbox::Inbox>,pub cognition_wake:tokio::sync::Notify,pub heard:parking_lot::Mutex<Vec<(String,String)>>}
+ pub struct Life;
+ impl Life { pub fn social_battery(&self) -> f32 { 1.0 } }
+ #[derive(Clone)] pub struct Proactive;
+ impl Proactive { pub fn is_user_present_cached(&self) -> bool { true } }
+ #[derive(Clone)] pub struct Brain {pub proactive:Proactive,pub char_id:String,pub mind:Arc<Mind>}
+ pub struct Mind {pub own_life:Life,pub inbox:Arc<inbox::Inbox>,pub cognition_wake:tokio::sync::Notify,pub heard:parking_lot::Mutex<Vec<(String,String)>>}
  impl Mind {
   pub fn prepared_peer_message_id(&self,_:&str)->Option<String>{Some("actual-question".into())}
   pub fn prepared_personal_event(&self,_:&str)->Option<String>{Some("thought:mechanism:2".into())}
@@ -71,11 +86,11 @@ mod world {pub mod environment_agent {
 mod cross_character {
  use super::*;
  pub struct CrossCharacterRequest{pub source_id:String,pub target_id:String,pub message:String,pub source_message_id:Option<String>,pub stream_id:String}
- pub struct CrossCharacterReply{pub message_id:Option<String>,pub reply:String,pub conv_state:String}
+ pub struct CrossCharacterReply{pub message_id:Option<String>,pub reply:String,pub conv_state:String,pub response_mode:String,pub should_continue:bool}
  pub struct Bus {pub calls:parking_lot::Mutex<Vec<CrossCharacterRequest>>}
  pub static CROSS_CHARACTER_BUS:Bus=Bus{calls:parking_lot::Mutex::new(Vec::new())};
  impl Bus {pub async fn process_received(&self,_:&AppHandle,_:&Arc<state::AppState>,req:CrossCharacterRequest)->Result<CrossCharacterReply,String>{
-  let reply=CrossCharacterReply{message_id:Some(format!("reply:{}",req.source_message_id.as_deref().unwrap())),reply:"这是原问题的一个回答".into(),conv_state:"active".into()};
+  let reply=CrossCharacterReply{message_id:Some(format!("reply:{}",req.source_message_id.as_deref().unwrap())),reply:"这是原问题的一个回答".into(),conv_state:"active".into(),response_mode:"speak".into(),should_continue:false};
   self.calls.lock().push(req);Ok(reply)
  }}
 }
@@ -156,7 +171,7 @@ mod dialogue {
  }
  fn state(root:&std::path::Path)->Arc<crate::state::AppState>{
   Arc::new(crate::state::AppState{busy:std::sync::atomic::AtomicBool::new(true),characters:["vivian","nana"].into_iter().map(|id|{
-   let brain=brain::Brain{char_id:id.into(),mind:Arc::new(brain::Mind{inbox:Arc::new(Inbox::load(root.join(format!("{id}.json")))),cognition_wake:tokio::sync::Notify::new(),heard:parking_lot::Mutex::new(Vec::new())})};
+   let brain=brain::Brain{proactive:brain::Proactive,char_id:id.into(),mind:Arc::new(brain::Mind{own_life:brain::Life,inbox:Arc::new(Inbox::load(root.join(format!("{id}.json")))),cognition_wake:tokio::sync::Notify::new(),heard:parking_lot::Mutex::new(Vec::new())})};
    (id.into(),crate::state::Character{brain})}).collect()})
  }
  #[tokio::test] async fn actual_transport_accepts_while_busy_then_routes_a_correlated_reply_without_a_reply_loop(){
@@ -164,7 +179,11 @@ mod dialogue {
   let request=||cross_character::CrossCharacterRequest{source_id:"nana".into(),target_id:"vivian".into(),message:"反馈如何影响选择".into(),source_message_id:None,stream_id:"source-stream".into()};
   let id=brain::runtime::receive_peer(&app,&state,&request()).unwrap();assert_eq!(id,"actual-question");
   brain::runtime::receive_peer(&app,&state,&request()).unwrap();
-  let target=state.get_character(Some("vivian")).unwrap();assert_eq!(target.brain.mind.heard.lock().len(),1);assert_eq!(app.0.lock().len(),1);
+  let target=state.get_character(Some("vivian")).unwrap();
+  assert_eq!(target.brain.mind.inbox.get(&id).unwrap().text,request().message);
+  let mut conflict=request();conflict.message="同一 ID 的另一份内容".into();
+  assert!(brain::runtime::receive_peer(&app,&state,&conflict).is_err());
+  assert_eq!(target.brain.mind.heard.lock().len(),1);assert_eq!(app.0.lock().len(),1);
   brain::runtime::process_peer(app.clone(),state.clone(),"vivian".into()).await;
   assert_eq!(target.brain.mind.inbox.get(&id).unwrap().state,MessageState::Queued);assert!(cross_character::CROSS_CHARACTER_BUS.calls.lock().is_empty());
   state.busy.store(false,std::sync::atomic::Ordering::SeqCst);

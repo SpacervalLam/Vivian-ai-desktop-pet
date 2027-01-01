@@ -1,3 +1,4 @@
+import { packs, registry, idleFiles } from './helpers/packaged-motions.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
@@ -5,7 +6,6 @@ import { bounds, faceBounds, headCenter } from '../scripts/chibi/frame-sheets/re
 
 const cell = 512;
 const { atlas } = JSON.parse(await readFile('src/chibi/animations.json', 'utf8'));
-const neutral = ['float', 'turn', 'cast', 'happy', 'angry', 'thinking', 'think', 'smug', 'sleep', 'busy-in', 'remind', 'tired', 'music', 'look'];
 
 function readFrame(root, url, cols, index) {
   return sharp(`${root}/assets${url}`)
@@ -92,17 +92,26 @@ function assertNoDetachedMatte(pixels, label) {
   }
 }
 
-for (const id of ['deepseek', 'claude', 'chatgpt']) {
-  const root = `character-packs/${id}`;
-  const pack = JSON.parse(await readFile(`${root}/character.json`, 'utf8'));
-  const idleUrl = `/chibi/${id}-idle-sheet.webp`;
-  const atlasUrl = `/chibi/${id}-atlas.webp`;
-  const idle = await readFrame(root, idleUrl, 1, 0);
+for (const { manifest: pack, root } of packs) {
+  const { id } = pack;
+  const [primary, ...fallbacks] = idleFiles(pack);
+  const spec = registry.resolveMotion('idle', id);
+  const source = registry.nativeMotion(spec, id)?.path ?? registry.frameStyle(spec, 0, id, 'left').backgroundImage;
+  assert(source?.includes(primary), `${id}: renderer selects ${primary}`);
+  const idle = await readFrame(root, primary, 1, 0);
   const rest = displayedGeometry(idle, [0, 0], [1, 90]);
-  sameDisplayedPixels(idle, await readFrame(root, atlasUrl, atlas.cols, 0), `${id}: atlas fallback and pinned idle agree`);
-  assert.deepEqual(pack.anchors[atlasUrl][0], [0, 0], `${id}: fallback has the pinned idle position`);
-  assert.equal(pack.scales[atlasUrl][0][0], 1, `${id}: fallback has the pinned idle scale`);
-  // 动作图集已经出仓库，入场帧的「与待机同姿」由烘焙时逐帧锚点保证，这里只守住
-  // 仍然留在图集上的两张：待机图与主图集回落格必须逐像素一致。
+  assert(rest.head > cell / 4 && rest.head < cell * 3 / 4, `${id}: centered idle`);
+  assertNoDetachedMatte(idle, id);
+  for (const path of fallbacks) {
+    const fallback = await readFrame(root, path, path.endsWith('-atlas.webp') ? atlas.cols : 1, 0);
+    const anchor = pack.anchors?.[path]?.[0] ?? [0, 0];
+    const scale = pack.scales?.[path]?.[0] ?? [1, 90];
+    assertStablePose(rest, displayedGeometry(fallback, anchor, scale), id);
+    if (path.endsWith('-atlas.webp')) {
+      sameDisplayedPixels(idle, fallback, id);
+      assert.deepEqual(anchor, [0, 0]);
+      assert.equal(scale[0], 1);
+    } else nearIdleDrawing(idle, fallback, id);
+  }
 }
-console.log('Packaged idle transitions: matching atlas fallback and pinned idle verified.');
+console.log('Verified the mounted idle assets and all declared fallbacks.');

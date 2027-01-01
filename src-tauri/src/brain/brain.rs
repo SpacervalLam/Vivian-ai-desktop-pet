@@ -356,11 +356,21 @@ impl Brain {
             let lang_for_hook = config.base.language.clone();
             world_state.set_seal_hook(std::sync::Arc::new(move |entry| {
                 if let Some(conflict) = engine.detect_conflict(entry, &mind_for_hook) {
-                    // 暂存冲突到 Mind 的工作记忆，供下次 prompt 注入
+                    // 用 EMA 平滑微调习惯基准并将该信念标为 Questioning，形成持续认知闭环
+                    engine.apply_ema_revision(
+                        &mind_for_hook,
+                        &conflict.belief_id,
+                        conflict.new_value,
+                    );
+                    // 完整冲突提示段写入 Mind 的专属槽位（供下次对话完整注入，不被 WorkingMemory 80 字截断）
                     let prompt_section =
                         crate::mind::UserCognitionEngine::conflict_to_prompt_section(&conflict, &lang_for_hook);
+                    let now = chrono::Utc::now().timestamp();
+                    mind_for_hook.set_pending_belief_conflict(prompt_section, now);
+                    // 同时写入简短摘要到工作记忆供后台思考感知
+                    let brief = format!("用户习惯变化：{}（{}）", conflict.statement, conflict.metric);
                     mind_for_hook.push_working_memory(
-                        prompt_section,
+                        brief,
                         crate::mind::WorkingMemorySource::WorldEvent,
                     );
                 }
@@ -646,6 +656,14 @@ impl Brain {
         self.think_system_directive_with_observation(directive, None).await
     }
 
+    /// 生成一次旁观插话，不提前写入对话历史；由调用方在最终投递门控通过后统一落库与广播。
+    pub async fn think_bystander_interjection(&self, directive: &str) -> VivianResult<AiResponse> {
+        match &self.chat_chain {
+            Some(chain) => chain.ainvoke_bystander_interjection(directive).await,
+            None => Err(VivianError::Engine("聊天链未初始化".to_string())),
+        }
+    }
+
     /// 与 `think_system_directive` 相同，并记录插话者旁听到的对话片段。
     /// 只在实际生成并写出回复时落为不可记忆的 observation，避免未来轮次
     /// 只看到自己的半截发言。
@@ -670,7 +688,7 @@ impl Brain {
         stream: bool,
         skip_dialogue_write: bool,
     ) -> VivianResult<AiResponse> {
-        self.think_inner(user_input, stream, skip_dialogue_write, true, None).await
+        self.think_inner(user_input, stream, skip_dialogue_write, true, None, None).await
     }
 
     /// 跨角色对话专用 think：跳过异步反思（跨角色闲聊场景反思价值有限，节省 LLM 配额）。
@@ -680,12 +698,18 @@ impl Brain {
         user_input: &str,
         stream: bool,
     ) -> VivianResult<AiResponse> {
-        self.think_inner(user_input, stream, false, false, None).await
+        self.think_inner(user_input, stream, false, false, None, None).await
     }
 
     /// Full companion/chat generation with request-local image evidence.
     pub async fn think_with_visual_evidence(&self, user_input: &str, stream: bool, evidence: &str) -> VivianResult<AiResponse> {
-        self.think_inner(user_input, stream, false, true, Some(evidence)).await
+        self.think_inner(user_input, stream, false, true, Some(evidence), None).await
+    }
+
+    pub(crate) async fn think_submitted(&self, user_input: &str, stream: bool,
+        evidence: Option<&str>, submitted: Option<super::chat_chain::SubmittedMessage<'_>>,
+    ) -> VivianResult<AiResponse> {
+        self.think_inner(user_input, stream, false, true, evidence, submitted).await
     }
 
     async fn think_inner(
@@ -695,6 +719,7 @@ impl Brain {
         skip_dialogue_write: bool,
         run_reflection: bool,
         visual_evidence: Option<&str>,
+        submitted: Option<super::chat_chain::SubmittedMessage<'_>>,
     ) -> VivianResult<AiResponse> {
         // 入口打点：进入 think 与 pipeline 打印第一行日志之间若没有观测点，
         // 一旦在这段区间卡住（例如抢不到 Mind 的锁），日志上会表现为「什么都没有发生」，
@@ -765,7 +790,7 @@ impl Brain {
         let result = match &self.chat_chain {
             Some(chain) => match tokio::time::timeout(
                 std::time::Duration::from_secs(300),
-                chain.ainvoke_with_visual_evidence(user_input, stream, skip_dialogue_write, visual_evidence),
+                chain.ainvoke_with_visual_evidence(user_input, stream, skip_dialogue_write, visual_evidence, submitted),
             ).await {
                 Ok(result) => result,
                 Err(_) => Err(VivianError::Timeout("本轮对话处理超过 300 秒，已停止等待；已完成的工具操作不会自动重试".into())),
@@ -866,8 +891,10 @@ impl Brain {
     pub(crate) fn check_memory_maintenance(&self) {
         if let Some(chat_chain) = &self.chat_chain {
             let pipeline = chat_chain.pipeline.clone();
+            let topic_organizer = chat_chain.topic_organizer.clone();
             let memory = self.memory.clone();
             tokio::spawn(async move {
+                topic_organizer.organize(&memory, false).await;
                 if let Err(e) = pipeline.run(&memory).await {
                     tracing::warn!("[Brain] 日常巩固检查失败: {}", e);
                 }

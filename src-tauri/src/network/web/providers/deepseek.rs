@@ -76,6 +76,10 @@ pub fn deepseek_factory(
 }
 
 /// 解析运行参数（含主对话 key/model 复用）
+pub(crate) fn image_search_key(config: &WebSearchConfig) -> String {
+    resolve_options(Some(config)).api_key
+}
+
 fn resolve_options(config: Option<&WebSearchConfig>) -> ResolvedOptions {
     let mut cfg = config.map(|c| c.deepseek.clone()).unwrap_or_default();
 

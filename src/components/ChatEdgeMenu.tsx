@@ -18,7 +18,7 @@ interface Props {
 
 export default function ChatEdgeMenu({ edge, target, onAction, onFoldEnd, quiet = false, movement = 'still' }: Props) {
   const rail = useRef<HTMLDivElement>(null);
-  const busyRef = useRef(false);
+  const inFlightRef = useRef<Set<EdgeMenuAction>>(new Set());
   const [busy, setBusy] = useState(false);
   const { i18n } = useTranslation();
   const label = (zh: string, ja: string, en: string) => i18n.language.startsWith('zh') ? zh : i18n.language.startsWith('ja') ? ja : en;
@@ -64,17 +64,16 @@ export default function ChatEdgeMenu({ edge, target, onAction, onFoldEnd, quiet 
   }, [edge.mode, target, onFoldEnd]);
 
   const run = async (action: EdgeMenuAction) => {
-    // Recognition can take a while; keep navigation available during that request.
-    if (action !== 'screen') {
-      try { await onAction(action); }
-      catch (error) { void emit('toast:show', { message: String(error), type: 'error', duration: 4000, key: Date.now() }); }
-      return;
-    }
-    if (busyRef.current) return;
-    busyRef.current = true; setBusy(true);
+    // Recognition can take a while; keep other shortcuts available while guarding per-action re-entry.
+    if (inFlightRef.current.has(action)) return;
+    inFlightRef.current.add(action);
+    if (action === 'screen') setBusy(true);
     try { await onAction(action); }
     catch (error) { void emit('toast:show', { message: String(error), type: 'error', duration: 4000, key: Date.now() }); }
-    finally { busyRef.current = false; setBusy(false); }
+    finally {
+      inFlightRef.current.delete(action);
+      if (action === 'screen') setBusy(false);
+    }
   };
   return <div className="chat-edge-layer" style={{ width: edge.width }}>
     <div ref={rail} className={`chat-edge-rail${edge.mode === 'folding' ? ' is-folding' : ''}`} role="toolbar" aria-label={label('桌面快捷菜单', 'クイックメニュー', 'Desktop shortcuts')} aria-orientation="vertical">

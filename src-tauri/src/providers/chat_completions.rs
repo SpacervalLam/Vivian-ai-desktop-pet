@@ -11,7 +11,6 @@
 //! - 流式：`choices[0].delta.content`（非 `response.output_text.delta` 事件）
 //! - 流式工具调用：`choices[0].delta.tool_calls[]` 按 index 累积
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -151,7 +150,10 @@ impl ChatCompletionsProvider {
         if json_schema.is_none() {
             return;
         }
-        if self.supports_structured_output() {
+        let use_schema = super::compatibility::user_structured_output_override()
+            .or_else(|| self.base.structured_output_override())
+            .unwrap_or_else(|| self.supports_structured_output());
+        if use_schema {
             body["response_format"] = json!({
                 "type": "json_schema",
                 "json_schema": {
@@ -245,7 +247,11 @@ impl ChatCompletionsProvider {
 
         let message = &first["message"];
         let content = strip_thinking_segments(message["content"].as_str().unwrap_or(""));
-        let finish_reason = first["finish_reason"].as_str().map(String::from);
+        let finish_reason = if message["refusal"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            Some("refusal".into())
+        } else {
+            first["finish_reason"].as_str().map(String::from)
+        };
 
         // 提取 reasoning_content（DeepSeek / Qwen / GLM 风格）
         let reasoning = message["reasoning_content"]
@@ -259,23 +265,20 @@ impl ChatCompletionsProvider {
             for tc in tcs {
                 let id = tc["id"].as_str().unwrap_or("").to_string();
                 let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
-                let args_str = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let arguments: Value =
-                    serde_json::from_str(args_str).unwrap_or(Value::Object(serde_json::Map::new()));
-                if !name.is_empty() {
-                    tool_calls.push(StructuredToolCall {
-                        id,
-                        name,
-                        arguments,
-                    });
-                }
+                let args = &tc["function"]["arguments"];
+                let arguments = match args.as_str() {
+                    Some(raw) => serde_json::from_str(raw).unwrap_or(Value::Null),
+                    None => args.clone(),
+                };
+                tool_calls.push(StructuredToolCall { id, name, arguments });
             }
         }
 
-        let content = crate::providers::web_citations::attach(
-            &content,
-            &crate::providers::web_citations::sources(json_val),
-        );
+        let content = if content.trim().is_empty() {
+            content
+        } else {
+            crate::providers::web_citations::attach(&content, &crate::providers::web_citations::sources(json_val))
+        };
         Ok(ChatResponse {
             content,
             tool_calls,
@@ -618,6 +621,14 @@ impl BaseProvider for ChatCompletionsProvider {
         true
     }
 
+    fn set_structured_output_override(&self, supported: Option<bool>) {
+        self.base.set_structured_output_override(supported);
+    }
+
+    fn structured_output_override(&self) -> Option<bool> {
+        self.base.structured_output_override()
+    }
+
     fn supports_structured_output(&self) -> bool {
         false
     }
@@ -745,10 +756,6 @@ impl BaseProvider for ChatCompletionsProvider {
             } else {
                 None
             };
-            // 按 index 累积工具调用：(id, name, arguments)
-            let mut tool_calls: HashMap<usize, (Option<String>, Option<String>, String)> =
-                HashMap::new();
-
             while let Some(chunk_result) = stream.next().await {
                 let chunk = match chunk_result {
                     Ok(c) => c,
@@ -806,12 +813,14 @@ impl BaseProvider for ChatCompletionsProvider {
                             }
                             if let Some(choices) = json_val["choices"].as_array() {
                                 if let Some(first) = choices.first() {
-                                    // finish_reason
-                                    if let Some(fr) = first["finish_reason"].as_str() {
-                                        finish_reason = Some(fr.to_string());
-                                    }
-
                                     let delta = &first["delta"];
+                                    if delta["refusal"].as_str().is_some_and(|s| !s.is_empty()) {
+                                        finish_reason = Some("refusal".into());
+                                    } else if finish_reason.as_deref() != Some("refusal") {
+                                        if let Some(fr) = first["finish_reason"].as_str() {
+                                            finish_reason = Some(fr.to_string());
+                                        }
+                                    }
 
                                     // 文本增量
                                     if let Some(content) = delta["content"].as_str() {
@@ -852,31 +861,11 @@ impl BaseProvider for ChatCompletionsProvider {
                                     if let Some(tcs) = delta["tool_calls"].as_array() {
                                         for tc in tcs {
                                             let index = tc["index"].as_u64().unwrap_or(0) as usize;
-                                            let entry = tool_calls.entry(index).or_insert((
-                                                None,
-                                                None,
-                                                String::new(),
-                                            ));
-
-                                            if let Some(id) = tc["id"].as_str() {
-                                                entry.0 = Some(id.to_string());
-                                            }
-                                            if let Some(name) = tc["function"]["name"].as_str() {
-                                                if !name.is_empty() {
-                                                    entry.1 = Some(name.to_string());
-                                                }
-                                            }
-                                            if let Some(args_delta) =
-                                                tc["function"]["arguments"].as_str()
-                                            {
-                                                entry.2.push_str(args_delta);
-                                            }
-
                                             if tx
                                                 .send(StreamEvent::ToolCallDelta {
                                                     index,
-                                                    id: entry.0.clone(),
-                                                    name: entry.1.clone(),
+                                                    id: tc["id"].as_str().filter(|s| !s.is_empty()).map(String::from),
+                                                    name: tc["function"]["name"].as_str().filter(|s| !s.is_empty()).map(String::from),
                                                     arguments_delta: tc["function"]["arguments"]
                                                         .as_str()
                                                         .map(String::from),
@@ -895,6 +884,10 @@ impl BaseProvider for ChatCompletionsProvider {
                 }
             }
 
+            if finish_reason.is_none() {
+                let _ = tx.send(StreamEvent::Error { message: "stream ended before completion".into() }).await;
+                return;
+            }
             // 流自然结束（未收到 [DONE]）
             if let Some(s) = stripper.as_mut() {
                 let residual = s.flush();

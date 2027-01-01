@@ -209,6 +209,7 @@ pub fn tool_scope_key(agent_kind: &str, char_id: &str) -> String {
 
 /// 工具系统 - 整合所有工具组件的统一入口
 pub struct ToolSystem {
+    pub(super) work_session_policy: Arc<dyn super::access::WorkSessionPolicy>,
     /// Names, aliases, ownership and revision change atomically.
     catalog: RwLock<ToolCatalog<Arc<dyn Tool>>>,
     schema_cache: RwLock<(u64, HashMap<String, ToolDefinition>)>,
@@ -261,19 +262,7 @@ impl ToolSystem {
     }
     /// 创建新的工具系统（使用默认配置：缓存 TTL=300s / max=1000 / 确认超时=600s）
     pub fn new() -> Self {
-        Self {
-            catalog: RwLock::new(ToolCatalog::default()),
-            schema_cache: RwLock::new((u64::MAX, HashMap::new())),
-            cache: Arc::new(ToolCache::new(300, 1000)),
-            sandbox: Arc::new(ToolSandbox::new(ProtectionMode::Cautious, 600)),
-            observability: Arc::new(ToolObservability::new(1000)),
-            confirmation: Arc::new(ToolConfirmationRegistry::new()),
-            app_handle: RwLock::new(None),
-            confirmation_timeout_secs: RwLock::new(600),
-            disabled_tools: RwLock::new(HashMap::new()),
-            recent_tools: RwLock::new(HashMap::new()),
-            policy_ctx: RwLock::new(None),
-        }
+        Self::with_tool_config(300, 1000, true, 600)
     }
 
     /// 使用 ToolConfig 创建工具系统（缓存 TTL/max_size 与确认超时从配置读取）
@@ -285,8 +274,22 @@ impl ToolSystem {
         enable_cache: bool,
         confirmation_timeout_secs: u64,
     ) -> Self {
-        let effective_ttl = if enable_cache { cache_ttl_secs } else { 0 };
+        Self::with_work_session_policy(
+            Arc::new(crate::brain::coding_agent::LiveWorkPolicy),
+            if enable_cache { cache_ttl_secs } else { 0 },
+            cache_max_size,
+            confirmation_timeout_secs,
+        )
+    }
+
+    pub(crate) fn with_work_session_policy(
+        policy: Arc<dyn super::access::WorkSessionPolicy>,
+        effective_ttl: u64,
+        cache_max_size: u32,
+        confirmation_timeout_secs: u64,
+    ) -> Self {
         Self {
+            work_session_policy: policy,
             catalog: RwLock::new(ToolCatalog::default()),
             schema_cache: RwLock::new((u64::MAX, HashMap::new())),
             cache: Arc::new(ToolCache::new(effective_ttl, cache_max_size as usize)),
@@ -350,7 +353,10 @@ impl ToolSystem {
                 .unwrap_or(key).to_owned())
             .filter(|name| !is_tool_locked(name, side)).collect();
         if names.contains("media_control") { names.insert("local_audio".into()); }
-        if names.contains("computer_state") || names.contains("computer_action") { names.insert("global_input".into()); }
+        if names.contains("computer_state") || names.contains("computer_action") {
+            names.insert("global_input".into());
+            names.insert("computer_plan".into());
+        }
         names
     }
 
@@ -379,7 +385,8 @@ impl ToolSystem {
                 set.iter().any(|disabled| {
                     let blocked = catalog.resolve(disabled).or_else(|| super::builtin::web_tool_compat::target(disabled)).unwrap_or(disabled);
                     blocked == canonical || matches!((blocked, canonical),
-                        ("media_control", "local_audio") | ("computer_state" | "computer_action", "global_input"))
+                        ("media_control", "local_audio")
+                        | ("computer_state" | "computer_action", "global_input" | "computer_plan"))
                 })
             })
             .unwrap_or(false)

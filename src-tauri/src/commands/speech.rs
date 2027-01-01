@@ -210,11 +210,11 @@ pub fn parse_polished_text(raw: &str) -> String {
     result.trim().to_string()
 }
 
-/// 注册统一发言快捷键和窗口快捷键（微信/设置/笔记本/公寓）
+/// 注册统一发言快捷键和窗口快捷键（微信/设置/笔记本）
 ///
 /// 在 app setup 时调用一次。文字快捷键通过 AppState.text_shortcuts 跟踪，
 /// 窗口快捷键通过 AppState.window_shortcuts 跟踪，
-/// key 为标识（"vivian"/"nana"/"broadcast" 或 "chat"/"settings"/"memory"/"room"），value 为快捷键字符串。
+/// key 为标识（"vivian"/"nana"/"broadcast" 或 "chat"/"settings"/"memory"），value 为快捷键字符串。
 pub fn register_text_shortcuts(app: AppHandle, state: &Arc<AppState>) {
     let base = state.config.read().get_all().base.clone();
 
@@ -235,12 +235,11 @@ pub fn register_text_shortcuts(app: AppHandle, state: &Arc<AppState>) {
     drop(text_map);
 
     // 窗口快捷键
-    let win_entries: [(&str, &str); 5] = [
+    let win_entries: [(&str, &str); 4] = [
         ("screen_analyze", &base.shortcut_screen_analyze),
         ("chat", &base.shortcut_chat),
         ("settings", &base.shortcut_settings),
         ("memory", &base.shortcut_memory),
-        ("room", if crate::commands::apartment::enabled(state) { &base.shortcut_room } else { "" }),
     ];
     let mut win_map = state.window_shortcuts.lock();
     for (action, sc) in win_entries {
@@ -273,7 +272,6 @@ pub fn update_text_shortcuts(
     let new_win: std::collections::HashMap<String, String> = [
         ("chat", base.shortcut_chat), ("settings", base.shortcut_settings), ("memory", base.shortcut_memory),
         ("screen_analyze", base.shortcut_screen_analyze),
-        ("room", if crate::commands::apartment::enabled(state.inner()) { base.shortcut_room } else { String::new() }),
     ].into_iter().filter(|(_, sc)| !sc.is_empty()).map(|(k,v)| (k.into(),v)).collect();
     let mut unique = std::collections::HashSet::new();
     for sc in new_text.values().chain(new_win.values()) {

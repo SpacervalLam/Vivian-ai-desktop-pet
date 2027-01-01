@@ -9,6 +9,7 @@ export default function EdgeMenuWindow() {
   const [mode, setMode] = useState<'menu' | 'folding'>('menu');
   const [status, setStatus] = useState<{ quiet: boolean; movement_mode: MovementMode }>({ quiet: false, movement_mode: 'still' });
   const quiet = useRef(false);
+  const quietBackendRevision = useRef(-1);
   const target = useRef<HTMLButtonElement>(null);
   const { i18n } = useTranslation();
   useEffect(() => {
@@ -35,7 +36,9 @@ export default function EdgeMenuWindow() {
       if (!disposed && before === themeRevision) applyTheme(theme);
     };
     void (async () => {
-      await register('companion:quiet-changed', ({ active }: { active: boolean }) => {
+      await register('companion:quiet-changed', ({ active, revision: backendRev }: { active: boolean; revision?: number }) => {
+        if (typeof backendRev === 'number' && backendRev < quietBackendRevision.current) return;
+        if (typeof backendRev === 'number') quietBackendRevision.current = backendRev;
         revision++; quiet.current = active; setStatus(previous => ({ ...previous, quiet: active }));
       });
       await register('edge_menu:fold', () => setMode('folding'));
@@ -67,8 +70,16 @@ export default function EdgeMenuWindow() {
 
   const onFoldEnd = useCallback(() => { void invoke('hide_edge_menu'); setMode('menu'); }, []);
   const run = async (action: EdgeMenuAction) => {
-    const result = await invoke<{ saved_path?: string }>('edge_menu_action', { action, enabled: action === 'dnd' ? !quiet.current : null });
-    if (result.saved_path) void emit('toast:show', {
+    const result = await invoke<{ saved_path?: string; active?: boolean; revision?: number }>('edge_menu_action', { action, enabled: action === 'dnd' ? !quiet.current : null });
+    if (action === 'dnd' && typeof result?.active === 'boolean') {
+      const incoming = typeof result.revision === 'number' ? result.revision : null;
+      if (incoming === null || incoming >= quietBackendRevision.current) {
+        if (incoming !== null) quietBackendRevision.current = incoming;
+        quiet.current = result.active;
+        setStatus(previous => ({ ...previous, quiet: result.active! }));
+      }
+    }
+    if (result?.saved_path) void emit('toast:show', {
       message: i18n.language.startsWith('zh') ? '已保存至系统截图目录' : i18n.language.startsWith('ja') ? 'システムのスクリーンショットフォルダーに保存しました' : 'Saved to the system screenshots folder',
       type: 'success', duration: 2500, key: Date.now(),
     });

@@ -50,7 +50,7 @@ export class SheetLoader {
     let settle!: (ready: boolean) => void;
     const promise = new Promise<boolean>((resolve) => { settle = resolve; });
     let settled = false;
-    const finish = (ready: boolean) => {
+    const finish = (ready: boolean, cancelled = false) => {
       if (settled) return;
       settled = true;
       image.onload = null;
@@ -59,12 +59,12 @@ export class SheetLoader {
       if (ready) {
         this.images.set(source, image);
         this.evict();
-      } else {
+      } else if (!cancelled) {
         this.failed.add(source);
       }
       settle(ready);
     };
-    this.pending.set(source, { promise, cancel: () => { finish(false); image.src = ''; } });
+    this.pending.set(source, { promise, cancel: () => { finish(false, true); image.src = ''; } });
     // Loading bytes is not enough: a cold full-size sheet may otherwise decode
     // on its first visible walking frame and stall the shared movement clock.
     image.onload = () => {

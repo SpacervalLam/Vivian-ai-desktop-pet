@@ -12,6 +12,7 @@ pub mod gemini;
 pub mod gemini_interactions;
 pub mod openai_compat;
 pub mod openai_responses;
+mod responses_wire;
 pub mod openai_agents;
 pub mod reasoning;
 pub mod router;

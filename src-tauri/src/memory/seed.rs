@@ -12,6 +12,21 @@ use std::{collections::{BTreeSet, HashSet}, path::Path};
 
 pub const SCHEMA_VERSION: u64 = 2;
 pub const ENVIRONMENT_REVISION: &str = "quiet-backstory-arrival-2";
+/// 预置种子类别：`backstory` 是人物前史（虚构，普通闲聊不召回）；
+/// `orientation` 是角色诞生/初上桌面时试工具、认环境的第一人称初始记忆（非虚构前史，可正常召回）。
+pub const SEED_KIND_BACKSTORY: &str = "backstory";
+pub const SEED_KIND_ORIENTATION: &str = "orientation";
+
+fn seed_kind(meta: &serde_json::Value) -> Option<&'static str> {
+    match meta.get("seed_kind") {
+        None => Some(SEED_KIND_BACKSTORY),
+        Some(value) => match value.as_str() {
+            Some(kind) if kind == SEED_KIND_BACKSTORY => Some(SEED_KIND_BACKSTORY),
+            Some(kind) if kind == SEED_KIND_ORIENTATION => Some(SEED_KIND_ORIENTATION),
+            _ => None,
+        },
+    }
+}
 
 /// 旧版全局时钟。出厂重置会清掉整个 memory 目录；这里只把它当作 original 组的迁移来源。
 pub const LEGACY_CLOCK_RELATIVE_PATH: &str = "companion-v2/memory/seed_clock.json";
@@ -19,11 +34,11 @@ pub const CLOCK_RELATIVE_PATH: &str = LEGACY_CLOCK_RELATIVE_PATH;
 
 pub const LOCALE_ZH: &str = "zh";
 #[cfg(test)]
-pub const BUILTIN_SEED_CHARACTERS: [&str; 2] = ["vivian", "nana"];
+pub const BUILTIN_SEED_CHARACTERS: [&str; 2] = ["fixture-a", "fixture-b"];
 #[cfg(test)]
-pub const ORIGINAL_CAST: [&str; 2] = ["vivian", "nana"];
+pub const ORIGINAL_CAST: [&str; 2] = ["fixture-a", "fixture-b"];
 #[cfg(test)]
-pub const ARRIVAL_CAST: [&str; 2] = ["claude", "deepseek"];
+pub const ARRIVAL_CAST: [&str; 2] = ["fixture-c", "fixture-d"];
 
 /// 自定义角色与测试用的临时角色 id 没有种子；`load()` 会显式返回 `None`。
 pub fn has_seed(character: &str) -> bool {
@@ -33,7 +48,7 @@ pub fn has_seed(character: &str) -> bool {
     }
     #[cfg(test)]
     {
-        BUILTIN_SEED_CHARACTERS.contains(&character)
+        (BUILTIN_SEED_CHARACTERS.contains(&character) || ARRIVAL_CAST.contains(&character))
             || !crate::character_packages::text(character, "seed_memories.md").is_empty()
     }
 }
@@ -45,7 +60,7 @@ pub fn normalize_locale(locale: &str) -> &'static str {
 /// 同一批角色共用一个时钟文件，保证共享前史对话的时间戳完全一致。
 pub fn clock_group(character: &str) -> String {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(
-        crate::character_packages::text(character, "seed_group.json"),
+        &crate::character_packages::text(character, "seed_group.json"),
     ) {
         if let Some(group) = value["group"].as_str().filter(|g| {
             !g.is_empty()
@@ -56,6 +71,8 @@ pub fn clock_group(character: &str) -> String {
             return group.into();
         }
     }
+    #[cfg(test)]
+    if ARRIVAL_CAST.contains(&character) { return "fixture-arrival".into(); }
     #[cfg(test)]
     if ORIGINAL_CAST.contains(&character) {
         return "original".into();
@@ -178,8 +195,59 @@ impl SeedBundle {
     }
 }
 
+// Two independent batches exercise shared history, private notes and locale fallback.
+#[cfg(test)]
+fn test_seed(id: &str, locale: &str) -> Option<&'static str> {
+    use serde_json::json;
+    static DATA: std::sync::OnceLock<std::collections::HashMap<(&str, &str), String>> = std::sync::OnceLock::new();
+    let data = DATA.get_or_init(|| {
+        let mut out = std::collections::HashMap::new();
+        for [first, second] in [ORIGINAL_CAST, ARRIVAL_CAST] {
+            for owner in [first, second] {
+                let peer = if owner == first { second } else { first };
+                for lang in [LOCALE_ZH, "en", "ja"] {
+                    let mut common = json!({"source":"system_seed","fictional_backstory":true,
+                        "timestamp_origin":"authored","memory_owner":owner,"known_by":[owner]});
+                    let mut history = Vec::new();
+                    for (i, (speaker, listener)) in [(first, second), (second, first)].into_iter().enumerate() {
+                        let mut meta = common.clone();
+                        meta["speaker"] = json!(speaker);
+                        meta["listener"] = json!(listener);
+                        meta["requires_peers"] = json!([peer]);
+                        meta["channel"] = json!("backstory");
+                        history.push(json!({"id":format!("seed_turn_{i}"),"session_id":"seed_scene",
+                            "role":if speaker == owner {"assistant"} else {"user"},
+                            "timestamp":1699394900+i,"content":format!("{lang} turn {i}"),"metadata":meta}));
+                    }
+                    common["evidence_kind"] = json!("recorded");
+                    common["recorded_at"] = json!(1699395200.0);
+                    let mut summary = common.clone();
+                    summary["evidence_kind"] = json!("derived");
+                    summary["source_message_ids"] = json!(["seed_turn_0","seed_turn_1"]);
+                    summary["conversation_id"] = json!(format!("conversation:{owner}:seed_turn_0"));
+                    summary["started_at"] = json!(1699394900.0);
+                    summary["ended_at"] = json!(1699394901.0);
+                    let mut bundle = json!({"seed_schema_version":SCHEMA_VERSION,"seed_revision":"test-v1",
+                        "timeline_anchor":1700000000.0,"character_id":owner,"history":history,
+                        "memories":[{"id":"seed_summary","content":"Shared scene","memory_type":"session_summary",
+                            "granularity":"summary","importance":0.8,"created_at":1699395100.0,"tags":["session_summary"],"metadata":summary},
+                            {"id":"seed_private","content":"Private note","memory_type":"important_event",
+                            "granularity":"summary","importance":0.8,"created_at":1699395200.0,"tags":[],"metadata":common}]});
+                    if ORIGINAL_CAST.contains(&owner) && lang != LOCALE_ZH {
+                        bundle["translation_status"] = json!("placeholder");
+                    }
+                    out.insert((owner,lang), bundle.to_string());
+                }
+            }
+        }
+        out
+    });
+    data.iter().find(|((owner, lang), _)| *owner == id && *lang == locale)
+        .map(|(_, text)| text.as_str())
+}
+
 /// Installed packages provide localized seeds. Unit tests keep hermetic fallbacks.
-fn seed_source(character: &str, locale: &str) -> Option<(&'static str, &'static str)> {
+fn seed_source(character: &str, locale: &str) -> Option<(std::sync::Arc<str>, &'static str)> {
     let loc = normalize_locale(locale);
     let localized = crate::character_packages::text(character, &format!("seed_memories.{loc}.md"));
     if !localized.is_empty() {
@@ -191,16 +259,7 @@ fn seed_source(character: &str, locale: &str) -> Option<(&'static str, &'static 
     }
     #[cfg(test)]
     {
-        // 单元测试没有安装包；直接读角色包源文件作为夹具，避免另存一份文案。
-        return match (character, loc) {
-            ("vivian", "en") => Some((include_str!("../../../character-packs/vivian/prompts/seed_memories.en.md"), "en")),
-            ("vivian", "ja") => Some((include_str!("../../../character-packs/vivian/prompts/seed_memories.ja.md"), "ja")),
-            ("vivian", _) => Some((include_str!("../../../character-packs/vivian/prompts/seed_memories.md"), LOCALE_ZH)),
-            ("nana", "en") => Some((include_str!("../../../character-packs/nana/prompts/seed_memories.en.md"), "en")),
-            ("nana", "ja") => Some((include_str!("../../../character-packs/nana/prompts/seed_memories.ja.md"), "ja")),
-            ("nana", _) => Some((include_str!("../../../character-packs/nana/prompts/seed_memories.md"), LOCALE_ZH)),
-            _ => None,
-        };
+        return test_seed(character, loc).map(|raw| (raw.into(), loc));
     }
     #[cfg(not(test))]
     None
@@ -213,14 +272,14 @@ pub fn load(character: &str, locale: &str) -> Result<Option<SeedBundle>, String>
         tracing::debug!("[seed] 角色 {character} 没有内置种子，跳过播种");
         return Ok(None);
     };
-    let mut bundle = parse_with_locale(text, character, requested)?;
+    let mut bundle = parse_with_locale(&text, character, requested)?;
     if bundle.translation_pending() {
         tracing::warn!(
             "[seed] {character} 的 {requested} 种子译文尚未补齐，本次回退中文源"
         );
         let (zh, zh_locale) = seed_source(character, LOCALE_ZH)
             .ok_or_else(|| format!("缺少中文种子源: {character}"))?;
-        bundle = parse_with_locale(zh, character, zh_locale)?;
+        bundle = parse_with_locale(&zh, character, zh_locale)?;
     }
     Ok(Some(bundle))
 }
@@ -248,15 +307,30 @@ pub fn parse_with_locale(text: &str, character: &str, locale: &str) -> Result<Se
         bundle.seed_revision = format!("{}#{}", bundle.seed_revision, effective_locale);
     }
     let mut ids = HashSet::new();
-    for (id, content, ts, meta) in bundle.history.iter().map(|h|
-        (&h.id, &h.content, h.timestamp, &h.metadata)).chain(bundle.memories.iter().map(|m|
-        (&m.id, &m.content, m.timestamp, &m.metadata))) {
-        if !id.starts_with("seed_") || !ids.insert(id.as_str()) || content.trim().is_empty()
-            || !ts.is_finite() || ts <= 0.0 || ts > bundle.timeline_anchor || meta["source"] != "system_seed"
+    for h in &bundle.history {
+        let meta = &h.metadata;
+        if !h.id.starts_with("seed_") || !ids.insert(h.id.as_str()) || h.content.trim().is_empty()
+            || !h.timestamp.is_finite() || h.timestamp <= 0.0 || h.timestamp > bundle.timeline_anchor
+            || meta["source"] != "system_seed" || seed_kind(meta) != Some(SEED_KIND_BACKSTORY)
             || meta["fictional_backstory"] != true || meta["timestamp_origin"] != "authored"
             || meta["memory_owner"] != character
             || !super::provenance::visible_to(meta, character) {
-            return Err(format!("无效的种子原始记录/记忆: {id}"));
+            return Err(format!("无效的种子原始记录/记忆: {}", h.id));
+        }
+    }
+    for m in &bundle.memories {
+        let meta = &m.metadata;
+        let kind_valid = match seed_kind(meta) {
+            Some(SEED_KIND_BACKSTORY) => meta["fictional_backstory"] == true,
+            Some(SEED_KIND_ORIENTATION) => meta["fictional_backstory"] == false,
+            _ => false,
+        };
+        if !m.id.starts_with("seed_") || !ids.insert(m.id.as_str()) || m.content.trim().is_empty()
+            || !m.timestamp.is_finite() || m.timestamp <= 0.0 || m.timestamp > bundle.timeline_anchor
+            || meta["source"] != "system_seed" || !kind_valid
+            || meta["timestamp_origin"] != "authored" || meta["memory_owner"] != character
+            || !super::provenance::visible_to(meta, character) {
+            return Err(format!("无效的种子原始记录/记忆: {}", m.id));
         }
     }
     for h in &bundle.history {
@@ -355,11 +429,23 @@ impl SeedBundle {
 
         let orig_history_len = self.history.len();
         let orig_memories_len = self.memories.len();
-        self.history.retain(|h| !entry_missing(&h.metadata, &mut missing));
+        // Some early packs only linked a turn memory by utterance_id. Other
+        // utterance IDs may be independent, so only drop explicitly removed ones.
+        let mut removed_history = HashSet::new();
+        self.history.retain(|h| {
+            if entry_missing(&h.metadata, &mut missing) {
+                removed_history.insert(h.id.clone());
+                return false;
+            }
+            true
+        });
         let kept_history: HashSet<String> = self.history.iter().map(|h| h.id.clone()).collect();
 
         self.memories.retain(|m| {
-            if entry_missing(&m.metadata, &mut missing) {
+            if entry_missing(&m.metadata, &mut missing)
+                || m.metadata.get("utterance_id").and_then(|id| id.as_str())
+                    .is_some_and(|id| removed_history.contains(id))
+            {
                 return false;
             }
             if let Some(src) = m.metadata.get("source_message_ids").and_then(|v| v.as_array()) {
@@ -475,18 +561,18 @@ mod tests {
     use serde_json::{json, Value};
 
     fn fixture() -> Value {
-        let bundle = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子");
-        json!({"seed_schema_version":SCHEMA_VERSION,"seed_revision":bundle.seed_revision,"timeline_anchor":bundle.timeline_anchor,"character_id":"vivian",
+        let bundle = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        json!({"seed_schema_version":SCHEMA_VERSION,"seed_revision":bundle.seed_revision,"timeline_anchor":bundle.timeline_anchor,"character_id":"fixture-a",
             "history":bundle.history,"memories":bundle.memories})
     }
     fn parse_value(value: &Value) -> Result<SeedBundle, String> {
-        parse(&format!("```json\n{}\n```", value), "vivian")
+        parse(&format!("```json\n{}\n```", value), "fixture-a")
     }
 
     #[test]
-    fn chatgpt_seeds_load_in_canonical_and_preexisting_pack_formats() {
-        let source = include_str!("../../../character-packs/chatgpt/prompts/seed_memories.md");
-        let canonical = parse(source, "chatgpt").unwrap();
+    fn synthetic_seeds_load_in_canonical_and_preexisting_pack_formats() {
+        let source = test_seed("fixture-a", LOCALE_ZH).unwrap();
+        let canonical = parse(source, "fixture-a").unwrap();
         let mut old: Value = serde_json::from_str(source).unwrap();
         for item in old["memories"].as_array_mut().unwrap() {
             let fields = item.as_object_mut().unwrap();
@@ -494,9 +580,74 @@ mod tests {
             fields.insert("type".into(), kind);
             fields.remove("granularity");
         }
-        let legacy = parse(&old.to_string(), "chatgpt").unwrap();
+        let legacy = parse(&old.to_string(), "fixture-a").unwrap();
         assert_eq!(serde_json::to_value(legacy.memories).unwrap(),
                    serde_json::to_value(canonical.memories).unwrap());
+    }
+
+    fn fixture_with_orientation() -> Value {
+        let mut value = fixture();
+        let mut orientation = value["memories"].as_array().unwrap().iter()
+            .find(|m| m["memory_type"] == "important_event").unwrap().clone();
+        orientation["id"] = json!("seed_fixture_orientation");
+        orientation["content"] = json!("刚来到桌面时，我好奇地试了桌面上能碰的小东西。");
+        orientation["memory_type"] = json!("knowledge");
+        orientation["tags"] = json!(["knowledge", "orientation", "tool_curiosity"]);
+        let recorded_at = json!(value["timeline_anchor"].as_f64().unwrap() - 600.0);
+        orientation["created_at"] = recorded_at.clone();
+        let meta = orientation["metadata"].as_object_mut().unwrap();
+        meta.remove("requires_peers");
+        meta.insert("seed_kind".into(), json!(SEED_KIND_ORIENTATION));
+        meta.insert("fictional_backstory".into(), json!(false));
+        meta.insert("record_kind".into(), json!("reference"));
+        meta.insert("evidence_kind".into(), json!("recorded"));
+        meta.insert("knowledge_source".into(), json!("authored_orientation"));
+        meta.insert("recorded_at".into(), recorded_at);
+        value["memories"].as_array_mut().unwrap().push(orientation);
+        value
+    }
+
+    #[test]
+    fn orientation_seed_kind_parses_without_pretending_to_be_backstory() {
+        let value = fixture_with_orientation();
+        let bundle = parse_value(&value).expect("orientation 种子应通过校验");
+        let parsed = bundle.memories.iter().find(|m| m.id == "seed_fixture_orientation").unwrap();
+        assert_eq!(parsed.metadata["seed_kind"], SEED_KIND_ORIENTATION);
+        assert_eq!(parsed.metadata["fictional_backstory"], false);
+        assert_eq!(parsed.metadata["record_kind"], "reference");
+        assert_eq!(parsed.metadata["seed_schema_version"], SCHEMA_VERSION);
+        assert_eq!(parsed.metadata["seed_revision"], bundle.seed_revision);
+
+        let mut orientation_as_backstory = value.clone();
+        orientation_as_backstory["memories"].as_array_mut().unwrap().last_mut().unwrap()
+            ["metadata"]["fictional_backstory"] = json!(true);
+        assert!(parse_value(&orientation_as_backstory).is_err(), "orientation 不得伪装成虚构前史");
+
+        let mut unknown_kind = value.clone();
+        unknown_kind["memories"].as_array_mut().unwrap().last_mut().unwrap()
+            ["metadata"]["seed_kind"] = json!("other");
+        assert!(parse_value(&unknown_kind).is_err(), "未知 seed_kind 必须拒绝");
+
+        let mut backstory_without_flag = value.clone();
+        backstory_without_flag["memories"].as_array_mut().unwrap()[0]["metadata"]["fictional_backstory"] = json!(false);
+        assert!(parse_value(&backstory_without_flag).is_err(), "前史仍必须标记 fictional_backstory");
+    }
+
+    #[test]
+    fn orientation_seeds_survive_reset_and_reseeding() {
+        let value = fixture_with_orientation();
+        let mut bundle = parse_value(&value).unwrap();
+        bundle.anchor_to(1_800_000_000.0).unwrap();
+        // 恢复初始状态：运行期记忆连同种子条目先被清空，随后按角色包重新播种。
+        let mut entries = bundle.memories.clone();
+        entries.clear();
+        assert!(super::upgrade_entries(&mut entries, &bundle).is_empty());
+        assert!(entries.iter().any(|m| m.id == "seed_fixture_orientation"), "重置后必须重新播种 orientation 记忆");
+        assert_eq!(entries.len(), bundle.memories.len());
+        let seeded = entries.len();
+        // 再次启动时幂等，不会重复叠加种子。
+        assert!(super::upgrade_entries(&mut entries, &bundle).is_empty());
+        assert_eq!(entries.len(), seeded);
     }
 
     #[test]
@@ -553,8 +704,8 @@ mod tests {
 
     #[test]
     fn shared_dialogue_is_identical_and_private_notes_stay_private() {
-        let v = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子");
-        let n = load("nana", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let v = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let n = load("fixture-b", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         let mut shared = 0;
         for h in &v.history {
             if let Some(other) = n.history.iter().find(|other| other.id == h.id) {
@@ -567,12 +718,12 @@ mod tests {
         }
         assert!(shared > 0);
         // 后加入的批次也是同一段前史的两个视角：内容/时间一致，role 互为镜像。
-        let c = load("claude", LOCALE_ZH).unwrap().expect("内置角色应有种子");
-        let d = load("deepseek", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let c = load("fixture-c", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let d = load("fixture-d", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         assert_eq!(c.history.len(), d.history.len());
         assert!(c.history.iter().zip(&d.history).all(|(a, b)|
             a.content == b.content && a.timestamp == b.timestamp));
-        for (owner, other, bundle) in [("vivian", "nana", &v), ("nana", "vivian", &n)] {
+        for (owner, other, bundle) in [("fixture-a", "fixture-b", &v), ("fixture-b", "fixture-a", &n)] {
             for m in &bundle.memories {
                 assert!(super::super::provenance::visible_to(&m.metadata, owner));
                 assert!(!super::super::provenance::visible_to(&m.metadata, other));
@@ -594,12 +745,12 @@ mod tests {
         assert!(parse_value(&bad).is_err());
         bad = good.clone(); bad["memories"][0]["metadata"]["source_message_ids"] = json!([]);
         assert!(parse_value(&bad).is_err());
-        assert!(parse(&format!("```json\r\n{}\r\n```", good), "vivian").is_ok());
+        assert!(parse(&format!("```json\r\n{}\r\n```", good), "fixture-a").is_ok());
     }
 
     #[test]
     fn upgrade_preserves_live_records_and_restart_keeps_seed_state() {
-        let bundle = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let bundle = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         let mut old = bundle.memories[0].clone(); old.id = "seed_legacy".into();
         old.metadata.as_object_mut().unwrap().remove("seed_schema_version");
         let mut live = old.clone(); live.id = "seed_user_saved".into(); live.metadata["source"] = json!("live");
@@ -618,7 +769,7 @@ mod tests {
 
     #[test]
     fn environment_upgrade_preserves_user_identity_and_runs_once() {
-        let bundle = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let bundle = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         let mut old = bundle.memories[0].clone();
         old.id = "seed_old_environment".into();
         old.metadata = json!({"source":"environment_preset"});
@@ -640,7 +791,7 @@ mod tests {
 
     #[test]
     fn new_story_revision_replaces_old_content_with_the_same_runtime_schema() {
-        let bundle = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let bundle = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         let mut old = bundle.memories[0].clone();
         old.metadata["seed_revision"] = json!("previous-daily-stories");
         old.content = "previous seed text".into();
@@ -660,8 +811,8 @@ mod tests {
     #[test]
     fn first_start_shifts_originals_summaries_and_source_times_together() {
         let launch = 2_000_000_000.0;
-        let mut v = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子");
-        let mut n = load("nana", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let mut v = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let mut n = load("fixture-b", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         let original_span = v.history.last().unwrap().timestamp - v.history[0].timestamp;
         v.anchor_to(launch).unwrap(); n.anchor_to(launch).unwrap();
         assert_eq!(v.history.last().unwrap().timestamp - v.history[0].timestamp, original_span);
@@ -705,16 +856,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("seed-clock-{}", uuid::Uuid::new_v4()));
         let path = dir.join(CLOCK_RELATIVE_PATH);
         let first = load_or_create_anchor(&path, 2_000_000_000.0).unwrap();
-        let mut original = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子"); original.anchor_to(first).unwrap();
+        let mut original = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子"); original.anchor_to(first).unwrap();
         let mut entries = vec![]; upgrade_entries(&mut entries, &original);
         entries[0].visit_count = 9;
         let snapshot = serde_json::to_string(&entries).unwrap();
         let restart = load_or_create_anchor(&path, first + 86400.0).unwrap();
         assert_eq!(first, restart);
-        let mut reloaded = load("vivian", LOCALE_ZH).unwrap().expect("内置角色应有种子"); reloaded.anchor_to(restart).unwrap();
+        let mut reloaded = load("fixture-a", LOCALE_ZH).unwrap().expect("内置角色应有种子"); reloaded.anchor_to(restart).unwrap();
         assert!(upgrade_entries(&mut entries, &reloaded).is_empty());
         assert_eq!(serde_json::to_string(&entries).unwrap(), snapshot);
-        let mut other = load("nana", LOCALE_ZH).unwrap().expect("内置角色应有种子"); other.anchor_to(restart).unwrap();
+        let mut other = load("fixture-b", LOCALE_ZH).unwrap().expect("内置角色应有种子"); other.anchor_to(restart).unwrap();
         assert_eq!(other.timeline_anchor, original.timeline_anchor);
         std::fs::write(&path, "corrupt clock").unwrap();
         assert!(load_or_create_anchor(&path, first + 172800.0).is_err());
@@ -729,7 +880,7 @@ mod tests {
         let archive = dir.join("seed_history.jsonl");
         let user = dir.join("history.jsonl");
         std::fs::write(&user, "user history sentinel").unwrap();
-        let bundle = load("nana", LOCALE_ZH).unwrap().expect("内置角色应有种子");
+        let bundle = load("fixture-b", LOCALE_ZH).unwrap().expect("内置角色应有种子");
         persist_history(&archive, &bundle.history).unwrap();
         let first = std::fs::read(&archive).unwrap();
         persist_history(&archive, &bundle.history).unwrap();
@@ -773,7 +924,7 @@ mod tests {
                     .any(|(a, b)| a.content != b.content), "{character}/{locale} 应是真译文");
             }
         }
-        // vivian/nana 的 en/ja 仍是中文占位，必须回退而不是把中文冒充译文注入。
+        // 首批测试角色的 en/ja 仍是中文占位，必须回退而不是把中文冒充译文注入。
         for character in ORIGINAL_CAST {
             let zh = load(character, LOCALE_ZH).unwrap().expect("内置角色应有种子");
             for locale in ["en", "ja"] {
@@ -804,14 +955,14 @@ mod tests {
             assert!(!group.contains('/') && !group.contains('\\'), "{id} → {group}");
             assert!(clock_relative_path(id).starts_with("companion-v2/memory/seed_clock."));
         }
-        assert_ne!(clock_group("vivian"), clock_group("claude"));
+        assert_ne!(clock_group("fixture-a"), clock_group("fixture-c"));
     }
 
     #[test]
     fn each_cast_shares_one_clock_and_original_inherits_the_legacy_anchor() {
-        assert_eq!(clock_relative_path("vivian"), clock_relative_path("nana"));
-        assert_eq!(clock_relative_path("claude"), clock_relative_path("deepseek"));
-        assert_ne!(clock_relative_path("vivian"), clock_relative_path("claude"));
+        assert_eq!(clock_relative_path("fixture-a"), clock_relative_path("fixture-b"));
+        assert_eq!(clock_relative_path("fixture-c"), clock_relative_path("fixture-d"));
+        assert_ne!(clock_relative_path("fixture-a"), clock_relative_path("fixture-c"));
 
         let dir = std::env::temp_dir()
             .join(format!("seed-clock-groups-{}", uuid::Uuid::new_v4()));
@@ -819,35 +970,39 @@ mod tests {
         std::fs::write(dir.join(LEGACY_CLOCK_RELATIVE_PATH),
             r#"{"first_started_at":1700000000.0}"#).unwrap();
 
-        let v = load_or_create_anchor_for("vivian", &dir, 2_000_000_000.0).unwrap();
-        let n = load_or_create_anchor_for("nana", &dir, 2_000_000_000.0).unwrap();
+        let v = load_or_create_anchor_for("fixture-a", &dir, 2_000_000_000.0).unwrap();
+        let n = load_or_create_anchor_for("fixture-b", &dir, 2_000_000_000.0).unwrap();
         assert_eq!(v, 1_700_000_000.0, "存量安装继承旧全局锚点，避免重建种子");
         assert_eq!(n, v, "同批次共享锚点");
-        let c = load_or_create_anchor_for("claude", &dir, 2_000_000_000.0).unwrap();
-        let d = load_or_create_anchor_for("deepseek", &dir, 2_000_000_000.0).unwrap();
+        let c = load_or_create_anchor_for("fixture-c", &dir, 2_000_000_000.0).unwrap();
+        let d = load_or_create_anchor_for("fixture-d", &dir, 2_000_000_000.0).unwrap();
         assert_eq!(c, 2_000_000_000.0, "后加入的批次用自己的首次启动时间");
         assert_eq!(d, c);
-        assert!(dir.join(clock_relative_path("claude")).exists());
+        assert!(dir.join(clock_relative_path("fixture-c")).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
+    fn legacy_turn_memories_inherit_their_history_peer_requirement() {
+        let mut seed = parse_value(&fixture()).unwrap();
+        seed.history[0].metadata["requires_peers"] = json!(["other"]);
+        let mut legacy = seed.memories[0].clone();
+        legacy.id = "legacy".into();
+        legacy.metadata = json!({"utterance_id":seed.history[0].id});
+        let mut independent = legacy.clone();
+        independent.id = "independent".into();
+        independent.metadata = json!({"utterance_id":"external-id"});
+        seed.memories.extend([legacy, independent]);
+        seed.filter_peers(|peer| peer != "other");
+        assert!(!seed.memories.iter().any(|m| m.id == "legacy"));
+        assert!(seed.memories.iter().any(|m| m.id == "independent"));
+    }
+
+    #[test]
     fn filter_peers_drops_absent_peer_scenes_and_keeps_referential_integrity() {
-        let packs: [(&str, &str); 5] = [
-            ("vivian", include_str!("../../../character-packs/vivian/prompts/seed_memories.md")),
-            ("nana", include_str!("../../../character-packs/nana/prompts/seed_memories.md")),
-            ("chatgpt", include_str!("../../../character-packs/chatgpt/prompts/seed_memories.md")),
-            ("claude", include_str!("../../../character-packs/claude/prompts/seed_memories.md")),
-            ("deepseek", include_str!("../../../character-packs/deepseek/prompts/seed_memories.md")),
-        ];
-        let peer_markers: [(&str, &[&str]); 5] = [
-            ("vivian", &["vivian", "薇薇安", "ヴィヴィアン"]),
-            ("nana", &["nana", "娜娜", "ナナ"]),
-            ("chatgpt", &["chatgpt"]),
-            ("claude", &["claude", "小克", "クロード"]),
-            ("deepseek", &["deepseek", "ディープシーク"]),
-        ];
-        for (char_id, src) in packs {
+        let ids = [ORIGINAL_CAST, ARRIVAL_CAST].concat();
+        for &char_id in &ids {
+            let src = test_seed(char_id, LOCALE_ZH).unwrap();
             let mut full = parse(src, char_id).unwrap();
             let orig_rev = full.seed_revision.clone();
             let orig_h = full.history.len();
@@ -865,9 +1020,9 @@ mod tests {
             let memory_ids: HashSet<&str> = solo.memories.iter().map(|m| m.id.as_str()).collect();
             for h in &solo.history {
                 let raw = serde_json::to_string(h).unwrap().to_lowercase();
-                for (peer, markers) in peer_markers {
+                for &peer in &ids {
                     if peer == char_id { continue; }
-                    for marker in markers {
+                    for marker in [peer] {
                         assert!(!raw.contains(marker), "{char_id} solo history {} still mentions {peer} ({marker})", h.id);
                     }
                 }
@@ -878,9 +1033,9 @@ mod tests {
                     obj.remove("seed_revision");
                 }
                 let raw = serde_json::to_string(&scrubbed).unwrap().to_lowercase();
-                for (peer, markers) in peer_markers {
+                for &peer in &ids {
                     if peer == char_id { continue; }
-                    for marker in markers {
+                    for marker in [peer] {
                         assert!(!raw.contains(marker), "{char_id} solo memory {} still mentions {peer} ({marker})", m.id);
                     }
                 }

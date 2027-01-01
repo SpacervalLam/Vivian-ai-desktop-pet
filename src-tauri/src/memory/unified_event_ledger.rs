@@ -140,10 +140,14 @@ impl LedgerInner {
     }
 
     /// 判定事件应归属的桶 key
-    /// Public 事件返回 None（共享桶），其他返回关联角色 ID
+    /// Public 事件返回 None（共享桶），Private(owner) 归属 owner 桶，其他返回关联角色 ID
     fn bucket_key(event: &UnifiedEvent) -> Option<String> {
-        if event.visibility == EventVisibility::Public {
-            return None;
+        match &event.visibility {
+            EventVisibility::Public => return None,
+            EventVisibility::Private(owner) if !owner.trim().is_empty() => {
+                return Some(owner.clone());
+            }
+            _ => {}
         }
         // 优先用 associated_char_id，其次用 sender/receiver 中第一个非 "user" 的角色
         if let Some(c) = &event.associated_char_id {

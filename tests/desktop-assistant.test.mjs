@@ -22,7 +22,7 @@ const bundle=await build({entryPoints:['src/components/DesktopAssistantPanel.tsx
  b.onResolve({filter:/^react-i18next$/},a=>({path:a.path,namespace:'i18n'}));
  b.onLoad({filter:/.*/,namespace:'i18n'},()=>({contents:`export const useTranslation=()=>({i18n:{language:globalThis.__desktopLanguage??'zh-CN'}});`}));
  b.onResolve({filter:/^lucide-react$/},a=>({path:a.path,namespace:'icons'}));
- b.onLoad({filter:/.*/,namespace:'icons'},()=>({contents:`export const ArrowUpRight=()=>null, ChevronDown=()=>null, Monitor=()=>null, NotebookPen=()=>null, Pencil=()=>null, Plus=()=>null, Rocket=()=>null, Search=()=>null, Trash2=()=>null, X=()=>null;`}));
+ b.onLoad({filter:/.*/,namespace:'icons'},()=>({contents:`export const ArrowUpRight=()=>null, Check=()=>null, ChevronDown=()=>null, Monitor=()=>null, NotebookPen=()=>null, Pencil=()=>null, Plus=()=>null, Rocket=()=>null, Search=()=>null, Trash2=()=>null, X=()=>null;`}));
 }}]});
 const {default:Page}=await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
 const states=()=>['note text',false];
@@ -46,14 +46,14 @@ assert.equal(calls.filter(c=>c.name==='create_notebook'||(c.name==='emit'&&c.arg
 
 const noteList = find(page,n=>typeof n.type==='function'&&n.type.name==='UserQuickNotes');
 assert.ok(noteList);
-globalThis.__desktopStates=[[{id:'user-note',title:'灵感',content:'我的灵感',created_at:1}],false];
+globalThis.__desktopStates=[[{id:'user-note',title:'灵感',content:'我的灵感',created_at:1}],false,'user-note'];
 globalThis.__desktopEffects=[];
-const notesView=noteList.type();
+const notesView=noteList.type({onEdit:()=>{}});
 const notesCleanup=globalThis.__desktopEffects[0]();
 await new Promise(resolve=>setImmediate(resolve));
 assert.equal(calls.find(c=>c.name==='user_quick_notes_list').args,undefined,'the user notebook is shared and has no character scope');
 assert.ok(text(notesView).includes('我的灵感'));
-await find(notesView,n=>n.type==='button'&&n.props['aria-label']==='删除随手记').props.onClick();
+await find(notesView,n=>n.type==='button'&&n.props['aria-label']==='确认删除').props.onClick();
 await new Promise(resolve=>setImmediate(resolve));
 assert.deepEqual(calls.find(c=>c.name==='user_quick_notes_delete').args,{id:'user-note'});
 assert.equal(calls.filter(c=>c.name==='list_notebooks'||c.name==='get_notebook_detail').length,0);
@@ -63,9 +63,9 @@ calls.length=0;
 for (const [language, empty, remove] of [['zh-CN','暂无随手记','删除随手记'], ['ja','メモはまだありません','メモを削除'], ['en','No notes yet','Delete note']]) {
   globalThis.__desktopLanguage=language;
   globalThis.__desktopStates=[[],false];
-  assert.equal(text(noteList.type()),empty);
-  globalThis.__desktopStates=[[{id:'n',title:'User title',content:'User content',created_at:1}],false];
-  assert.ok(find(noteList.type(),n=>n.type==='button'&&n.props['aria-label']===remove));
+  assert.equal(text(noteList.type({onEdit:()=>{}})),empty);
+  globalThis.__desktopStates=[[{id:'n',title:'User title',content:'User content',created_at:1}],false,null];
+  assert.ok(find(noteList.type({onEdit:()=>{}}),n=>n.type==='button'&&n.props['aria-label']===remove));
 }
 delete globalThis.__desktopLanguage;
 

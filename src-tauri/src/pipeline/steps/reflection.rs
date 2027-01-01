@@ -355,6 +355,18 @@ impl ReflectionRunnable {
             .filter(|proposal| state.user_input.contains(proposal.source_quote.trim())).collect();
         let between_pair = crate::types::channel::is_pair_vocabulary(&state.current_channel);
         persona.shared_language.observe(id, content, timestamp, &proposals, between_pair);
+        // 激活反复出现的默契梗晋升路径：已累计 >=3 次独立原话提及且尚无定义时，
+        // 若反思模型给出了有依据的释义，允许晋升（依然锚定到已验证原话，删除记忆可级联撤回）。
+        for p in &proposals {
+            if !p.meaning.trim().is_empty() {
+                persona.shared_language.promote_recurring_slang(
+                    &p.term,
+                    &p.meaning,
+                    &p.usage,
+                    timestamp,
+                );
+            }
+        }
     }
 
     fn char_display_name(&self) -> String {
@@ -399,31 +411,40 @@ impl ReflectionRunnable {
     fn build_messages(&self, state: &PipelineState) -> Vec<ChatMessage> {
         let system = ChatMessage::system(REFLECTION_DIRECTIVE);
 
-        // 可用表情/动作列表（从 manifest 提取）
-        let (expressions, motions) = match self.manifest.as_deref() {
-            Some(m) => (m.expressions().join(", "), m.motions().join(", ")),
-            None => (String::new(), String::new()),
-        };
-
         let reply_excerpt = reflection_excerpt(&state.text, 1600);
-        let paren_hints = extract_parenthetical_hints(&reply_excerpt);
-        let paren_section = if paren_hints.is_empty() {
-            String::new()
-        } else {
-            format!("\n角色回复中的情绪/动作暗示：{}\n", paren_hints)
-        };
-
         // 最近对话：取末 6 条消息（约 3 轮），让 LLM 判断情绪趋势
         let recent_section = build_recent_conversation_section(&state.messages);
 
-        let mut expr_hint_section = self.build_expression_hint_section(&state.user_emotion);
-        if let Some(manifest) = self.manifest.as_deref() {
-            // Shared vocabulary explains multi-purpose gestures for both user and roommate replies.
-            expr_hint_section.push_str(&format!("\nExpression meanings: {}\n", manifest.expression_semantics_context()));
-        }
+        // 内联表情模式（inline_enabled）下表情与动作已由流式标签扫描器实时处理，
+        // 省略全套表情/动作列表与语义表，节省大量无效 token。
+        let expression_section = if self.inline_enabled {
+            "\n（当前已启用内联表情标签，本次仅分析心理/记忆/自我成长字段，无需输出 expression / motion / expression_duration_ms / control_actions。）\n".to_string()
+        } else {
+            let (expressions, motions) = match self.manifest.as_deref() {
+                Some(m) => (m.expressions().join(", "), m.motions().join(", ")),
+                None => (String::new(), String::new()),
+            };
+            let paren_hints = extract_parenthetical_hints(&reply_excerpt);
+            let paren_section = if paren_hints.is_empty() {
+                String::new()
+            } else {
+                format!("\n角色回复中的情绪/动作暗示：{}\n", paren_hints)
+            };
+            let mut expr_hint_section = self.build_expression_hint_section(&state.user_emotion);
+            if let Some(manifest) = self.manifest.as_deref() {
+                // Shared vocabulary explains multi-purpose gestures for both user and roommate replies.
+                expr_hint_section.push_str(&format!("\nExpression meanings: {}\n", manifest.expression_semantics_context()));
+            }
+            format!("{paren_section}\n可用表情：{expressions}\n可用动作：{motions}\n{expr_hint_section}")
+        };
 
         let growth_candidates = self.persona.as_ref().map(|p| {
-            format!("\n角色视角（保留用户设置）：{}\n已生效理解：{}\n",
+            let pending_slang = p
+                .shared_language
+                .pending_clarification_for_reflection(&state.user_input)
+                .map(|s| format!("待晋升高频默契词（已出现>=3次，可结合多条原话归纳语境释义）：{}\n", s))
+                .unwrap_or_default();
+            format!("\n角色视角（保留用户设置）：{}\n已生效理解：{}\n{pending_slang}",
                 format!("{}\n{}", p.reflection_profile(), p.private_self_context()),
                 serde_json::to_string(&p.evolution_snapshot().learned()).unwrap_or_default())
         }).unwrap_or_default();
@@ -433,15 +454,12 @@ impl ReflectionRunnable {
             format!("\n已知长期目标：{}\n", serde_json::to_string(&items).unwrap_or_default())
         }).unwrap_or_default();
         let user_content = format!(
-            "回复前心情（内部参考，回复措辞不是新的外部事件）：{}\n{growth_candidates}{goals}{recent_section}用户输入：{}\n\n{} 的回复：{}{}\n可用表情：{}\n可用动作：{}\n{}",
+            "回复前心情（内部参考，回复措辞不是新的外部事件）：{}\n{growth_candidates}{goals}{recent_section}用户输入：{}\n\n{} 的回复：{}{}",
             state.metadata.get("mood_before_reply").map(Value::to_string).unwrap_or_else(|| "未提供；无证据时不猜测变化".into()),
             reflection_excerpt(&state.user_input, 3200),
             self.char_display_name(),
             reply_excerpt,
-            paren_section,
-            expressions,
-            motions,
-            expr_hint_section,
+            expression_section,
         );
         let user = ChatMessage::user(user_content);
 
@@ -647,63 +665,61 @@ impl ReflectionRunnable {
         match tokio::time::timeout(timeout, self.call_llm(&state)).await {
             Ok(Some(json)) => {
                 if !self.is_current_turn() { return Ok(state.to_json()); }
-                // 只应用心理字段，不覆盖表情/动作（已被流式扫描器填充）
+                // 只应用心理字段，不覆盖表情/动作（已被流式扫描器填充）；跨角色频道严禁污染对用户的个人心理与长期记忆
                 if state.current_channel != "cross_character" {
-                if let Some(user_emo) = json.get("user_emotion").and_then(|v| v.as_str()) {
-                    let user_emo = user_emo.trim().to_lowercase();
-                    if !user_emo.is_empty() {
-                        state.user_emotion = user_emo;
+                    if let Some(user_emo) = json.get("user_emotion").and_then(|v| v.as_str()) {
+                        let user_emo = user_emo.trim().to_lowercase();
+                        if !user_emo.is_empty() {
+                            state.user_emotion = user_emo;
+                        }
                     }
-                }
-                if let Some(intensity) =
-                    json.get("user_emotion_intensity").and_then(|v| v.as_f64())
-                {
-                    state.user_emotion_intensity = intensity.clamp(0.0, 1.0);
-                }
-                if let Some(ai_emo) = json.get("ai_emotion").and_then(|v| v.as_str()) {
-                    let ai_emo = ai_emo.trim().to_lowercase();
-                    if !ai_emo.is_empty() {
-                        state.emotion = Some(ai_emo);
-                    }
-                }
-                if let Some(imp) = json.get("importance_user").and_then(|v| v.as_f64()) {
-                    state.importance_user = imp.clamp(0.0, 1.0);
-                }
-                }
-                if let Some(imp) = json.get("importance_ai").and_then(|v| v.as_f64()) {
-                    state.importance_ai = imp.clamp(0.0, 1.0);
-                }
-                if let Some(appraisal) = json.get("appraisal") {
-                    state.appraisal = parse_appraisal(appraisal);
-                }
-                if let Some(emotion_update) = json.get("emotion_update") {
-                    state.emotion_update = parse_emotion_deltas(emotion_update);
-                }
-                if let Some(behavior_drive) = json.get("behavior_drive") {
-                    state.behavior_drive = parse_behavior_drive(behavior_drive);
-                }
-                if let Some(event_summary) = json.get("event_summary").and_then(|v| v.as_str()) {
-                    state.event_summary = event_summary.trim().to_string();
-                }
-                if let Some(ltm) = json.get("long_term_memory").and_then(|v| v.as_str()) {
-                    let quote = json
-                        .get("long_term_memory_source_quote")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    if !ltm.trim().is_empty()
-                        && !quote.is_empty()
-                        && state.user_input.contains(quote)
+                    if let Some(intensity) =
+                        json.get("user_emotion_intensity").and_then(|v| v.as_f64())
                     {
-                        state.long_term_memory = ltm.trim().to_string();
-                        state.metadata["long_term_memory_source_quote"] =
-                            Value::String(quote.to_string());
-                    } else if !ltm.trim().is_empty() {
-                        tracing::warn!("[Reflection] 长期记忆缺少可核验的用户原话，已丢弃");
+                        state.user_emotion_intensity = intensity.clamp(0.0, 1.0);
                     }
-                }
-                // world_update 在内联模式下同样处理（与表情/动作无关，属于世界状态判断）
-                if state.current_channel != "cross_character" {
+                    if let Some(ai_emo) = json.get("ai_emotion").and_then(|v| v.as_str()) {
+                        let ai_emo = ai_emo.trim().to_lowercase();
+                        if !ai_emo.is_empty() {
+                            state.emotion = Some(ai_emo);
+                        }
+                    }
+                    if let Some(imp) = json.get("importance_user").and_then(|v| v.as_f64()) {
+                        state.importance_user = imp.clamp(0.0, 1.0);
+                    }
+                    if let Some(imp) = json.get("importance_ai").and_then(|v| v.as_f64()) {
+                        state.importance_ai = imp.clamp(0.0, 1.0);
+                    }
+                    if let Some(appraisal) = json.get("appraisal") {
+                        state.appraisal = parse_appraisal(appraisal);
+                    }
+                    if let Some(emotion_update) = json.get("emotion_update") {
+                        state.emotion_update = parse_emotion_deltas(emotion_update);
+                    }
+                    if let Some(behavior_drive) = json.get("behavior_drive") {
+                        state.behavior_drive = parse_behavior_drive(behavior_drive);
+                    }
+                    if let Some(event_summary) = json.get("event_summary").and_then(|v| v.as_str()) {
+                        state.event_summary = event_summary.trim().to_string();
+                    }
+                    if let Some(ltm) = json.get("long_term_memory").and_then(|v| v.as_str()) {
+                        let quote = json
+                            .get("long_term_memory_source_quote")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if !ltm.trim().is_empty()
+                            && !quote.is_empty()
+                            && state.user_input.contains(quote)
+                        {
+                            state.long_term_memory = ltm.trim().to_string();
+                            state.metadata["long_term_memory_source_quote"] =
+                                Value::String(quote.to_string());
+                        } else if !ltm.trim().is_empty() {
+                            tracing::warn!("[Reflection] 长期记忆缺少可核验的用户原话，已丢弃");
+                        }
+                    }
+                    // world_update / goal_updates 在内联模式下同样处理（仅非跨角色频道）
                     self.apply_world_update(&json);
                     self.apply_goal_updates(&json);
                 }

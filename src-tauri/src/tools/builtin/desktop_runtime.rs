@@ -7,6 +7,19 @@ pub(super) fn takeover_result(ctx: &ToolUseContext) -> ToolResult {
     if ctx.agent_kind == "work" {
         ctx.desktop_interrupted.store(true, std::sync::atomic::Ordering::Release);
     }
+    if let Some(handle) = super::system_ops::APP_HANDLE.read().clone() {
+        use tauri::Emitter;
+        let _ = handle.emit(
+            "toast:show",
+            serde_json::json!({
+                "message": "已交回桌面控制权，操作已安全暂停",
+                "type": "info",
+                "duration": 3200,
+                "key": chrono::Utc::now().timestamp_millis(),
+                "character_id": (!ctx.char_id.is_empty()).then_some(ctx.char_id.as_str()),
+            }),
+        );
+    }
     ToolResult::standard_error(
         crate::desktop_native::TAKEOVER,
         Some("ExecutionInterrupted"),

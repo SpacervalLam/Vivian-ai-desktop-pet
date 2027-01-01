@@ -21,17 +21,22 @@ var MemoryPresentation = (() => {
   // src/mobileMemory.ts
   var mobileMemory_exports = {};
   __export(mobileMemory_exports, {
+    cleanMemoryDisplayText: () => cleanMemoryDisplayText,
     conversationThreads: () => conversationThreads,
     factEventText: () => factEventText,
     isMemorySummary: () => isMemorySummary,
     isVisibleMemoryFact: () => isVisibleMemoryFact,
     isVisibleOngoingTask: () => isVisibleOngoingTask,
+    isVisibleWorkRecord: () => isVisibleWorkRecord,
     ongoingLabel: () => ongoingLabel,
     ongoingSearchText: () => ongoingSearchText,
     ongoingTaskOf: () => ongoingTaskOf,
     registerCharacters: () => registerCharacters,
     sharedEventTimeline: () => sharedEventTimeline,
-    splitActionText: () => splitActionText
+    splitActionText: () => splitActionText,
+    workRecordLabel: () => workRecordLabel,
+    workRecordOf: () => workRecordOf,
+    workRecordSearchText: () => workRecordSearchText
   });
 
   // src/characters.js
@@ -223,6 +228,42 @@ var MemoryPresentation = (() => {
   var literalKeys = new Map(Object.entries(recordTranslations["zh-CN"]).map(([key, value]) => [value, key]));
 
   // src/components/mind-inspector/pages/memoryPresentation.ts
+  var SPEAKER_PREFIX_RE = /^\[[^\]\r\n]{1,40}\s+says?\s+to\s+[^\]\r\n]{1,40}\]\s*/i;
+  var INTERNAL_CONTEXT_PREFIX_RE = /^[（(]\s*你从忙碌状态下被用户呼唤\s*[）)]\s*/;
+  var MEMORY_ANCHOR_MARKERS = [
+    "[\u8FD1\u671F\u4F60\u4EEC\u7684\u8BDD\u9898]",
+    "[\u8BF7\u57FA\u4E8E\u4E0A\u8FF0\u8BB0\u5FC6\u81EA\u7136\u5730\u56DE\u5E94]",
+    "[Current conversation thread:",
+    "[\u4EA4\u63A5\u4E0A\u4E0B\u6587\uFF1A",
+    "[\u5171\u540C\u89C2\u5BDF]",
+    "[Peer exchange]",
+    "[Natural closing]",
+    "[Conversation rhythm]"
+  ];
+  function cleanMemoryDisplayText(text) {
+    if (!text) return "";
+    let result = text.trimStart();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const withoutSpeaker = result.replace(SPEAKER_PREFIX_RE, "");
+      if (withoutSpeaker !== result) {
+        result = withoutSpeaker;
+        changed = true;
+      }
+      const withoutContext = result.replace(INTERNAL_CONTEXT_PREFIX_RE, "");
+      if (withoutContext !== result) {
+        result = withoutContext;
+        changed = true;
+      }
+    }
+    let end = result.length;
+    for (const marker of MEMORY_ANCHOR_MARKERS) {
+      const pos = result.indexOf(marker);
+      if (pos >= 0 && pos < end) end = pos;
+    }
+    return result.slice(0, end).trim();
+  }
   function factEventLabel(item, now = /* @__PURE__ */ new Date()) {
     const state = item.metadata?.event_state;
     if (state === "completed") return "records.memoryComplete";
@@ -269,14 +310,76 @@ var MemoryPresentation = (() => {
   var ongoingSearchText = (item) => {
     const task = ongoingTaskOf(item);
     return task ? [
-      task.title,
-      task.goal,
-      task.trigger,
-      ...task.entries.flatMap((entry) => [entry.label, entry.detail, entry.evidence.quote])
+      cleanMemoryDisplayText(task.title),
+      cleanMemoryDisplayText(task.goal),
+      cleanMemoryDisplayText(task.trigger),
+      ...task.entries.flatMap((entry) => [entry.label, cleanMemoryDisplayText(entry.detail), cleanMemoryDisplayText(entry.evidence.quote)])
+    ].join(" ") : "";
+  };
+  var WORK_RECORD_STATUSES = /* @__PURE__ */ new Set(["completed", "dropped", "partial", "blocked", "canceled", "running"]);
+  var workRecordOf = (item) => {
+    if (item.metadata?.record_kind !== "work_record") return void 0;
+    const raw = item.metadata?.work_record;
+    if (!raw || typeof raw !== "object") return void 0;
+    const title = typeof raw.title === "string" ? raw.title.trim() : "";
+    const status = typeof raw.status === "string" && WORK_RECORD_STATUSES.has(raw.status) ? raw.status : void 0;
+    if (!title || !status) return void 0;
+    const toStrings = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && !!entry.trim()) : [];
+    return {
+      session_id: typeof raw.session_id === "string" ? raw.session_id : String(item.metadata?.session_id ?? ""),
+      title,
+      objective: typeof raw.objective === "string" ? raw.objective : "",
+      status,
+      working_directory: typeof raw.working_directory === "string" ? raw.working_directory : void 0,
+      turns: typeof raw.turns === "number" ? raw.turns : void 0,
+      auto_turns: typeof raw.auto_turns === "number" ? raw.auto_turns : void 0,
+      deliverables: toStrings(raw.deliverables),
+      milestones: toStrings(raw.milestones),
+      review_notes: toStrings(raw.review_notes),
+      lessons: toStrings(raw.lessons),
+      summary: typeof raw.summary === "string" ? raw.summary : "",
+      remaining_work: toStrings(raw.remaining_work),
+      verified_count: typeof raw.verified_count === "number" ? raw.verified_count : void 0,
+      updated_at: typeof raw.updated_at === "number" ? raw.updated_at : item.created_at
+    };
+  };
+  var isVisibleWorkRecord = (item) => !!workRecordOf(item) && !item.consolidated && !["system_seed", "environment_preset", "quiet_control"].includes(String(item.metadata?.source ?? ""));
+  var workRecordLabel = (value, language = "zh") => {
+    const labels = {
+      work_record: ["\u5DE5\u4F5C\u8BB0\u5F55", "Work record", "\u4F5C\u696D\u8A18\u9332"],
+      completed: ["\u5DF2\u5B8C\u6210", "Completed", "\u5B8C\u4E86"],
+      dropped: ["\u65E0\u9700\u6539\u52A8", "No change needed", "\u5909\u66F4\u4E0D\u8981"],
+      partial: ["\u90E8\u5206\u5B8C\u6210", "Partial", "\u4E00\u90E8\u5B8C\u4E86"],
+      blocked: ["\u5F85\u5904\u7406", "Blocked", "\u4FDD\u7559\u4E2D"],
+      canceled: ["\u5DF2\u53D6\u6D88", "Canceled", "\u30AD\u30E3\u30F3\u30BB\u30EB"],
+      running: ["\u8FDB\u884C\u4E2D", "Running", "\u9032\u884C\u4E2D"],
+      process: ["\u8FC7\u7A0B\u4E0E\u4EA7\u7269", "Process & deliverables", "\u7D4C\u904E\u3068\u6210\u679C\u7269"],
+      objective: ["\u76EE\u6807", "Objective", "\u76EE\u6A19"],
+      deliverables: ["\u4EA7\u7269", "Deliverables", "\u6210\u679C\u7269"],
+      milestones: ["\u6267\u884C\u8FC7\u7A0B", "Milestones", "\u5B9F\u884C\u7D4C\u904E"],
+      review_notes: ["\u9A8C\u6536\u8BB0\u5F55", "Review history", "\u691C\u53CE\u5C65\u6B74"],
+      lessons: ["\u5DE5\u4F5C\u7ECF\u9A8C", "Lessons learned", "\u4F5C\u696D\u306E\u6559\u8A13"],
+      remaining: ["\u5F85\u7EE7\u7EED", "Remaining", "\u6B8B\u8AB2\u984C"],
+      verified: ["\u5DF2\u6838\u9A8C", "Verified", "\u691C\u8A3C\u6E08\u307F"]
+    };
+    return labels[value]?.[language.startsWith("en") ? 1 : language.startsWith("ja") ? 2 : 0] ?? value;
+  };
+  var workRecordSearchText = (item) => {
+    const record = workRecordOf(item);
+    return record ? [
+      cleanMemoryDisplayText(record.title),
+      cleanMemoryDisplayText(record.objective),
+      cleanMemoryDisplayText(record.summary),
+      record.session_id,
+      ...record.deliverables,
+      ...record.milestones.map(cleanMemoryDisplayText),
+      ...record.review_notes.map(cleanMemoryDisplayText),
+      ...record.lessons.map(cleanMemoryDisplayText),
+      ...record.remaining_work.map(cleanMemoryDisplayText)
     ].join(" ") : "";
   };
   var isImageObservation = (item) => item.metadata?.kind === "image";
-  var isVisibleMemoryFact = (item) => !["system_seed", "environment_preset"].includes(String(item.metadata?.source ?? "")) && !!item.content.trim() && !item.consolidated && !isImageObservation(item) && !["subjective", "observation", "internal"].includes(String(item.metadata?.record_kind ?? "")) && isMemoryFact(item);
+  var isVisibleMemoryFact = (item) => !["system_seed", "environment_preset"].includes(String(item.metadata?.source ?? "")) && !!cleanMemoryDisplayText(item.content) && !item.consolidated && !isImageObservation(item) && !["subjective", "observation", "internal"].includes(String(item.metadata?.record_kind ?? "")) && isMemoryFact(item);
   var sharedEventTimeline = (items, records) => {
     const originals = new Map(records.flatMap((record) => record.turns.map((turn) => [turn.id, { turn, conversationId: record.id }])));
     const groups = /* @__PURE__ */ new Map();
@@ -289,14 +392,22 @@ var MemoryPresentation = (() => {
         for (const event of part.events) {
           if (!event || typeof event.id !== "string" || typeof event.title !== "string" || typeof event.detail !== "string" || typeof event.source_quote !== "string" || !event.source_quote.trim() || !["planned", "started", "progressed", "completed", "cancelled"].includes(event.phase)) continue;
           const source = originals.get(event.source_message_id);
-          if (!source || source.turn.speaker !== "user" || !source.turn.text.includes(event.source_quote)) continue;
+          const cleanQuote = cleanMemoryDisplayText(event.source_quote);
+          if (!source || source.turn.speaker !== "user" || !cleanQuote || !source.turn.text.includes(event.source_quote) && !cleanMemoryDisplayText(source.turn.text).includes(cleanQuote)) continue;
           let group = groups.get(event.id);
           if (!group) {
-            group = { id: event.id, title: event.title, progress: [], conversationIds: [], time: 0, searchText: "" };
+            group = { id: event.id, title: cleanMemoryDisplayText(event.title), progress: [], conversationIds: [], time: 0, searchText: "" };
             groups.set(event.id, group);
           }
           if (group.progress.some((p) => p.source_message_id === event.source_message_id)) continue;
-          group.progress.push({ ...event, recorded_at: source.turn.timestamp, conversationId: source.conversationId });
+          group.progress.push({
+            ...event,
+            title: cleanMemoryDisplayText(event.title),
+            detail: cleanMemoryDisplayText(event.detail),
+            source_quote: cleanQuote,
+            recorded_at: source.turn.timestamp,
+            conversationId: source.conversationId
+          });
         }
       }
     }
@@ -314,7 +425,7 @@ var MemoryPresentation = (() => {
     const others = record.participants.filter((name) => name !== character);
     const originalNames = others.map((name) => name === "user" ? "\u4F60" : characterName(name));
     const room = isRoomConversation(record);
-    if (record.title !== `\u4E0E${originalNames.join("\u3001")}\u7684\u5BF9\u8BDD` && !(room && ["\u623F\u95F4\u95F2\u804A", "\u591A\u4EBA\u95F2\u804A"].includes(record.title))) return record.title;
+    if (record.title !== `\u4E0E${originalNames.join("\u3001")}\u7684\u5BF9\u8BDD` && !(room && ["\u623F\u95F4\u95F2\u804A", "\u591A\u4EBA\u95F2\u804A"].includes(record.title))) return cleanMemoryDisplayText(record.title);
     if (room) return recordText(record.participants.length > 2 ? "gatheringConversation" : "roomConversation", language);
     if (record.channels.length > 0 && record.channels.every((channel) => channel.startsWith("wechat"))) {
       return recordText(record.channels.some((channel) => channel.startsWith("wechat_group")) ? "gatheringConversation" : "wechatConversation", language);
@@ -326,7 +437,7 @@ var MemoryPresentation = (() => {
     if (!description && !turn.image_path) return void 0;
     return { path: turn.image_path, description: description || void 0 };
   };
-  var turnText = (turn) => turn.visual_description?.trim() || turn.text;
+  var turnText = (turn) => cleanMemoryDisplayText(turn.visual_description?.trim() || turn.text);
   var conversationThreads = (records, character, language = "zh-CN") => records.map((record) => {
     const title = conversationTitle(record, character, language);
     const participants = record.participants.map((person) => person === "user" ? recordText("conversationYou", language) : speakerName(person, character));
@@ -347,7 +458,7 @@ var MemoryPresentation = (() => {
         image: turnImage(turn)
       })),
       items: [],
-      searchText: [title, record.title, ...participants, ...record.turns.map(turnText)].join(" ")
+      searchText: [title, cleanMemoryDisplayText(record.title), ...participants, ...record.turns.map(turnText)].join(" ")
     };
   }).sort((a, b) => b.time - a.time);
   var privatePetConversation = (record) => record.participants.length === 2 && record.participants.every((participant) => isCharacterId(participant));

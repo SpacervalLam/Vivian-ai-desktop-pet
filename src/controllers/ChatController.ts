@@ -12,7 +12,8 @@ import { beginCompanionTurn } from '../utils/companionLatency';
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
+import { createChatEventScope } from '../utils/chatEvents';
 import { useAppStore } from '../stores/useAppStore';
 import { BubbleController } from './BubbleController';
 import { StreamController } from './StreamController';
@@ -49,8 +50,6 @@ interface StreamSession {
   reject: (error: Error) => void;
   /** 消息渠道：wechat / direct / proactive */
   channel: string;
-  /** Layer 2 即时反应是否已触发（避免重复触发） */
-  instantReactLayer2Fired: boolean;
   /** 当前会话是否已实际创建流式气泡（避免误用上一条回复的气泡） */
   bubbleStarted: boolean;
   presentation?: { expression: string; motion: string; expressionDurationMs?: number };
@@ -68,7 +67,7 @@ interface StreamSession {
 const STREAM_IDLE_TIMEOUT_MS = 180_000;
 
 /** 生成 stream_id（优先用 crypto.randomUUID，降级到时间戳+随机数） */
-function generateStreamId(): string {
+export function generateStreamId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
@@ -76,7 +75,7 @@ function generateStreamId(): string {
 }
 
 class ChatControllerClass {
-  private unlisteners: UnlistenFn[] = [];
+  private disposeListeners?: () => void;
   private handlers: ChatHandlers = {};
   /** 活跃的流式会话，按 stream_id 索引 */
   private sessions = new Map<string, StreamSession>();
@@ -97,8 +96,11 @@ class ChatControllerClass {
   /** 初始化事件监听（应在 App 启动时调用一次） */
   async init(): Promise<void> {
     this.cleanup();
+    const scope = createChatEventScope(listen);
+    this.disposeListeners = scope.dispose;
+    const pending: Promise<void>[] = [];
     // Backend-owned image turns share the same bubble, expression and TTS stream lifecycle.
-    this.unlisteners.push(await listen<{ stream_id: string; character_id?: string; channel?: string; source?: string }>('chat:start', event => {
+    pending.push(scope.subscribe<{ stream_id: string; character_id?: string; channel?: string; source?: string }>('chat:start', event => {
       const { stream_id: id, character_id: characterId, channel, source } = event.payload;
       const existing = this.sessions.get(id);
       if (existing) {
@@ -108,14 +110,14 @@ class ChatControllerClass {
       if (!['image', 'spoken'].includes(source ?? '') || !id || characterId !== getCharacterId()) return;
       this.sessions.set(id, {
         id, characterId, channel: channel ?? 'wechat', text: '', streamParser: new StreamController(),
-        resolve: () => {}, reject: () => {}, instantReactLayer2Fired: false, bubbleStarted: false,
+        resolve: () => {}, reject: () => {}, bubbleStarted: false,
       });
       this.armWatchdog(id);
       this.handlers.onThinkingStarted?.(id);
     }));
     // chat:meta 事件在 chat:chunk 之前到达，用于提前播放 桌宠动画
-    this.unlisteners.push(
-      await listen<{ expression?: string; expression_duration_ms?: number; motion?: string; stream_id?: string; character_id?: string }>('chat:meta', (event) => {
+    pending.push(
+      scope.subscribe<{ expression?: string; expression_duration_ms?: number; motion?: string; stream_id?: string; character_id?: string }>('chat:meta', (event) => {
         // 按 stream_id 过滤：忽略不属于本窗口的 meta 事件，防止其他角色的表情/动作在当前角色桌宠上播放
         const metaSid = event.payload.stream_id ?? '';
         const session = this.sessions.get(metaSid);
@@ -136,7 +138,10 @@ class ChatControllerClass {
         TtsStreamQueue.beginStream(metaSid, session.characterId);
         // 同步表达层信息到 TTS 队列,后续 speak_text 调用会携带 presentation
         TtsStreamQueue.setPresentation(meta);
-        if (!TtsStreamQueue.isEnabled()) this.handlers.onMeta?.(meta);
+        // 启用 TTS 时若首段文本已经开始流式输出（chat:meta 在末帧补发），直接触发 onMeta 避免正式表情动作被丢弃
+        if (!TtsStreamQueue.isEnabled() || session.text.trim().length > 0) {
+          this.handlers.onMeta?.(meta);
+        }
       }),
     );
     let pendingPresentation: Parameters<NonNullable<ChatHandlers['onMeta']>>[0] | undefined;
@@ -145,7 +150,7 @@ class ChatControllerClass {
       this.handlers.onMeta?.(pendingPresentation);
       pendingPresentation = undefined;
     };
-    this.unlisteners.push(await listen<{ speaker_id: string; presentation?: { expression?: string; motion?: string; expression_duration_ms?: number } }>('presentation:start', event => {
+    pending.push(scope.subscribe<{ speaker_id: string; presentation?: { expression?: string; motion?: string; expression_duration_ms?: number } }>('presentation:start', event => {
       if (event.payload.speaker_id !== getCharacterId()) return;
       const presentation = event.payload.presentation;
       pendingPresentation = presentation ? { expression: presentation.expression ?? '', motion: presentation.motion ?? '', expressionDurationMs: presentation.expression_duration_ms } : undefined;
@@ -153,18 +158,18 @@ class ChatControllerClass {
       if (!TtsStreamQueue.isEnabled()) applyPendingPresentation();
     }));
     for (const name of ['tts:started', 'tts:error']) {
-      this.unlisteners.push(await listen<{ character_id?: string }>(name, event => {
+      pending.push(scope.subscribe<{ character_id?: string }>(name, event => {
         if (event.payload.character_id && event.payload.character_id !== getCharacterId()) return;
         applyPendingPresentation();
       }));
     }
-    this.unlisteners.push(await listen<{ speaker_id: string }>('presentation:stop', event => {
+    pending.push(scope.subscribe<{ speaker_id: string }>('presentation:stop', event => {
       if (event.payload.speaker_id === getCharacterId()) pendingPresentation = undefined;
     }));
     // chat:inline_meta 事件在流式输出过程中即时触发（内联标签扫描器剥离 <e>/<m> 标签），
     // 让表情/动作在文字流式输出过程中即时切换，无需等待 ExpressionMotionRunnable 的第二次 LLM 调用。
-    this.unlisteners.push(
-      await listen<{ type: string; name: string; duration_ms?: number | null; stream_id?: string; character_id?: string }>('chat:inline_meta', (event) => {
+    pending.push(
+      scope.subscribe<{ type: string; name: string; duration_ms?: number | null; stream_id?: string; character_id?: string }>('chat:inline_meta', (event) => {
         const metaSid = event.payload.stream_id ?? '';
         const session = this.sessions.get(metaSid);
         if (!session) return;
@@ -188,8 +193,8 @@ class ChatControllerClass {
         if (!TtsStreamQueue.isEnabled()) this.handlers.onMeta?.(meta);
       }),
     );
-    this.unlisteners.push(
-      await listen<{ text: string; stream_id?: string }>('chat:chunk', (event) => {
+    pending.push(
+      scope.subscribe<{ text: string; stream_id?: string }>('chat:chunk', (event) => {
         const chunk = event.payload.text;
         const sid = event.payload.stream_id ?? '';
         const session = this.sessions.get(sid);
@@ -206,22 +211,10 @@ class ChatControllerClass {
         // 流式切片送 TTS 队列（后端串行化保证同一时刻只有一个流产 chunk）
         TtsStreamQueue.feed(chunk);
         this.handlers.onChunk?.(chunk, session.text, sid);
-
-        // Layer 2: AI 文本首段完成时触发即时反应（覆盖 Layer 1）
-        // 触发条件：出现换行符 或 累积文本达 40 字符（仅触发一次）
-        if (!session.instantReactLayer2Fired && !session.presentation?.expression) {
-          const hasNewline = chunk.includes('\n');
-          const textLen = session.text.length;
-          if (hasNewline || textLen >= 40) {
-            session.instantReactLayer2Fired = true;
-            const aiText = session.text.slice(0, 80);
-            void this.triggerInstantReact(aiText, undefined, 'ai');
-          }
-        }
       }),
     );
-    this.unlisteners.push(
-      await listen<{
+    pending.push(
+      scope.subscribe<{
         text: string;
         motion?: string;
         expression?: string;
@@ -237,8 +230,9 @@ class ChatControllerClass {
         // Empty final text is intentional silence, never a request to replay chunks.
         const corrected = finalText !== session.text && !!session.text;
         if (corrected) {
+          const owner = this.disposeListeners;
           await TtsStreamQueue.stop();
-          if (this.sessions.get(sid) !== session) return;
+          if (owner !== this.disposeListeners || this.sessions.get(sid) !== session) return;
         }
         TtsStreamQueue.beginStream(sid, session.characterId);
         if (session.presentation) TtsStreamQueue.setPresentation(session.presentation);
@@ -246,7 +240,7 @@ class ChatControllerClass {
           TtsStreamQueue.setPresentation({ expression: event.payload.expression ?? session.presentation?.expression ?? '', motion: event.payload.motion ?? session.presentation?.motion ?? '' });
           TtsStreamQueue.feed(finalText);
         }
-        if (!TtsStreamQueue.isEnabled() && (event.payload.expression || event.payload.motion)) {
+        if ((!TtsStreamQueue.isEnabled() || session.text.trim().length > 0) && (event.payload.expression || event.payload.motion)) {
           this.handlers.onMeta?.({ expression: event.payload.expression ?? '', motion: event.payload.motion ?? '' });
         }
         // 流式结束：把 TTS 队列中剩余的 buffer 送出
@@ -271,8 +265,8 @@ class ChatControllerClass {
         });
       }),
     );
-    this.unlisteners.push(
-      await listen<{ error: string; stream_id?: string }>('chat:error', (event) => {
+    pending.push(
+      scope.subscribe<{ error: string; stream_id?: string }>('chat:error', (event) => {
         const sid = event.payload.stream_id ?? '';
         if (!this.sessions.has(sid)) return;
         // 出错时停止 TTS 播放，避免继续播放已生成的片段
@@ -280,8 +274,8 @@ class ChatControllerClass {
         this.finishSessionWithError(sid, event.payload.error);
       }),
     );
-    this.unlisteners.push(
-      await listen<{ stream_id?: string }>('chat:cancelled', (event) => {
+    pending.push(
+      scope.subscribe<{ stream_id?: string }>('chat:cancelled', (event) => {
         const sid = event.payload.stream_id ?? '';
         if (!this.sessions.has(sid)) return;
         // 取消生成时停止 TTS 播放
@@ -291,23 +285,17 @@ class ChatControllerClass {
     );
     // These terminal paths do not emit chat:done; settle their sessions as well.
     for (const eventName of ['chat:config_error', 'chat:presence_blocked', 'chat:yielded']) {
-      this.unlisteners.push(await listen<{ stream_id?: string }>(eventName, event => {
+      pending.push(scope.subscribe<{ stream_id?: string }>(eventName, event => {
         this.finishSessionCancelled(event.payload.stream_id ?? '');
       }));
     }
-
+    await Promise.all(pending);
   }
 
   /** 清理事件监听 */
   cleanup(): void {
-    for (const un of this.unlisteners) {
-      try {
-        un();
-      } catch {
-        /* ignore */
-      }
-    }
-    this.unlisteners = [];
+    this.disposeListeners?.();
+    this.disposeListeners = undefined;
   }
 
   /**
@@ -321,7 +309,10 @@ class ChatControllerClass {
    * @param channel 消息渠道（"wechat" 聊天面板可见 / "direct" 面对面 / "broadcast" 当众广播）
    * @returns 完整响应（流式结束后 resolve）
    */
-  async sendMessage(message: string, characterId?: string, channel?: string, whisper?: boolean, fileMetadata?: Record<string, unknown>): Promise<AiResponse> {
+  async sendMessage(
+    message: string, characterId?: string, channel?: string, whisper?: boolean,
+    fileMetadata?: Record<string, unknown>, streamId = generateStreamId(),
+  ): Promise<AiResponse> {
     if (channel === 'broadcast' || (channel === 'direct' && !whisper)) {
       const replies = await invoke<Array<{ reply: string }>>('send_spoken_message', { message, fileMetadata });
       return { text: replies.map(reply => reply.reply).join('\n') } as AiResponse;
@@ -339,19 +330,16 @@ class ChatControllerClass {
       timestamp: new Date().toISOString(),
     };
     // 通知其他窗口（如 ChatWindow）立即追加用户消息
-    void emit('chat:user_message', {
+    const userEvent = emit('chat:user_message', {
+      stream_id: streamId,
       content: message,
       timestamp: userMsg.timestamp,
       character_id: targetCharId,
       channel: ch,
-    });
+    }).catch(() => {});
 
-    const streamId = generateStreamId();
     beginCompanionTurn(streamId);
     this.handlers.onThinkingStarted?.(streamId);
-
-    // Layer 1: 用户消息到达瞬间触发即时情绪反应（不等 AI 回复）
-    this.triggerInstantReact(message, targetCharId, 'user');
 
     return new Promise<AiResponse>((resolve, reject) => {
       const session: StreamSession = {
@@ -362,13 +350,12 @@ class ChatControllerClass {
         resolve,
         reject,
         channel: ch,
-        instantReactLayer2Fired: false,
         bubbleStarted: false,
       };
       this.sessions.set(streamId, session);
       this.armWatchdog(streamId);
 
-      void emit('chat:waiting', { stream_id: streamId, character_id: targetCharId, channel: ch })
+      void userEvent.then(() => emit('chat:waiting', { stream_id: streamId, character_id: targetCharId, channel: ch }))
         .catch(() => {})
         .then(() => invoke('send_message_stream', { message, streamId, characterId: targetCharId, channel: ch, whisper: whisper ?? false, fileMetadata })).catch((err) => {
         // invoke 本身失败（如命令不存在），直接结束 session
@@ -378,9 +365,14 @@ class ChatControllerClass {
   }
 
   /** 停止当前生成 */
-  async stopGeneration(): Promise<void> {
+  async stopGeneration(streamId?: string): Promise<void> {
     try {
-      await invoke('stop_generation', { characterId: getCharacterId() ?? undefined });
+      const current = getCharacterId();
+      const session = streamId ? this.sessions.get(streamId)
+        : [...this.sessions.values()].find(item => !current || item.characterId === current);
+      if (session) await invoke('stop_generation', {
+        characterId: session.characterId ?? current ?? undefined, streamId: session.id,
+      });
     } catch (e) {
       console.warn('[ChatController] stop_generation 失败:', e);
     }
@@ -412,7 +404,6 @@ class ChatControllerClass {
         resolve: resolve as (response: AiResponse) => void,
         reject: () => resolve(null),
         channel: ch,
-        instantReactLayer2Fired: false,
         bubbleStarted: false,
       };
       this.sessions.set(streamId, session);
@@ -515,7 +506,7 @@ class ChatControllerClass {
     if (!session) return;
     this.clearWatchdog(sid);
     this.sessions.delete(sid);
-    void emit('chat:waiting-ended', { stream_id: sid, character_id: session.characterId });
+    void emit('chat:waiting-ended', { stream_id: sid, character_id: session.characterId, abandoned: true });
     // API 错误通过 toast 提示，不写入对话历史、不展示气泡，避免兜底文案污染记忆
     void emit('toast:show', { message: error, type: 'error', duration: 5000, key: Date.now() });
     this.handlers.onError?.(error, sid);
@@ -528,7 +519,7 @@ class ChatControllerClass {
     if (!session) return;
     this.clearWatchdog(sid);
     this.sessions.delete(sid);
-    void emit('chat:waiting-ended', { stream_id: sid, character_id: session.characterId });
+    void emit('chat:waiting-ended', { stream_id: sid, character_id: session.characterId, abandoned: true });
     BubbleController.startAutoClose(3000);
     this.handlers.onCancelled?.(sid);
     // 取消生成：resolve 空响应，避免 Promise 永远挂起
@@ -544,51 +535,6 @@ class ChatControllerClass {
       BubbleController.showBubble(trimmed);
     }
     this.handlers.onAugmentReply?.(trimmed);
-  }
-
-  /**
-   * 触发即时情绪反应（三层反应系统的 Layer 1/2）
-   *
-   * 调用后端 analyze_emotion_instant 命令获取低延迟情绪分类结果，
-   * 通过 emit chat:instant_react 事件通知前端立即应用情绪反应。
-   *
-   * 失败时弹 toast 报错（不降级到关键词分析）。
-   *
-   * @param text 分析文本（用户消息或 AI 回复首段）
-   * @param characterId 目标角色 ID
-   * @param layer 'user' = Layer 1（用户消息），'ai' = Layer 2（AI 文本首段）
-   */
-  private async triggerInstantReact(
-    text: string,
-    characterId: string | undefined,
-    layer: 'user' | 'ai',
-  ): Promise<void> {
-    if (!text || !text.trim()) return;
-    try {
-      const result = await invoke<{
-        emotion: string;
-        intensity: number;
-        facs: Record<string, number>;
-      }>('analyze_emotion_instant', { text, characterId });
-      if (!result || !result.facs) return;
-      await emit('chat:instant_react', {
-        emotion: result.emotion,
-        intensity: result.intensity,
-        facs: result.facs,
-        layer,
-        character_id: characterId,
-      });
-    } catch (e) {
-      // 嵌入服务失败：弹 toast 报错，不降级到关键词分析
-      const message = typeof e === 'string' ? e : (e as { message?: string })?.message ?? 'unknown';
-      await emit('toast:show', {
-        message: i18n.t('toast.instant_react_failed', { error: message }),
-        type: 'error',
-        duration: 5000,
-        key: `instant_react_error_${Date.now()}`,
-        character_id: characterId,
-      });
-    }
   }
 
   /** 从原始 JSON 负载提取文本（工具方法，供未来扩展使用） */

@@ -23,7 +23,7 @@ pub(crate) fn owned_job(session_id: &str, job_id: &str) -> Result<String, String
 /// 记录验收结果时用的模型归因：会话显式选过工作模型就用它，
 /// 否则取 `work_agent` 路由实际配置的模型；两者都没有才是默认路由。
 pub(crate) fn attributed_model(state: &AppState, session_id: &str) -> String {
-    let session_model = crate::commands::coding_agent::CODING_AGENT
+    let session_model = crate::brain::coding_agent::CODING_AGENT
         .get_session(session_id)
         .and_then(|session| session.model_id);
     session_model
@@ -44,7 +44,7 @@ pub fn work_task_attention(state: State<'_, Arc<AppState>>) -> Result<Vec<Value>
 
 pub(crate) fn attention(state: &AppState) -> Vec<Value> {
     let registry = crate::brain::work_question::global_work_question_registry();
-    let sessions = crate::commands::coding_agent::CODING_AGENT.list_sessions();
+    let sessions = crate::brain::coding_agent::CODING_AGENT.list_sessions();
     let known: std::collections::HashSet<_> = sessions.iter().map(|session| session.session_id.as_str()).collect();
     let mut items: Vec<_> = global_work_job_registry()
         .attention()

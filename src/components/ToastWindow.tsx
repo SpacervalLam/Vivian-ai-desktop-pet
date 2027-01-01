@@ -25,7 +25,7 @@ import { openWebsite } from '../utils/openWebsite';
 import { stackRank, toastFingerprint, ToastDedupGate, ToastKeyTracker } from '../utils/toastDedup';
 import { openWorkSession } from '../utils/workSessionWindow';
 import { synchronizeWindowLanguage } from '../utils/windowLanguage';
-import i18n from '../i18n';
+import { setWindowLanguage } from '../i18n';
 import Toast, { type ToastAction, type ToastType } from './Toast';
 import ConfirmToast, {
   type AllowAlwaysScope,
@@ -150,7 +150,7 @@ function estimateToastHeight(message: string): number {
     (sum, seg) => sum + Math.max(1, Math.ceil(seg.length / CHARS_PER_LINE)),
     0,
   );
-  return Math.round(24 + lines * LINE_HEIGHT);
+  return Math.round(26 + lines * LINE_HEIGHT);
 }
 
 /**
@@ -230,9 +230,11 @@ const StackSlot: React.FC<{
   return (
     <div
       ref={setRef}
+      className="toast-stack-slot"
       style={{
         position: 'absolute',
         bottom: 0,
+        maxWidth: '100%',
         // 不指定 left 时条目按内容自适应宽度贴右（toast）；确认卡显式占满整列
         ...(wide ? { left: 0, right: 0 } : { right: 0 }),
         pointerEvents: 'none',
@@ -355,7 +357,7 @@ export default function ToastWindow() {
   // 语言同步：toast 窗口按需创建/销毁，挂载时读取已保存语言，存活期间跟随设置页切换。
   // ConfirmToast / Toast 走完整翻译资源，缺了这一步在非默认语言下会显示原始 key。
   useEffect(() => {
-    const sync = synchronizeWindowLanguage((language) => i18n.changeLanguage(language));
+    const sync = synchronizeWindowLanguage(setWindowLanguage);
     return () => sync.dispose();
   }, []);
 

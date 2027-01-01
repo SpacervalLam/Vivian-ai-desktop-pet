@@ -185,6 +185,19 @@ impl WorldKnowledgeEngine {
     /// 用于去重，避免调用 embedding 的成本，先用文本匹配。
     /// 包含关系为双向：新文本包含已有文本，或已有文本包含新文本。
     pub fn find_similar(&self, fact_text: &str, category: WorldFactCategory) -> Option<String> {
+        self.find_similar_for_character(fact_text, category, "")
+    }
+
+    /// 按角色可见性隔离查找相似事实：
+    /// - 完全等价的文本可跨角色共识强化（不引入额外私密内容）；
+    /// - 仅存在子串包含关系时，只匹配已对 `char_id` 可见的事实，防止角色 B 听到的短句
+    ///   误命中并挂接到角色 A 的私密长事实而造成跨角色信息泄漏。
+    pub fn find_similar_for_character(
+        &self,
+        fact_text: &str,
+        category: WorldFactCategory,
+        char_id: &str,
+    ) -> Option<String> {
         let inner = self.inner.read();
         let needle = fact_text.trim();
         for f in inner.facts.iter() {
@@ -194,6 +207,9 @@ impl WorldKnowledgeEngine {
             let existing = f.fact_text.trim();
             if existing == needle {
                 return Some(f.id.clone());
+            }
+            if !Self::fact_visible_to(f, char_id) {
+                continue;
             }
             if !needle.is_empty()
                 && !existing.is_empty()
@@ -286,8 +302,19 @@ impl WorldKnowledgeEngine {
         keywords: &[String],
         lang: &str,
     ) -> Option<String> {
+        self.format_for_prompt_with_context_for_character("", limit, keywords, lang)
+    }
+
+    /// 角色隔离 + 上下文关键词感知的 prompt 格式化。
+    pub fn format_for_prompt_with_context_for_character(
+        &self,
+        char_id: &str,
+        limit: usize,
+        keywords: &[String],
+        lang: &str,
+    ) -> Option<String> {
         if keywords.is_empty() {
-            return self.format_for_prompt(limit, lang);
+            return self.format_for_prompt_for_character(char_id, limit, lang);
         }
 
         let inner = self.inner.read();
@@ -295,16 +322,20 @@ impl WorldKnowledgeEngine {
             return None;
         }
 
-        // 按加权分数降序排列所有事实
+        // 按加权分数降序排列该角色可见的事实
         let mut scored: Vec<(f64, usize)> = inner
             .facts
             .iter()
             .enumerate()
+            .filter(|(_, f)| Self::fact_visible_to(f, char_id))
             .map(|(i, f)| {
                 let score = f.importance * (1.0 + f.reinforcement_count as f64 * 0.1);
                 (score, i)
             })
             .collect();
+        if scored.is_empty() {
+            return None;
+        }
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
         let kw_lower: Vec<String> = keywords.iter().map(|k| k.to_lowercase()).collect();
@@ -336,7 +367,7 @@ impl WorldKnowledgeEngine {
         if selected.is_empty() {
             // 回退到标准 top-N
             drop(inner);
-            return self.format_for_prompt(limit, lang);
+            return self.format_for_prompt_for_character(char_id, limit, lang);
         }
 
         // 按加权分数排序选中事实
@@ -673,5 +704,41 @@ mod tests {
         assert!(v_prompt.contains("保持安静"));
         assert!(!n_prompt.contains("草莓蛋糕"), "Vivian 私聊得到的偏好不得泄漏给 Nana");
         assert!(n_prompt.contains("保持安静"), "广播规则应对所有角色可见");
+    }
+
+    #[test]
+    fn test_find_similar_for_character_prevents_substring_hijack() {
+        let mut vivian_private = make_fact(
+            "f_v",
+            "用户喜欢草莓蛋糕，尤其是外婆在秘密厨房做的",
+            WorldFactCategory::UserPreference,
+            0.9,
+            1.0,
+        );
+        vivian_private.contributors = vec!["vivian".to_string()];
+
+        let engine = WorldKnowledgeEngine {
+            inner: RwLock::new(WorldKnowledgeInner {
+                facts: vec![vivian_private],
+            }),
+            persistence_path: PathBuf::from("test.json"),
+        };
+
+        // 角色 B 仅听到短句“用户喜欢草莓”，不得子串命中角色 A 的私密长事实
+        assert_eq!(
+            engine.find_similar_for_character("用户喜欢草莓", WorldFactCategory::UserPreference, "nana"),
+            None
+        );
+        // 角色 A 自己可以命中并强化自己的事实
+        assert_eq!(
+            engine.find_similar_for_character("用户喜欢草莓", WorldFactCategory::UserPreference, "vivian"),
+            Some("f_v".to_string())
+        );
+        // 带上下文的格式化也必须遵守角色隔离
+        let kw = vec!["草莓".to_string()];
+        assert!(
+            engine.format_for_prompt_with_context_for_character("nana", 5, &kw, "zh").is_none(),
+            "Nana 不得通过关键词匹配看到 Vivian 的私密事实"
+        );
     }
 }

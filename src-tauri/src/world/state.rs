@@ -77,12 +77,13 @@ impl WorldState {
     /// 返回回归事件：若用户之前离开且携带预期，返回 ReturnEvent。
     /// 回归前自动封存进行中的持续活动到行为日志（source 标记为 `"return_detected"`）。
     pub fn mark_user_present(&self) -> Option<crate::world::entity_state::ReturnEvent> {
-        // 先封存进行中的活动（用户回来意味着上一个持续状态已结束）
-        let old_activity = self.user_entity.read().take_current_activity();
-        if let Some(activity) = old_activity {
+        // 仅在真正从 Away → Present 转换时封存并清除离线持续活动，
+        // 避免用户在场期间每 10 秒心跳反复擦掉进行中的活动（如写代码/看剧/打游戏）。
+        let (ret, ended_activity) = self.user_entity.read().mark_present_with_away_activity();
+        if let Some(activity) = ended_activity {
             self.seal_activity(activity, BehaviorEndReason::UserReturn, "return_detected");
         }
-        self.user_entity.read().mark_present()
+        ret
     }
 
     /// 标记用户离开（由 proactive tick 调用，idle_seconds > away_threshold 时触发）

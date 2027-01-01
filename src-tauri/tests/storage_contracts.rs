@@ -16,6 +16,17 @@ pub mod entry_store;
 pub mod search_index;
 #[path = "../src/memory/kinds.rs"]
 pub mod kinds;
+#[path = "../src/memory/companion_policy.rs"]
+pub mod companion_policy;
+// Same speaker-tag adapter as runtime_contracts, without a live character registry.
+pub mod cross_character {
+    pub fn parse_any_speaker_prefix(text: &str) -> (String, Option<String>, Option<String>) {
+        let plain = text.strip_prefix('[').and_then(|s| s.split_once(']'))
+            .filter(|(tag, _)| tag.contains(" say to ") || tag.contains(" says to "))
+            .map_or(text, |(_, body)| body.trim_start());
+        (plain.into(), None, None)
+    }
+}
 #[path = "../src/memory/ongoing_tasks.rs"]
 pub mod ongoing_tasks;
 #[path = "../src/memory/provenance.rs"]
@@ -63,8 +74,8 @@ pub mod character_packages {
     pub fn active() -> Vec<CharacterPackage> {
         Vec::new()
     }
-    pub fn text(_id: &str, _file: &str) -> &'static str {
-        ""
+    pub fn text(_id: &str, _file: &str) -> std::sync::Arc<str> {
+        "".into()
     }
     #[allow(dead_code)]
     pub fn contains(id: &str) -> bool {

@@ -614,10 +614,13 @@ impl ConsolidationPipeline {
                     })
                     .collect::<Vec<_>>(),
             )?;
+            let lang_norm = crate::pipeline::prompt_modules::normalize_lang(&crate::i18n::get_language());
+            let voice_anchor = crate::notebook::persona_brief::recall_voice_anchor(memory.char_id(), lang_norm);
+            let voice_line = if voice_anchor.is_empty() { String::new() } else { format!(" {voice_anchor}") };
             let prompt = format!(
                 "整理一次真实会话的原始片段，输出一个 JSON 对象。\n\
-                 title 是简短主题名；summary 是简洁的会话脉络或 null；topics 是 0-5 个主题标签；importance 为 0 到 1。\n\
-                 保留谁向谁说了什么、明确决定、约定和事件经过，不能把角色的猜测写成用户事实。\n\
+                 title 是简短主题名；summary 是用这个角色平时说话的口吻写的平实第一人称回顾（「你提到……，我……」「我们聊到……」，或 null）；topics 是 0-5 个主题标签；importance 为 0 到 1。\n\
+                 summary 不要写成第三人称报告体（不要写「ChatGPT 向某人打了招呼并询问……」这类叙述），不要用通用 AI 客套、抒情或条目式总结；保留关键事实、明确决定、约定和事件经过，把代词和说话人写清楚，不能把角色的猜测写成用户事实。{voice_line}\n\
                  只依据下方原文，不虚构用户回复，不评论系统或模型，不逐句重抄对白。普通寒暄没有可延续内容时 summary=null。\n\
                  events 独立于摘要，只记录用户明确确认的现实事件、共同约定及其进展，如一次具体项目、出行、庆祝或关系里程碑；普通聊天、偏好、身份资料、角色猜测、幻想和程序操作闲聊不是事件。没有事件输出 []。\n\
                  relationship_notes 可选（最多 2 条），独立于 events，只记用户与本角色私聊中实际发生的共同经历，或本角色已经对用户说出口的看法。每条元素包含 kind（shared_experience/voiced_thought）、text（80字以内，概述脉络）、source_message_id（当前片段的原消息 ID）、source_quote（逐字摘录该消息，2-200字）以及可选的 recall_aliases（放在 relationship_notes 每条元素内部，不要放在顶层 JSON 对象；给 0-6 个以后可能用来指同一件事的具体别称或短语，最多 40 字，不添加事实，不用「上次」「一起做过的事」之类泛称）。普通寒暄、群聊、室友私聊、未兑现约定与未说出口的想法输出 []。\n\

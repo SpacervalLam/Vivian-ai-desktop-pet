@@ -1,8 +1,17 @@
+import '../styles/desktopGlass.css';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import { characterName } from '../characters';
+import {
+  describeStepTarget,
+  desktopExpectLabel,
+  desktopStepKindLabel,
+  formatSanitizedDesktopArgs,
+  parseDesktopActionArgs,
+  parseDesktopPlanArgs,
+} from '../utils/desktopToolFormat';
 
 export type ConfirmRiskLevel = 'low' | 'medium' | 'high';
 export type AllowAlwaysScope = 'persistent' | 'session' | 'task' | 'once';
@@ -66,6 +75,8 @@ const previewLabel: React.CSSProperties = {
   marginBottom: 2,
 };
 
+const hintStyle: React.CSSProperties = { ...previewLabel, fontSize: 11.5, fontWeight: 400 };
+
 /** 预览卡片内容块样式 */
 const previewValue: React.CSSProperties = {
   fontSize: 12,
@@ -96,17 +107,52 @@ const previewCode: React.CSSProperties = {
   wordBreak: 'break-all',
 };
 
+const desktopPanelStyle: React.CSSProperties = { margin: '12px 0 14px' };
+const chipRowStyle: React.CSSProperties = {
+  display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px', marginBottom: 8,
+};
+const chipBaseStyle: React.CSSProperties = {
+  fontSize: 11.5, fontWeight: 500, lineHeight: 1.5, color: 'var(--silver-muted)',
+  maxWidth: '100%', overflowWrap: 'anywhere',
+};
+const modeStyle: React.CSSProperties = {
+  ...chipBaseStyle, padding: '3px 9px', borderRadius: 9,
+  background: 'color-mix(in srgb, currentColor 10%, transparent)',
+};
+const chipBgStyle: React.CSSProperties = { ...modeStyle, color: 'var(--silver-blue)' };
+const chipFgStyle: React.CSSProperties = { ...modeStyle, color: 'light-dark(#93550e, #ffcd86)' };
+const chipRiskyStyle: React.CSSProperties = {
+  ...modeStyle, fontWeight: 600, color: 'light-dark(#ab3143, #ffacbb)',
+};
+const chipVerifyStyle: React.CSSProperties = { ...chipBaseStyle, color: 'var(--silver-blue)' };
+const stepListStyle: React.CSSProperties = {
+  listStyle: 'none', margin: 0, padding: 0, maxHeight: 184, overflowY: 'auto', scrollbarWidth: 'thin',
+};
+const stepItemStyle = (risky?: boolean): React.CSSProperties => ({
+  display: 'grid', gridTemplateColumns: '22px minmax(0, 1fr)', gap: 9, alignItems: 'start',
+  padding: '9px 3px', borderTop: '1px solid var(--silver-line)',
+  background: risky ? 'color-mix(in srgb, var(--panel-danger) 6%, transparent)' : undefined,
+});
+const stepNumStyle = (risky?: boolean): React.CSSProperties => ({
+  width: 22, height: 22, borderRadius: '50%', display: 'grid', placeItems: 'center',
+  fontSize: 11, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
+  background: 'var(--silver-wash)', boxShadow: 'inset 0 1px var(--silver-gleam)',
+  color: risky ? 'var(--panel-danger)' : 'var(--silver-blue)',
+});
+const stepKindStyle: React.CSSProperties = { ...chipBaseStyle, marginRight: 2 };
+const stepTargetStyle: React.CSSProperties = {
+  ...chipBaseStyle, fontVariantNumeric: 'tabular-nums',
+};
+const takeoverNoteStyle: React.CSSProperties = {
+  marginTop: 10, paddingTop: 9, borderTop: '1px solid var(--silver-line)',
+  fontSize: 12, lineHeight: 1.6, color: 'var(--silver-muted)',
+};
+
 /** 无操作自动视为拒绝的倒计时秒数 */
 const COUNTDOWN_SECONDS = 120;
 
-/**
- * 风险等级配色。
- *
- * 取主题语义色而非固定 Material 色：设置面板是暖纸调，硬编码的
- * #2196F3 蓝 / #FF9800 橙 在深色暖底上很跳，且不随明暗主题变化。
- */
 const riskAccent: Record<ConfirmRiskLevel, string> = {
-  low: 'var(--panel-info)',
+  low: 'var(--silver-blue)',
   medium: 'var(--panel-warning)',
   high: 'var(--panel-danger)',
 };
@@ -173,6 +219,11 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
 
   const accent = riskAccent[riskLevel];
   const isPlan = tool === 'plan_task';
+  const isDesktopPlan = tool === 'computer_plan';
+  const isDesktopAction = tool === 'computer_action';
+  const desktop = isDesktopPlan || isDesktopAction;
+  const desktopPlan = isDesktopPlan ? parseDesktopPlanArgs(args) : null;
+  const desktopAction = isDesktopAction ? parseDesktopActionArgs(args) : null;
   const steps = isPlan ? (args as { steps?: { description: string; tool_hint?: string }[] })?.steps : undefined;
   const isCreateTool = tool === 'create_tool';
   const isCreatePlugin = tool === 'create_plugin';
@@ -184,7 +235,11 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
   const pluginArgs: CreatePluginArgs = isCreatePlugin && args && typeof args === 'object'
     ? (args as CreatePluginArgs)
     : {};
-  const argsText = isCapabilityCreate || isPlan ? '' : formatArgs(args);
+  const argsText = isCapabilityCreate || isPlan
+    ? ''
+    : (isDesktopPlan || isDesktopAction)
+      ? formatSanitizedDesktopArgs(args)
+      : formatArgs(args);
   const operation = args as { action?: string; save?: boolean; copy_to_clipboard?: boolean } | undefined;
   const sessionHint = tool === 'computer_action' && operation?.action === 'scroll'
     ? t('tool_confirm.session_scroll')
@@ -196,20 +251,24 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
     : allowAlwaysScope === 'persistent'
       ? t('tool_confirm.trust_app')
       : t('tool_confirm.allow_session');
-  const onceLabel = isPlan ? t('tool_confirm.plan_approve') : isCapabilityCreate && !isInstallPlugin ? t('tool_confirm.create_once') : t('tool_confirm.allow_once');
-
-  const buttonBase: React.CSSProperties = {
-    flex: 1,
-    padding: '7px 0',
-    borderRadius: 8,
-    fontSize: 12.5,
-    fontWeight: 600,
-    fontFamily: 'inherit',
-    cursor: 'pointer',
-    // 1px 而非 1.5px：与卡片统一到细线层级，靠背景色区分三个按钮而非靠重边框
-    border: '1px solid var(--panel-border-strong)',
-    transition: 'opacity 0.15s ease, transform 0.1s ease',
-  };
+  const onceLabel = isPlan
+    ? t('tool_confirm.plan_approve')
+    : isDesktopPlan
+      ? t('tool_confirm.desktop_plan_approve', { defaultValue: '执行计划' })
+      : isCapabilityCreate && !isInstallPlugin
+        ? t('tool_confirm.create_once')
+        : t('tool_confirm.allow_once');
+  const headerTitle = isPlan
+    ? t('tool_confirm.plan_title')
+    : isDesktopPlan
+      ? t('tool_confirm.desktop_plan_title', { defaultValue: '审阅桌面操作计划' })
+      : isDesktopAction
+        ? t('tool_confirm.desktop_action_title', { defaultValue: '确认桌面操作' })
+        : isCreatePlugin
+          ? t('tool_confirm.create_plugin_title')
+          : isCreateTool
+            ? t('tool_confirm.create_title')
+            : t('tool_confirm.title');
 
   // Keep approval shortcuts inside the focused, visible card. A kept-alive page
   // must never approve a request from a key pressed elsewhere in the window.
@@ -241,46 +300,25 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
 
   return (
     <div
+      className="vivian-glass vivian-toast toast-consent"
+      data-visible={visible}
+      data-inline={inline}
       onKeyDown={inline ? onApprovalKey : undefined}
       onMouseEnter={() => setInspecting(true)}
       onMouseLeave={() => setInspecting(false)}
       onFocusCapture={() => setInspecting(true)}
       onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setInspecting(false); }}
-      style={{
-        position: 'relative',
-        overflow: 'hidden',
-        transform: visible ? 'translateX(0) scale(1)' : 'translateX(28px) scale(0.94)',
-        opacity: visible ? 1 : 0,
-        transition:
-          'transform 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
-        width: '100%',
-        boxSizing: 'border-box',
-        // 左侧多留 3px 给风险色条
-        padding: '12px 14px 12px 17px',
-        borderRadius: 12,
-        background: 'var(--panel-elevated)',
-        color: 'var(--panel-text)',
-        border: '1px solid var(--panel-border)',
-        // 与 Toast 同一套层次：外层投影 + 内顶高光
-        boxShadow:
-          'var(--panel-shadow-elevated), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
-        pointerEvents: 'auto',
-        fontFamily: 'inherit',
-        fontSize: 13,
-        lineHeight: 1.55,
-      }}
     >
-      {/* 左侧风险色条：与 Toast 同一套视觉语言，等级一眼可辨 */}
-      <span
+      {riskLevel === 'high' && <span
         style={{
           position: 'absolute',
           left: 0,
           top: 0,
           bottom: 0,
-          width: 3,
+          width: 3.5,
           background: accent,
         }}
-      />
+      />}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
         <svg
           width={19}
@@ -290,201 +328,328 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
           aria-hidden
           style={{ color: accent, flexShrink: 0 }}
         >
-          <circle cx={12} cy={12} r={10} fill="currentColor" opacity={0.16} />
+          {!desktop && <circle cx={12} cy={12} r={10} fill="currentColor" opacity={0.16} />}
           <path
-            d="M9.6 9.5a2.5 2.5 0 1 1 3.4 2.3c-.8.3-1.2 1-1.2 1.8M11.8 16.6h.01"
+            d={desktop
+              ? 'M4 4.5 9 20l3.3-6.8L20 10 4 4.5Zm9 9 5 5'
+              : 'M9.6 9.5a2.5 2.5 0 1 1 3.4 2.3c-.8.3-1.2 1-1.2 1.8M11.8 16.6h.01'}
             stroke="currentColor"
-            strokeWidth={2.1}
+            strokeWidth={desktop ? 1.8 : 2.1}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
         </svg>
-        <span style={{ fontWeight: 700, fontSize: 13 }}>
-          {isPlan ? t('tool_confirm.plan_title') : isCreatePlugin
-            ? t('tool_confirm.create_plugin_title')
-            : isCreateTool
-              ? t('tool_confirm.create_title')
-              : t('tool_confirm.title')}
-        </span>
+        <span style={{ fontWeight: 600, fontSize: 14, letterSpacing: '-0.01em' }}>{headerTitle}</span>
         {charId && (
           <span
-            style={{
-              padding: '1px 8px',
-              borderRadius: 999,
-              // 描边式而非实心：accent 在强制浅色主题下是 #2196F3，
-              // 实心底配白字对比度不足；描边 + accent 文字在三套主题下都成立。
-              background: 'var(--panel-bg-surface-elevated)',
-              color: accent,
-              border: `1px solid ${accent}`,
-              fontSize: 11,
-              fontWeight: 600,
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-            }}
+            style={{ fontSize: 12, color: 'var(--silver-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           >
             {charName(charId)}
           </span>
         )}
-        {!inline && <span
-          style={{
-            marginLeft: 'auto',
-            fontSize: 11,
-            color: 'var(--panel-text-tertiary)',
-            fontVariantNumeric: 'tabular-nums',
-          }}
-        >
-          {Math.max(remaining, 0)}s
-        </span>}
+        {!inline && (
+          <span
+            style={{
+              marginLeft: 'auto',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11,
+              color: 'var(--panel-text-tertiary)',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {inspecting && (
+              <span
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  background: 'var(--panel-bg-surface)',
+                  color: 'var(--panel-text-secondary, var(--panel-text-tertiary))',
+                  border: '1px solid var(--panel-border)',
+                }}
+              >
+                {t('tool_confirm.desktop_countdown_paused', { defaultValue: '已暂停' })}
+              </span>
+            )}
+            <span>{Math.max(remaining, 0)}s</span>
+          </span>
+        )}
       </div>
 
-      <div style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', marginBottom: 4 }}>
-        {reason}
+      <div className="consent-body">
+        <div style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', marginBottom: 4 }}>
+          {reason}
+        </div>
+
+        {allowAlwaysScope === 'task' && <div style={hintStyle}>{t('tool_confirm.task_input_hint')}</div>}
+        {allowAlwaysScope === 'once' && <div style={hintStyle}>{t('tool_confirm.single_input_hint')}</div>}
+        {sessionHint && allowAlwaysScope === 'session' && <div style={hintStyle}>{sessionHint}</div>}
+        {isDesktopPlan && desktopPlan ? (
+          <div style={desktopPanelStyle}>
+            <div style={chipRowStyle}>
+              <span style={desktopPlan.background ? chipBgStyle : chipFgStyle}>
+                {desktopPlan.background
+                  ? t('tool_confirm.desktop_mode_bg', { defaultValue: '后台免抢焦' })
+                  : t('tool_confirm.desktop_mode_fg', { defaultValue: '前台窗口' })}
+              </span>
+              {typeof desktopPlan.window?.pid === 'number' && (
+                <span style={chipBaseStyle}>
+                  {t('tool_confirm.desktop_pid_badge', { pid: desktopPlan.window.pid, defaultValue: `进程 #${desktopPlan.window.pid}` })}
+                </span>
+              )}
+              <span style={chipBaseStyle}>
+                {t('tool_confirm.desktop_steps_count', { n: desktopPlan.steps.length, defaultValue: `${desktopPlan.steps.length} 步` })}
+              </span>
+              {desktopPlan.done && (
+                <span style={chipVerifyStyle}>
+                  {t('tool_confirm.desktop_done_verify', { defaultValue: '含终态核验' })}
+                </span>
+              )}
+            </div>
+            <ol style={stepListStyle}>
+              {desktopPlan.steps.map((step, index) => {
+                const target = describeStepTarget(step, t);
+                const expectText = desktopExpectLabel(step.expect, t);
+                return (
+                  <li key={index} style={stepItemStyle(step.risky)}>
+                    <span style={stepNumStyle(step.risky)}>{index + 1}</span>
+                    <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                        <span style={stepKindStyle}>{desktopStepKindLabel(step.kind, t)}</span>
+                        <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--panel-text)', overflowWrap: 'anywhere' }}>
+                          {step.title || desktopStepKindLabel(step.kind, t)}
+                        </span>
+                        {step.risky && (
+                          <span style={chipRiskyStyle}>
+                            {t('tool_confirm.desktop_step_risky', { defaultValue: '高风险' })}
+                          </span>
+                        )}
+                      </div>
+                      {(target || expectText) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--panel-text-tertiary)' }}>
+                          {target && <span style={stepTargetStyle}>{target}</span>}
+                          {expectText && <span style={chipVerifyStyle}>{expectText}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+            <div style={takeoverNoteStyle}>
+              {desktopPlan.background
+                ? t('tool_confirm.desktop_bg_takeover_hint', { defaultValue: '后台直控不抢占焦点或鼠标；连按 Esc×2 可随时急停。' })
+                : t('tool_confirm.desktop_takeover_hint', { defaultValue: '执行期间移动鼠标、按键或连按 Esc×2 可随时接管暂停。' })}
+            </div>
+            {argsText && (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: 'pointer', color: 'var(--panel-text-tertiary)', fontSize: 11.5 }}>
+                  {t('tool_confirm.desktop_sanitized_details', { defaultValue: '查看脱敏参数' })}
+                </summary>
+                <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', maxHeight: 140, marginTop: 6 }}>{argsText}</pre>
+              </details>
+            )}
+          </div>
+        ) : isDesktopAction && desktopAction ? (
+          <div style={desktopPanelStyle}>
+            <div style={{ ...chipRowStyle, marginBottom: 0 }}>
+              <span style={desktopAction.background ? chipBgStyle : chipFgStyle}>
+                {desktopAction.background
+                  ? t('tool_confirm.desktop_mode_bg', { defaultValue: '后台免抢焦' })
+                  : t('tool_confirm.desktop_mode_fg', { defaultValue: '前台窗口' })}
+              </span>
+              <span style={chipBaseStyle}>{desktopStepKindLabel(desktopAction.action, t)}</span>
+              {typeof desktopAction.window?.pid === 'number' && (
+                <span style={chipBaseStyle}>
+                  {t('tool_confirm.desktop_pid_badge', { pid: desktopAction.window.pid, defaultValue: `进程 #${desktopAction.window.pid}` })}
+                </span>
+              )}
+              {(() => {
+                const target = describeStepTarget(
+                  {
+                    kind: desktopAction.action,
+                    element_index: desktopAction.element_index,
+                    label: desktopAction.label,
+                    x: desktopAction.x,
+                    y: desktopAction.y,
+                    keys: desktopAction.keys,
+                    text: desktopAction.text,
+                  },
+                  t,
+                );
+                return target ? <span style={stepTargetStyle}>{target}</span> : null;
+              })()}
+              {desktopAction.observe_after !== false && !(desktopAction.background && desktopAction.action === 'move') && (
+                <span style={chipBaseStyle}>{t('tool_confirm.desktop_observe_after', { defaultValue: '操作后观察' })}</span>
+              )}
+              {desktopAction.verify && (
+                <span style={chipVerifyStyle}>{t('tool_confirm.desktop_with_verify', { defaultValue: '含后置核验' })}</span>
+              )}
+            </div>
+            <div style={takeoverNoteStyle}>
+              {desktopAction.background && desktopAction.element_index == null && (desktopAction.action === 'click' || desktopAction.action === 'key')
+                ? t('tool_confirm.desktop_canvas_hint', { defaultValue: '向非活动窗口发送一次操作。应用可能自行激活或忽略消息。不会接管键鼠或自动重试。' })
+                : desktopAction.background && desktopAction.action === 'move'
+                ? t('tool_confirm.desktop_pointer_hint', { defaultValue: '只定位虚拟指针，不向应用发送输入。' })
+                : desktopAction.background
+                ? t('tool_confirm.desktop_bg_takeover_hint', { defaultValue: '后台直控不抢占焦点或鼠标；连按 Esc×2 可随时急停。' })
+                : t('tool_confirm.desktop_takeover_hint', { defaultValue: '执行期间移动鼠标、按键或连按 Esc×2 可随时接管暂停。' })}
+            </div>
+            {argsText && (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: 'pointer', color: 'var(--panel-text-tertiary)', fontSize: 11.5 }}>
+                  {t('tool_confirm.desktop_sanitized_details', { defaultValue: '查看脱敏参数' })}
+                </summary>
+                <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', maxHeight: 140, marginTop: 6 }}>{argsText}</pre>
+              </details>
+            )}
+          </div>
+        ) : isPlan && Array.isArray(steps) ? (
+          <div style={{ marginBottom: 10 }}>
+            <ol style={{ listStyle: 'decimal', paddingLeft: 22, marginBlock: 8, maxHeight: 180, overflowY: 'auto', overflowWrap: 'anywhere' }}>
+              {steps.map((step, index) => <li key={index} style={{ marginBottom: 5 }}>
+                {step.description} {step.tool_hint && <code style={{ color: accent }}>{step.tool_hint}</code>}
+              </li>)}
+            </ol>
+            <div style={previewLabel}>{t('tool_confirm.plan_hint')}</div>
+          </div>
+        ) : isCreateTool ? (
+          <div style={{ marginBottom: 10 }}>
+            <div style={previewLabel}>{t('tool_confirm.field_name')}</div>
+            <div style={{ ...previewValue, fontFamily: 'Consolas, "Courier New", monospace' }}>
+              {createArgs.name || '?'}
+            </div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_description')}</div>
+            <div style={previewValue}>{createArgs.description || ''}</div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_params')}</div>
+            <div style={previewCode}>
+              {createArgs.parameters && Object.keys(createArgs.parameters as object).length > 0
+                ? JSON.stringify(createArgs.parameters, null, 2)
+                : t('tool_confirm.no_params')}
+            </div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_script')}</div>
+            <div style={previewCode}>{createArgs.script || ''}</div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_risk')}</div>
+            <div style={previewValue}>{t('tool_confirm.risk_shell')}</div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_injection')}</div>
+            <div style={previewValue}>
+              {createArgs.deferred
+                ? t('tool_confirm.injection_deferred')
+                : t('tool_confirm.injection_always')}
+            </div>
+          </div>
+        ) : isCreatePlugin ? (
+          <div style={{ marginBottom: 10 }}>
+            <div style={previewLabel}>{t('tool_confirm.field_name')}</div>
+            <div style={{ ...previewValue, fontFamily: 'Consolas, "Courier New", monospace' }}>
+              {pluginArgs.name || '?'} <span style={{ color: 'var(--panel-text-tertiary)' }}>v{pluginArgs.version || ''}</span>
+            </div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_description')}</div>
+            <div style={previewValue}>{pluginArgs.description || ''}</div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_skills')}</div>
+            <div style={previewValue}>
+              {pluginArgs.skills && pluginArgs.skills.length > 0
+                ? pluginArgs.skills.map((s) => s.filename).join('、')
+                : t('tool_confirm.plugin_none')}
+            </div>
+
+            <div style={previewLabel}>{t('tool_confirm.field_tools')}</div>
+            {pluginArgs.tools && pluginArgs.tools.length > 0 ? (
+              pluginArgs.tools.map((toolDef, i) => (
+                <div key={i} style={{ marginBottom: 6 }}>
+                  <div style={{ ...previewValue, fontWeight: 600, marginBottom: 0 }}>{toolDef.name}</div>
+                  <div style={previewCode}>{toolDef.script || ''}</div>
+                </div>
+              ))
+            ) : (
+              <div style={previewValue}>{t('tool_confirm.plugin_none')}</div>
+            )}
+
+            <div style={previewLabel}>{t('tool_confirm.field_mcp')}</div>
+            {pluginArgs.mcpServers && pluginArgs.mcpServers.length > 0 ? (
+              pluginArgs.mcpServers.map((m, i) => (
+                <div key={i} style={previewCode}>
+                  {m.command}{m.args && m.args.length > 0 ? ` ${m.args.join(' ')}` : ''}
+                  {'  '}（{m.id}）
+                </div>
+              ))
+            ) : (
+              <div style={previewValue}>{t('tool_confirm.plugin_none')}</div>
+            )}
+
+            <div style={previewLabel}>{t('tool_confirm.field_providers')}</div>
+            <div style={previewValue}>
+              {pluginArgs.providers && pluginArgs.providers.length > 0
+                ? pluginArgs.providers.map((p) => p.id).join('、')
+                : t('tool_confirm.plugin_none')}
+            </div>
+          </div>
+        ) : isInstallPlugin ? (
+          <div style={{ marginBottom: 10 }}>
+            <div style={previewLabel}>{tool}</div>
+            <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(args, null, 2)}</pre>
+          </div>
+        ) : (
+          argsText && (
+            <details open={inline} style={{ marginBottom: 10 }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--panel-text-tertiary)', fontSize: 12 }}>
+                {t(tool === 'run_command' ? 'tool_confirm.command_details' : 'tool_confirm.operation_details')}
+              </summary>
+              <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', maxHeight: 180, marginTop: 6 }}>{`${tool}\n\n${argsText}`}</pre>
+            </details>
+          )
+        )}
       </div>
 
-      {allowAlwaysScope === 'task' && <div style={previewLabel}>{t('tool_confirm.task_input_hint')}</div>}
-      {allowAlwaysScope === 'once' && <div style={previewLabel}>{t('tool_confirm.single_input_hint')}</div>}
-      {sessionHint && allowAlwaysScope === 'session' && <div style={previewLabel}>{sessionHint}</div>}
-      {isPlan && Array.isArray(steps) ? (
-        <div style={{ marginBottom: 10 }}>
-          <ol style={{ paddingLeft: 22, marginBlock: 8, maxHeight: 180, overflowY: 'auto', overflowWrap: 'anywhere' }}>
-            {steps.map((step, index) => <li key={index} style={{ marginBottom: 5 }}>
-              {step.description} {step.tool_hint && <code style={{ color: accent }}>{step.tool_hint}</code>}
-            </li>)}
-          </ol>
-          <div style={previewLabel}>{t('tool_confirm.plan_hint')}</div>
-        </div>
-      ) : isCreateTool ? (
-        <div style={{ marginBottom: 10 }}>
-          <div style={previewLabel}>{t('tool_confirm.field_name')}</div>
-          <div style={{ ...previewValue, fontFamily: 'Consolas, "Courier New", monospace' }}>
-            {createArgs.name || '?'}
-          </div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_description')}</div>
-          <div style={previewValue}>{createArgs.description || ''}</div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_params')}</div>
-          <div style={previewCode}>
-            {createArgs.parameters && Object.keys(createArgs.parameters as object).length > 0
-              ? JSON.stringify(createArgs.parameters, null, 2)
-              : t('tool_confirm.no_params')}
-          </div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_script')}</div>
-          <div style={previewCode}>{createArgs.script || ''}</div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_risk')}</div>
-          <div style={previewValue}>{t('tool_confirm.risk_shell')}</div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_injection')}</div>
-          <div style={previewValue}>
-            {createArgs.deferred
-              ? t('tool_confirm.injection_deferred')
-              : t('tool_confirm.injection_always')}
-          </div>
-        </div>
-      ) : isCreatePlugin ? (
-        <div style={{ marginBottom: 10 }}>
-          <div style={previewLabel}>{t('tool_confirm.field_name')}</div>
-          <div style={{ ...previewValue, fontFamily: 'Consolas, "Courier New", monospace' }}>
-            {pluginArgs.name || '?'} <span style={{ color: 'var(--panel-text-tertiary)' }}>v{pluginArgs.version || ''}</span>
-          </div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_description')}</div>
-          <div style={previewValue}>{pluginArgs.description || ''}</div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_skills')}</div>
-          <div style={previewValue}>
-            {pluginArgs.skills && pluginArgs.skills.length > 0
-              ? pluginArgs.skills.map((s) => s.filename).join('、')
-              : t('tool_confirm.plugin_none')}
-          </div>
-
-          <div style={previewLabel}>{t('tool_confirm.field_tools')}</div>
-          {pluginArgs.tools && pluginArgs.tools.length > 0 ? (
-            pluginArgs.tools.map((toolDef, i) => (
-              <div key={i} style={{ marginBottom: 6 }}>
-                <div style={{ ...previewValue, fontWeight: 600, marginBottom: 0 }}>{toolDef.name}</div>
-                <div style={previewCode}>{toolDef.script || ''}</div>
-              </div>
-            ))
-          ) : (
-            <div style={previewValue}>{t('tool_confirm.plugin_none')}</div>
-          )}
-
-          <div style={previewLabel}>{t('tool_confirm.field_mcp')}</div>
-          {pluginArgs.mcpServers && pluginArgs.mcpServers.length > 0 ? (
-            pluginArgs.mcpServers.map((m, i) => (
-              <div key={i} style={previewCode}>
-                {m.command}{m.args && m.args.length > 0 ? ` ${m.args.join(' ')}` : ''}
-                {'  '}（{m.id}）
-              </div>
-            ))
-          ) : (
-            <div style={previewValue}>{t('tool_confirm.plugin_none')}</div>
-          )}
-
-          <div style={previewLabel}>{t('tool_confirm.field_providers')}</div>
-          <div style={previewValue}>
-            {pluginArgs.providers && pluginArgs.providers.length > 0
-              ? pluginArgs.providers.map((p) => p.id).join('、')
-              : t('tool_confirm.plugin_none')}
-          </div>
-        </div>
-      ) : isInstallPlugin ? (
-        <div style={{ marginBottom: 10 }}>
-          <div style={previewLabel}>{tool}</div>
-          <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(args, null, 2)}</pre>
-        </div>
-      ) : (
-        argsText && (
-          <details open={inline} style={{ marginBottom: 10 }}>
-            <summary style={{ cursor: 'pointer', color: 'var(--panel-text-tertiary)', fontSize: 12 }}>
-              {t(tool === 'run_command' ? 'tool_confirm.command_details' : 'tool_confirm.operation_details')}
-            </summary>
-            <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', maxHeight: 180, marginTop: 6 }}>{`${tool}\n\n${argsText}`}</pre>
-          </details>
-        )
-      )}
-
-      {!inline && <div
-        style={{
-          height: 3,
-          borderRadius: 2,
-          background: 'var(--panel-bg-active)',
-          overflow: 'hidden',
-          marginBottom: 10,
-        }}
-      >
+      {!inline && (
         <div
           style={{
-            height: '100%',
-            width: `${(Math.max(remaining, 0) / COUNTDOWN_SECONDS) * 100}%`,
-            background: accent,
-            transition: 'width 1s linear',
+            height: 1.5,
+            borderRadius: 2,
+            background: 'var(--panel-bg-active)',
+            overflow: 'hidden',
+            marginBottom: 10,
           }}
-        />
-      </div>}
+        >
+          <div
+            style={{
+              height: '100%',
+              width: `${(Math.max(remaining, 0) / COUNTDOWN_SECONDS) * 100}%`,
+              background: accent,
+              opacity: inspecting ? 0.45 : riskLevel !== 'high' ? 0.62 : 1,
+              transition: 'width 1s linear, opacity 0.2s ease',
+            }}
+          />
+        </div>
+      )}
 
       {submissionError && <div role="alert" style={{ color: 'var(--panel-danger)', marginBottom: 8 }}>{submissionError}</div>}
-      <div style={{ display: 'flex', gap: 8 }}>
+      <div className="consent-actions">
         <button
           type="button"
-          style={{ ...buttonBase, background: 'transparent', color: 'var(--panel-text)' }}
           onClick={() => respond('deny')}
         >
           {t('tool_confirm.deny')}{inline && <kbd style={kbdStyle}>Alt+N</kbd>}
         </button>
         <button
           type="button"
-          style={{ ...buttonBase, background: 'var(--panel-bg-active)', color: 'var(--panel-text)' }}
+          className="consent-once"
           onClick={() => respond('allow_once')}
         >
           {onceLabel}{inline && <kbd style={kbdStyle}>Alt+Y</kbd>}
         </button>
         {allowRepeat && <button
           type="button"
-          style={{ ...buttonBase, background: 'var(--panel-selected-bg)', color: 'var(--panel-selected-text)' }}
           onClick={() => respond('allow_always')}
         >
           {alwaysLabel}{inline && <kbd style={kbdStyle}>Alt+A</kbd>}

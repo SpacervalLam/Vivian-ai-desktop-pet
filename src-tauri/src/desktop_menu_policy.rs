@@ -2,6 +2,7 @@
 use std::time::{Duration, Instant};
 
 pub const REENTER_COOLDOWN: Duration = Duration::from_secs(60);
+pub const QUIET_NOTICE_SETTLE: Duration = Duration::from_millis(1200);
 pub const MENU_SLIDE_DURATION: Duration = Duration::from_millis(220);
 
 /// Physical coordinates work identically on scaled displays and monitors left of zero.
@@ -11,28 +12,60 @@ pub fn menu_slide_x(from: i32, to: i32, elapsed: Duration) -> i32 {
     (f64::from(from) + (f64::from(to) - f64::from(from)) * eased).round() as i32
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuietSideEffects {
+    pub active: bool,
+    pub revision: u64,
+    pub generate_monologue: bool,
+}
+
 #[derive(Default, Clone)]
 pub struct QuietTransitions {
     pub active: bool,
     pub revision: u64,
-    last_entered: Option<Instant>,
+    announced: Option<bool>,
+    last_monologue_entered: Option<Instant>,
 }
 
 impl QuietTransitions {
-    pub fn restored(active: bool) -> Self { Self { active, ..Self::default() } }
+    pub fn restored(active: bool) -> Self {
+        Self { active, revision: 0, announced: Some(active), last_monologue_entered: None }
+    }
 
-    pub fn set(&mut self, active: bool, now: Instant) -> Result<bool, Duration> {
-        if self.active == active { return Ok(false); }
-        if active {
-            if let Some(last) = self.last_entered {
-                let elapsed = now.saturating_duration_since(last);
-                if elapsed < REENTER_COOLDOWN { return Err(REENTER_COOLDOWN - elapsed); }
-            }
-            self.last_entered = Some(now);
-        }
+    /// Toggling Do Not Disturb always succeeds immediately; rapid clicks never fail with an error.
+    /// Returns `true` when the state actually changed.
+    pub fn set(&mut self, active: bool) -> bool {
+        if self.active == active { return false; }
         self.active = active;
         self.revision += 1;
-        Ok(true)
+        true
+    }
+
+    /// Claim debounced background side effects (control notice, memory write, and optional
+    /// inner monologue) once a transition settles at `revision`.
+    ///
+    /// - Superseded revisions or round-trips back to the already announced state produce `None`.
+    /// - Re-entering quiet mode within `REENTER_COOLDOWN` still records the settled transition
+    ///   without repeating the inner-monologue model call.
+    pub fn claim_settled(&mut self, revision: u64, now: Instant) -> Option<QuietSideEffects> {
+        if self.revision != revision || self.announced == Some(self.active) {
+            return None;
+        }
+        self.announced = Some(self.active);
+        let generate_monologue = if self.active {
+            let cooled_down = self.last_monologue_entered.is_none_or(|last| {
+                now.saturating_duration_since(last) >= REENTER_COOLDOWN
+            });
+            if cooled_down {
+                self.last_monologue_entered = Some(now);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        Some(QuietSideEffects { active: self.active, revision, generate_monologue })
     }
 }
 
@@ -179,19 +212,62 @@ mod tests {
         }
     }
     #[test]
-    fn rapid_toggles_cannot_repeat_model_calls_but_exit_is_always_available() {
+    fn rapid_toggles_always_succeed_without_repeating_model_calls() {
         let start = Instant::now();
-        let mut state = QuietTransitions::default();
-        assert_eq!(state.set(true, start), Ok(true));
-        for _ in 0..100 { assert_eq!(state.set(true, start), Ok(false)); }
-        assert_eq!(state.set(false, start), Ok(true));
-        for n in 1..60 {
-            assert!(state.set(true, start + Duration::from_secs(n)).is_err());
+        let mut state = QuietTransitions::restored(false);
+        assert!(state.set(true));
+        for _ in 0..100 { assert!(!state.set(true)); }
+        assert_eq!(state.claim_settled(state.revision, start), Some(QuietSideEffects {
+            active: true, revision: 1, generate_monologue: true,
+        }));
+        assert!(state.set(false));
+        assert_eq!(state.claim_settled(state.revision, start + Duration::from_secs(1)), Some(QuietSideEffects {
+            active: false, revision: 2, generate_monologue: false,
+        }));
+        // Rapidly toggling back on within cooldown succeeds immediately but skips model call.
+        for n in 2..60 {
+            assert!(state.set(true));
+            assert!(state.active);
+            let on_rev = state.revision;
+            assert_eq!(state.claim_settled(on_rev, start + Duration::from_secs(n)), Some(QuietSideEffects {
+                active: true, revision: on_rev, generate_monologue: false,
+            }));
+            assert!(state.set(false));
             assert!(!state.active);
+            let off_rev = state.revision;
+            assert_eq!(state.claim_settled(off_rev, start + Duration::from_secs(n)), Some(QuietSideEffects {
+                active: false, revision: off_rev, generate_monologue: false,
+            }));
         }
-        assert_eq!(state.set(true, start + REENTER_COOLDOWN), Ok(true));
-        assert_eq!(state.set(false, start + REENTER_COOLDOWN), Ok(true));
-        assert_eq!(state.revision, 4);
+        assert!(state.set(true));
+        let final_on = state.revision;
+        assert_eq!(state.claim_settled(final_on, start + REENTER_COOLDOWN), Some(QuietSideEffects {
+            active: true, revision: final_on, generate_monologue: true,
+        }));
+        assert!(state.set(false));
+        let final_off = state.revision;
+        assert_eq!(state.claim_settled(final_off, start + REENTER_COOLDOWN), Some(QuietSideEffects {
+            active: false, revision: final_off, generate_monologue: false,
+        }));
+    }
+
+    #[test]
+    fn unsettled_rapid_round_trip_suppresses_control_notice_and_model_calls() {
+        let start = Instant::now();
+        let mut state = QuietTransitions::restored(false);
+        assert!(state.set(true));
+        let rev_on = state.revision;
+        assert!(state.set(false));
+        let rev_off = state.revision;
+        // Superseded entry does nothing; settling back to already-announced `false` does nothing.
+        assert_eq!(state.claim_settled(rev_on, start + QUIET_NOTICE_SETTLE), None);
+        assert_eq!(state.claim_settled(rev_off, start + QUIET_NOTICE_SETTLE), None);
+        // Subsequent genuine entry still gets its monologue because none was consumed.
+        assert!(state.set(true));
+        let rev_on_again = state.revision;
+        assert_eq!(state.claim_settled(rev_on_again, start + Duration::from_secs(2)), Some(QuietSideEffects {
+            active: true, revision: rev_on_again, generate_monologue: true,
+        }));
     }
 
     #[test]
@@ -200,9 +276,16 @@ mod tests {
         let mut state = QuietTransitions::restored(true);
         assert!(state.active);
         assert_eq!(state.revision, 0);
-        assert_eq!(state.set(true, now), Ok(false));
-        assert_eq!(state.set(false, now), Ok(true));
-        assert_eq!(state.set(true, now), Ok(true));
+        assert!(!state.set(true));
+        assert_eq!(state.claim_settled(0, now), None);
+        assert!(state.set(false));
+        assert_eq!(state.claim_settled(1, now), Some(QuietSideEffects {
+            active: false, revision: 1, generate_monologue: false,
+        }));
+        assert!(state.set(true));
+        assert_eq!(state.claim_settled(2, now), Some(QuietSideEffects {
+            active: true, revision: 2, generate_monologue: true,
+        }));
         assert!(!QuietTransitions::restored(false).active);
     }
     #[test]

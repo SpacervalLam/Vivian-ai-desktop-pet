@@ -1213,18 +1213,22 @@
     bottom: 62px;
     transform: translate(-50%, 8px);
     padding: 8px 15px;
-    border-radius: 999px;
-    background: var(--ink);
-    color: #fffdf9;
+    border-radius: 20px;
+    background: linear-gradient(128deg, #ffffff70, transparent 42%, #acbfe529), rgba(246,249,255,.8);
+    backdrop-filter: blur(24px) saturate(145%);
+    color: #26324b;
+    border: 1px solid #b2c0dd5c;
+    overflow-wrap: anywhere;
     font-size: 12px;
     line-height: 1.4;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.18s ease, transform 0.18s ease;
     z-index: 40;
+    width: max-content;
     max-width: min(460px, calc(100% - 48px));
     text-align: center;
-    box-shadow: 0 6px 20px rgba(43, 38, 33, 0.18);
+    box-shadow: 0 8px 21px -5px #17294830, inset 1px 1px 2px white, inset -1px -2px 4px #d2dfff82;
   }
 
   .toast.show {
@@ -1239,8 +1243,12 @@
   }
 
   .toast.warn {
-    background: var(--danger);
+    color: #a52d42;
+    border-color: #c643593d;
+    background-color: rgba(255, 243, 245, .9);
   }
+  @media (prefers-reduced-transparency: reduce) { .toast { background: #f8faff; } }
+  @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
 
   @media (prefers-reduced-motion: reduce) {
     .view { animation: none; }

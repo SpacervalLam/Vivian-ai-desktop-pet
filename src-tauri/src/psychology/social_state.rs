@@ -161,12 +161,15 @@ impl SocialStateEngine {
         ) = social_prompt_labels(lang_norm);
 
         let score_to_desc = |intimacy: f64, trust: f64| -> &str {
-            if intimacy < 0.1 && trust < 0.2 { barely_known }
-            else if intimacy < 0.3 && trust < 0.4 { barely_known }
-            else if intimacy < 0.5 && trust < 0.6 { casual_friends }
-            else if intimacy < 0.7 && trust < 0.8 { good_friends }
-            else if intimacy < 0.9 { close_bond }
-            else { intimate }
+            relationship_tier_desc(
+                intimacy,
+                trust,
+                barely_known,
+                casual_friends,
+                good_friends,
+                close_bond,
+                intimate,
+            )
         };
 
         let ab = self.get_pair(a_id, b_id);
@@ -215,12 +218,15 @@ impl SocialStateEngine {
         ) = social_prompt_labels(lang_norm);
 
         let score_to_desc = |intimacy: f64, trust: f64| -> &str {
-            if intimacy < 0.1 && trust < 0.2 { barely_known }
-            else if intimacy < 0.3 && trust < 0.4 { barely_known }
-            else if intimacy < 0.5 && trust < 0.6 { casual_friends }
-            else if intimacy < 0.7 && trust < 0.8 { good_friends }
-            else if intimacy < 0.9 { close_bond }
-            else { intimate }
+            relationship_tier_desc(
+                intimacy,
+                trust,
+                barely_known,
+                casual_friends,
+                good_friends,
+                close_bond,
+                intimate,
+            )
         };
 
         let mut lines = vec![
@@ -243,6 +249,31 @@ impl SocialStateEngine {
             lines.push(format!("{} ↔ {}: {}", you_label, peer_name, pair_desc));
         }
         Some(lines.join("\n"))
+    }
+}
+
+/// 按加权综合分将 (intimacy, trust) 映射到平滑递增的关系自然语言档位，
+/// 消除旧 `&&` 阶梯中 `intimacy=0.15, trust=0.85` 直接跳到 `close_bond` 的越档畸变。
+fn relationship_tier_desc<'a>(
+    intimacy: f64,
+    trust: f64,
+    barely_known: &'a str,
+    casual_friends: &'a str,
+    good_friends: &'a str,
+    close_bond: &'a str,
+    intimate: &'a str,
+) -> &'a str {
+    let composite = intimacy.clamp(0.0, 1.0) * 0.60 + trust.clamp(0.0, 1.0) * 0.40;
+    if composite < 0.25 {
+        barely_known
+    } else if composite < 0.45 {
+        casual_friends
+    } else if composite < 0.65 {
+        good_friends
+    } else if composite < 0.82 {
+        close_bond
+    } else {
+        intimate
     }
 }
 
@@ -390,5 +421,20 @@ mod tests {
         assert!(sentiment_from_signal_text("友好亲近") > 0.0);
         assert!(sentiment_from_signal_text("冷漠冲突") < 0.0);
         assert!(sentiment_from_signal_text("neutral").abs() < 0.001);
+    }
+
+    #[test]
+    fn test_relationship_tier_desc_no_false_jump_on_skewed_scores() {
+        // intimacy=0.15, trust=0.85 → composite=0.43，应为普通朋友而非直接跳级到关系亲密
+        let desc = relationship_tier_desc(0.15, 0.85, "刚认识", "普通朋友", "好朋友", "关系亲密", "彼此深交");
+        assert_eq!(desc, "普通朋友");
+        assert_eq!(
+            relationship_tier_desc(0.05, 0.15, "刚认识", "普通朋友", "好朋友", "关系亲密", "彼此深交"),
+            "刚认识"
+        );
+        assert_eq!(
+            relationship_tier_desc(0.90, 0.88, "刚认识", "普通朋友", "好朋友", "关系亲密", "彼此深交"),
+            "彼此深交"
+        );
     }
 }

@@ -161,19 +161,15 @@
   .chat-device [data-glass-hovered]:not(:disabled, [aria-disabled="true"], [data-glass-pressed])::after { background: #80808a40; }
 }
 
-/* App controls use flat surfaces. The lock screen, home and system overlays keep glass. */
-.chat-device-screen .phone-app-page :is(.phone-liquid-glass, .phone-app-back, .phone-weather-card, .phone-world-clocks, .phone-app-page-nav, .phone-gallery-top, .phone-gallery-arrow, .phone-gallery-selection-footer) {
+/* Gallery and Clock retain the glass materials defined in PhoneHomeScreen.css. */
+.chat-device-screen .phone-app-page:not(.phone-gallery-page, .phone-clock-page) :is(.phone-liquid-glass, .phone-app-back, .phone-weather-card, .phone-app-page-nav) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
 }
-.chat-device-screen .phone-app-page :is(.phone-liquid-glass, .phone-app-back, .phone-gallery-selection-footer) {
+.chat-device-screen .phone-app-page:not(.phone-gallery-page, .phone-clock-page) :is(.phone-liquid-glass, .phone-app-back) {
   background: var(--photo-surface, var(--ios-surface));
   color: var(--photo-label, var(--ios-label));
   border: none;
 }
 .chat-device-screen .phone-weather-page .phone-weather-card { background: #284868; }
-.chat-device-screen .phone-gallery-page.is-selecting .phone-gallery-top { background: var(--photo-bg); }
-.chat-device-screen .phone-gallery-tabbar button.is-active { background: var(--photo-bg); color: var(--wx-accent); }
-.chat-device-screen .phone-clock-page .phone-app-page-nav { background: var(--photo-bg); }
-.chat-device-screen .phone-gallery-page .phone-gallery-arrow { background: #333; }

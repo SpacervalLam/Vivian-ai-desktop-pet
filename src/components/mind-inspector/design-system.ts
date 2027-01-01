@@ -193,7 +193,7 @@ export const CLAUDE_ACCENT = '#C96442';
 // === 导航项定义 ===
 /** 一级页面；其余键用于兼容已有深链接和跨页跳转。 */
 export type NavKey = 'mind' | 'graph' | 'diary' | 'notebook' | 'planner' | 'code'
-  | 'profile' | 'todo' | 'scheduler' | 'overview' | 'journal';
+  | 'todo' | 'scheduler' | 'overview' | 'journal';
 
 export interface NavItem {
   key: NavKey;

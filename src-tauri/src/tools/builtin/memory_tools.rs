@@ -111,11 +111,12 @@ async fn render_recall_results(
     let serialized: Vec<Value> = filtered
         .into_iter()
         .map(|item| {
+            let orientation = item.metadata["seed_kind"] == "orientation";
             json!({
-                "id": item.id,
+                "id": if orientation { Value::Null } else { json!(item.id) },
                 "content": item.content,
                 "importance": item.importance,
-                "tags": item.tags,
+                "tags": item.tags.iter().filter(|tag| *tag != "orientation" && *tag != "tool_curiosity").cloned().collect::<Vec<_>>(),
                 "timestamp": crate::utils::prompt_time::format_prompt_time(item.timestamp),
                 "record_type": crate::memory::provenance::recall_label(&item.metadata),
                 "attribution": crate::memory::provenance::attribution(&item.metadata),

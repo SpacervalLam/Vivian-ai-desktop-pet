@@ -609,6 +609,16 @@ impl UserModelManager {
         self.inner.read()
     }
 
+    /// 清空全部用户认知模型（内存与落盘文件）
+    pub fn clear_all(&self) -> std::io::Result<()> {
+        let _lock = self.save_lock.lock();
+        *self.inner.write() = UserModel::empty();
+        if self.store_path.exists() {
+            std::fs::remove_file(&self.store_path)?;
+        }
+        Ok(())
+    }
+
     /// 为 prompt 格式化 User Model 段落
     pub fn format_for_prompt(&self, lang: &str) -> Option<String> {
         self.inner.read().format_for_prompt(lang)
@@ -639,7 +649,11 @@ impl UserModelManager {
         for evidence in detect_strong_evidence(input) {
             let scope = if evidence.scope.is_empty() { scope } else { &evidence.scope };
             if evidence.is_contradiction {
-                self.apply_contradicting_evidence(&evidence.key, scope, message_id, evidence.strength);
+                if evidence.key == "contradiction_signal" {
+                    self.apply_contradiction_signal(input, scope, message_id, evidence.strength);
+                } else {
+                    self.apply_contradicting_evidence(&evidence.key, scope, message_id, evidence.strength);
+                }
             } else {
                 self.apply_strong_evidence_at(evidence.category, &evidence.key, &evidence.value,
                     scope, message_id, evidence.strength, observed_at);
@@ -761,6 +775,56 @@ impl UserModelManager {
             if !trait_.evidence_ids.contains(&memory_id.to_string()) {
                 trait_.evidence_ids.push(memory_id.to_string());
             }
+            if trait_.contradiction_count >= 2 {
+                trait_.lifecycle = TraitLifecycle::Contradicted;
+            }
+            model.updated_at = now;
+            drop(model);
+            self.save_inner();
+        }
+    }
+
+    /// 处理泛化反驳信号（如“其实不是”“你理解错了”）：
+    /// 优先命中内容与用户原话重叠的活跃特征；否则温和衰减同作用域下最近更新的一条活跃特征，
+    /// 避免旧路径查找不存在的 `key == "contradiction_signal"` 而恒空转。
+    fn apply_contradiction_signal(&self, input: &str, scope: &str, memory_id: &str, strength: f64) {
+        if !independent_evidence_id(memory_id) {
+            return;
+        }
+        let mut model = self.inner.write();
+        let now = crate::memory::types::current_timestamp();
+        let input_lower = input.to_lowercase();
+
+        let target_idx = model
+            .traits
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                matches!(t.lifecycle, TraitLifecycle::Active | TraitLifecycle::Stable)
+                    && same_scope(&t.scope, scope)
+                    && !t.evidence_ids.iter().any(|id| id == memory_id)
+            })
+            .max_by(|(_, a), (_, b)| {
+                let a_hit = !a.value.is_empty() && input_lower.contains(&a.value.to_lowercase());
+                let b_hit = !b.value.is_empty() && input_lower.contains(&b.value.to_lowercase());
+                a_hit
+                    .cmp(&b_hit)
+                    .then_with(|| a.updated_at.partial_cmp(&b.updated_at).unwrap_or(std::cmp::Ordering::Equal))
+            })
+            .map(|(i, _)| i);
+
+        if let Some(idx) = target_idx {
+            let trait_ = &mut model.traits[idx];
+            // 泛化反驳无精确目标 key 时衰减更克制（0.3x），避免误伤长期稳定特质
+            let factor = if !trait_.value.is_empty() && input_lower.contains(&trait_.value.to_lowercase()) {
+                0.5
+            } else {
+                0.3
+            };
+            trait_.confidence = (trait_.confidence - strength * factor).max(0.0);
+            trait_.contradiction_count += 1;
+            trait_.updated_at = now;
+            trait_.evidence_ids.push(memory_id.to_string());
             if trait_.contradiction_count >= 2 {
                 trait_.lifecycle = TraitLifecycle::Contradicted;
             }
@@ -1807,5 +1871,26 @@ mod tests {
         assert!(t.confidence > 0.8); // 强化上浮
         assert!(t.confidence <= 0.95);
         assert!((t.created_at - now).abs() < 0.01); // created_at 保留首次
+    }
+
+    #[test]
+    fn test_contradiction_signal_attenuates_recent_active_trait() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = UserModelManager {
+            inner: RwLock::new(UserModel::empty()),
+            save_lock: Mutex::new(()),
+            store_path: dir.path().join("user_model.json"),
+            char_id: "test".into(),
+        };
+        mgr.observe_user_message_at("我喜欢直接一点的回答", "msg-1", "", 1000.0);
+        let before_conf = mgr.read().traits[0].confidence;
+        mgr.observe_user_message_at("其实不是，你理解错了", "msg-2", "", 1100.0);
+        let after = mgr.read();
+        assert!(
+            after.traits[0].confidence < before_conf,
+            "泛化反驳信号必须衰减最近活跃特征置信度: {before_conf} -> {}",
+            after.traits[0].confidence
+        );
+        assert_eq!(after.traits[0].contradiction_count, 1);
     }
 }

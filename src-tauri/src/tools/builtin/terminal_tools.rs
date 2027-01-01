@@ -1383,18 +1383,26 @@ async fn run_command_in_handle(handle: Arc<TermHandle>, ctx: &ToolUseContext, co
         let display = if out.trim().is_empty() {
             format!("命令退出码 {code}（无输出）")
         } else {
-            out.clone()
+            format!("命令退出码 {code}")
         };
-        ToolResult::standard_success(
-            &display,
-            Some(json!({
-                "terminal_id": handle.id, "output": out, "process_alive": alive,
-                "sandboxed": handle.proc.sandboxed(), "policy_epoch": ctx.policy_epoch,
-                "capabilities": crate::tools::sandbox_env::capabilities(!handle.proc.sandboxed()),
-                "command_completed": true, "exit_code": code, "success": code == 0, "truncated": truncated,
-                "dropped_chars": dropped_chars,
-            })),
-        )
+        let mut payload = json!({
+            "terminal_id": handle.id,
+            "output": out,
+            "process_alive": alive,
+            "sandboxed": handle.proc.sandboxed(),
+            "policy_epoch": ctx.policy_epoch,
+            "exit_code": code,
+            "success": code == 0,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if truncated {
+                obj.insert("truncated".into(), json!(true));
+            }
+            if dropped_chars > 0 {
+                obj.insert("dropped_chars".into(), json!(dropped_chars));
+            }
+        }
+        ToolResult::standard_success(&display, Some(payload))
 
 }
 
@@ -1429,8 +1437,11 @@ pub(crate) async fn execute_process(ctx: &ToolUseContext, args: &Value, progress
                 data.insert("retained_output_chars".into(), json!(retained.chars().count()));
             }
         }
-        data.insert("stdout".into(), data.get("output").cloned().unwrap_or(json!("")));
-        data.insert("command".into(), json!(command));
+        // One-shot worker is terminated immediately on drop; omit ephemeral handle fields,
+        // command echo, and duplicate stdout so LLM context stays compact.
+        data.remove("terminal_id");
+        data.remove("process_alive");
+        data.remove("policy_epoch");
     }
     drop(worker);
     result

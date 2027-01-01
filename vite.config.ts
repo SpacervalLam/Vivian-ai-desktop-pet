@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin, type ResolvedConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { resolve, join, dirname, basename, relative } from "node:path";
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { resolve, join, dirname } from "node:path";
+import { cpSync, existsSync, mkdirSync } from "node:fs";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -10,38 +10,18 @@ interface KeepEntry {
   required?: boolean;
   /** public 下的相对路径，可以是文件或目录。 */
   path: string;
-  /**
-   * 文件名过滤器，仅对目录生效。
-   *
-   * 桌宠的素材目录里同时躺着运行时雪碧图和制图中间产物（逐帧原图、制图源），
-   * 前者要进包、后者全仓零引用，只能按文件名区分。
-   */
-  match?: RegExp;
 }
 
 function copyPublicAssets(): Plugin {
   let config: ResolvedConfig;
   const KEEP: KeepEntry[] = [
-    // Only individual runtime stickers; no source art or preview sheets in the bundle.
-    { path: "stickers", match: /-v2\.webp$/ },
+    // Character stickers ship exclusively in their owning packages.
     { path: "fonts" },
     { path: "wallpapers/riverside-original-enhanced.webp", required: true },
     { path: "wallpapers/manhattan-dusk.webp", required: true },
     { path: "icons" },
     { path: "favicon.ico" },
   ];
-
-  /** 统计目录下命中过滤器的文件数，用于确认过滤器没有把整个目录筛空。 */
-  const countMatched = (dir: string, match: RegExp, skipped: (path: string) => boolean): number => {
-    let total = 0;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name);
-      if (skipped(full)) continue;
-      if (entry.isDirectory()) total += countMatched(full, match, skipped);
-      else if (match.test(entry.name)) total += 1;
-    }
-    return total;
-  };
 
   return {
     name: "copy-public-assets",
@@ -53,7 +33,6 @@ function copyPublicAssets(): Plugin {
       const publicDir = config.publicDir;
       const outDir = resolve(config.root, config.build.outDir);
       const missing: string[] = [];
-      const empty: string[] = [];
       for (const entry of KEEP) {
         const src = join(publicDir, entry.path);
         if (!existsSync(src)) {
@@ -61,38 +40,15 @@ function copyPublicAssets(): Plugin {
           missing.push(entry.path);
           continue;
         }
-        // 制图源目录（如 chibi/walk/source）里躺着同名图集的生成中间产物，
-        // 只看文件名的话会连它们一起打包，得按目录段排除。
-        const skipped = (candidate: string) =>
-          relative(src, candidate).split(/[\\/]/).includes("source");
-        if (entry.match && statSync(src).isDirectory() && countMatched(src, entry.match, skipped) === 0) {
-          empty.push(`${entry.path} (${entry.match})`);
-          continue;
-        }
         const destination = join(outDir, entry.path);
         mkdirSync(dirname(destination), { recursive: true });
-        cpSync(src, destination, {
-          recursive: true,
-          filter: entry.match
-            ? (source) => {
-                if (skipped(source)) return false;
-                if (statSync(source).isDirectory()) return true;
-                return entry.match!.test(basename(source));
-              }
-            : undefined,
-        });
+        cpSync(src, destination, { recursive: true });
       }
-      console.log(`[copy-public-assets] 已复制明文资源: ${KEEP.length - missing.length - empty.length}/${KEEP.length}`);
+      console.log(`[copy-public-assets] 已复制明文资源: ${KEEP.length - missing.length}/${KEEP.length}`);
       if (missing.length > 0) {
         console.warn(
           `[copy-public-assets] 白名单条目在 public 下不存在，已跳过: ${missing.join(", ")}\n` +
             `  若资源目录已改名或删除，请同步更新 KEEP，否则运行时会静默 404。`,
-        );
-      }
-      if (empty.length > 0) {
-        console.warn(
-          `[copy-public-assets] 白名单过滤器未命中任何文件，已跳过: ${empty.join(", ")}\n` +
-            `  素材命名规则变了却没同步过滤器时，图集会整体缺失且构建零报错。`,
         );
       }
     },

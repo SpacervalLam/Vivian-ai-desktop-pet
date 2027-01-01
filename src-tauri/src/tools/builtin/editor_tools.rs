@@ -27,24 +27,7 @@ pub(crate) fn resolve_path(raw: &str, ctx: &ToolUseContext) -> String {
     ctx.resolve_path(raw)
 }
 
-fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    if bytes.starts_with(b"GIF8") {
-        return Some("image/gif");
-    }
-    if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    if bytes.starts_with(b"BM") {
-        return Some("image/bmp");
-    }
-    None
-}
+use crate::utils::image_mime::local_image_mime as detect_image_mime;
 
 // ============================================================================
 // read_image

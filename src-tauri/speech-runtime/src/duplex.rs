@@ -12,7 +12,7 @@ use std::{
 
 enum Packet {
     Render(u64, Vec<i16>),
-    Capture(u64, Vec<i16>),
+    Capture(u64, Instant, Vec<i16>),
 }
 pub struct Duplex {
     tx: mpsc::SyncSender<Packet>,
@@ -61,6 +61,14 @@ impl Duplex {
         tail_ms: u32,
         consume: impl Fn(&[i16]) + Send + 'static,
     ) -> Result<Self, String> {
+        Self::start_timed(enabled, tail_ms, move |samples, _| consume(samples))
+    }
+
+    pub fn start_timed(
+        enabled: bool,
+        tail_ms: u32,
+        consume: impl Fn(&[i16], Instant) + Send + 'static,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel(128);
         let (ready, status) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
@@ -88,7 +96,7 @@ impl Duplex {
                 while !worker_stop.load(Ordering::SeqCst) {
                     match rx.recv_timeout(Duration::from_millis(20)) {
                         Ok(Packet::Render(at, samples)) => reference.append(at, samples),
-                        Ok(Packet::Capture(at, samples)) => {
+                        Ok(Packet::Capture(at, captured, samples)) => {
                             let mut output = [0; 320];
                             if samples.len() != 320 {
                                 continue;
@@ -100,9 +108,9 @@ impl Duplex {
                                 {
                                     continue;
                                 }
-                                consume(&output);
+                                consume(&output, captured);
                             } else {
-                                consume(&samples);
+                                consume(&samples, captured);
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -142,7 +150,7 @@ impl Duplex {
     pub fn capture(&self, samples: Vec<i16>, captured: Instant) {
         if self
             .tx
-            .try_send(Packet::Capture(self.at(captured), samples))
+            .try_send(Packet::Capture(self.at(captured), captured, samples))
             .is_err()
         {
             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -165,6 +173,21 @@ impl Drop for Duplex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_timestamp_survives_the_worker_with_and_without_echo_cancellation() {
+        for enabled in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let duplex = Duplex::start_timed(enabled, 100, move |_, captured| {
+                tx.send(captured).unwrap();
+            }).unwrap();
+            let captured = Instant::now();
+            duplex.render(vec![0; 320], captured);
+            duplex.capture(vec![1; 320], captured);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), captured);
+        }
+    }
+
     #[test]
     fn missing_reference_is_zero_and_history_is_bounded() {
         let mut reference = Reference {

@@ -270,19 +270,59 @@ impl PersonaEvolution {
     }
 
     /// Deletion/correction invalidates derived claims and removes copied source quotes.
-    /// Missing evidence is conservative: fall back to the seed, not a fabricated biography.
+    /// Missing evidence is conservative: prune invalidated evidence items, recompute independent
+    /// support, and keep an interpretation only while its surviving evidence still satisfies
+    /// its activation requirement (avoiding full amnesia when 1 of 3+ days is removed).
     pub fn reconcile(&mut self, valid: impl Fn(&GrowthEvidence) -> bool, now: f64) -> bool {
-        let before = (self.entries.len(), self.candidates.len(), self.history.len(), self.example_overrides.len(), self.example_history.len());
-        // Withdraw the whole interpretation on source edits, including copied reason text.
-        // Re-deriving it from surviving evidence is safer than retaining a stale explanation.
-        self.entries.retain(|e| e.evidence.is_empty() || e.evidence.iter().all(&valid));
-        self.history.retain(|e| e.evidence.is_empty() || e.evidence.iter().all(&valid));
-        self.candidates.retain(|c| c.evidence.is_empty() || c.evidence.iter().all(&valid));
+        let before = (
+            self.entries.len(),
+            self.entries.iter().map(|e| e.evidence.len()).sum::<usize>(),
+            self.candidates.len(),
+            self.candidates.iter().map(|c| c.evidence.len()).sum::<usize>(),
+            self.history.len(),
+            self.history.iter().map(|e| e.evidence.len()).sum::<usize>(),
+            self.example_overrides.len(),
+            self.example_history.len(),
+        );
+        self.entries.retain_mut(|e| {
+            if e.evidence.is_empty() {
+                return true;
+            }
+            e.evidence.retain(&valid);
+            e.support = independent_support(&e.evidence);
+            !e.evidence.is_empty() && e.active()
+        });
+        self.history.retain_mut(|e| {
+            if e.evidence.is_empty() {
+                return true;
+            }
+            e.evidence.retain(&valid);
+            e.support = independent_support(&e.evidence);
+            !e.evidence.is_empty() && e.active()
+        });
+        self.candidates.retain_mut(|c| {
+            if c.evidence.is_empty() {
+                return true;
+            }
+            c.evidence.retain(&valid);
+            c.support = independent_support(&c.evidence);
+            !c.evidence.is_empty()
+        });
         let learned = self.learned();
         self.example_overrides.retain(|o| o.understanding.is_none() || o.applies(&learned));
         self.example_history.retain(|o| o.understanding.as_ref().is_none_or(|text|
             self.entries.iter().chain(&self.history).any(|entry| entry.scope == o.scope && &entry.text == text)));
-        let changed = before != (self.entries.len(), self.candidates.len(), self.history.len(), self.example_overrides.len(), self.example_history.len());
+        let after = (
+            self.entries.len(),
+            self.entries.iter().map(|e| e.evidence.len()).sum::<usize>(),
+            self.candidates.len(),
+            self.candidates.iter().map(|c| c.evidence.len()).sum::<usize>(),
+            self.history.len(),
+            self.history.iter().map(|e| e.evidence.len()).sum::<usize>(),
+            self.example_overrides.len(),
+            self.example_history.len(),
+        );
+        let changed = before != after;
         if changed { self.touch(now); }
         changed
     }
@@ -583,5 +623,21 @@ mod tests {
         assert!(add(&mut ev, "e", 4.0, "user correction", true));
         assert_eq!(ev.entries[0].text, "user correction");
         assert_eq!(ev.history.len(), 2);
+    }
+
+    #[test]
+    fn reconcile_retains_entry_with_two_surviving_independent_days() {
+        let mut ev = PersonaEvolution::empty();
+        // 构造一条拥有 3 天独立证据的成长记录
+        add(&mut ev, "a", 1.0, "listen", false);
+        add(&mut ev, "b", 2.0, "listen", false);
+        assert_eq!(ev.entries.len(), 1);
+        ev.entries[0].evidence.push(evidence("c", 3.0));
+        ev.entries[0].support = 3;
+        // 删除第 1 天的记忆 a 后，仍剩 b/c 两天独立证据，应平滑保留并剥离 a
+        assert!(ev.reconcile(|e| e.memory_id != "a", 300000.0));
+        assert_eq!(ev.entries.len(), 1);
+        assert_eq!(ev.entries[0].support, 2);
+        assert!(ev.entries[0].evidence.iter().all(|e| e.memory_id != "a"));
     }
 }

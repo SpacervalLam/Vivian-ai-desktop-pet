@@ -17,8 +17,20 @@ impl Default for AiTaskType {
     }
 }
 
+/// Identity returned by the actual history write, never accepted from a model.
+#[derive(Debug, Clone)]
+pub struct EntryReceipt {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub character_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiResponse {
+    #[serde(skip)]
+    pub user_entry: Option<EntryReceipt>,
+    #[serde(skip)]
+    pub assistant_entry: Option<EntryReceipt>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticker: Option<crate::stickers::StickerRef>,
@@ -91,6 +103,8 @@ impl AiResponse {
             user_emotion: String::new(),
             response_mode: "speak".to_string(),
             voice_message: false,
+            user_entry: None,
+            assistant_entry: None,
         }
     }
 
@@ -109,6 +123,8 @@ impl AiResponse {
             user_emotion: String::new(),
             response_mode: "speak".to_string(),
             voice_message: false,
+            user_entry: None,
+            assistant_entry: None,
         }
     }
 }

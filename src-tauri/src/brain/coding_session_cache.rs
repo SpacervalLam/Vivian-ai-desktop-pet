@@ -114,6 +114,28 @@ impl<T: Clone> Catalog<T> {
     pub fn contains_key(&self, id: &str) -> bool {
         self.slots.contains_key(id)
     }
+    /// Update metadata on all cached heads and already-loaded values without hydrating
+    /// cold sessions from disk. Only loaded sessions whose value changed are marked dirty.
+    pub fn update_all(&mut self, mut f: impl FnMut(&mut T) -> bool) -> usize {
+        let mut changed = 0usize;
+        for (id, slot) in &mut self.slots {
+            let mut slot_changed = false;
+            if let Some(Some(value)) = slot.value.get_mut() {
+                if f(value) {
+                    slot.head = (self.summarize)(value);
+                    self.revision += 1;
+                    self.dirty.insert(id.clone(), self.revision);
+                    slot_changed = true;
+                }
+            } else if f(&mut slot.head) {
+                slot_changed = true;
+            }
+            if slot_changed {
+                changed += 1;
+            }
+        }
+        changed
+    }
     pub fn removed(&self) -> Vec<String> {
         self.removed.iter().cloned().collect()
     }
@@ -292,5 +314,32 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         *catalog.get_mut("old").unwrap() = 99;
         assert_eq!(catalog.loaded()[0].1, 99);
+    }
+    #[test]
+    fn update_all_refreshes_heads_and_loaded_values_without_hydrating_cold_entries() {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loads_ref = Arc::clone(&loads);
+        let mut catalog = Catalog::new(
+            vec![("cold".into(), 131_072u64), ("hot".into(), 131_072u64)],
+            move |_| {
+                loads_ref.fetch_add(1, Ordering::SeqCst);
+                Some(131_072)
+            },
+            |v| *v,
+        );
+        assert_eq!(catalog.get("hot"), Some(&131_072));
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        let changed = catalog.update_all(|v| {
+            if *v != 1_048_576 {
+                *v = 1_048_576;
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(changed, 2);
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "cold entry must not be hydrated from disk");
+        assert_eq!(catalog.heads(), vec![("cold".into(), 1_048_576), ("hot".into(), 1_048_576)]);
+        assert_eq!(catalog.pending().loaded, vec![("hot".into(), 1_048_576)]);
     }
 }

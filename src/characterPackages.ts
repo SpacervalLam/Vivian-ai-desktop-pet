@@ -77,6 +77,7 @@ export interface CharacterPackageStatus {
   errors?: string[];
   initialized?: string[];
   initializing?: boolean;
+  pending_cleanup?: { id: string; ticket: string; error: string }[];
 }
 
 function indexPackages(packages: LoadedPackage[]) {

@@ -1,10 +1,17 @@
 // @test-environment live-desktop
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright-core';
-const rows=JSON.parse(await readFile('public/stickers/catalog.json','utf8'));
-const built=await build({stdin:{contents:`import React from 'react';import{createRoot}from'react-dom/client';import Settings from './src/components/stickers/StickerSettings';createRoot(document.getElementById('root')).render(<Settings/>);`,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,jsx:'automatic',format:'iife',plugins:[{name:'settings-fixture',setup(b){
+// The shared core catalog is empty. The installed packs supply the native rows.
+const characters = [{id:'vivian',name:'薇薇安'},{id:'nana',name:'娜娜'},{id:'deepseek',name:'DeepSeek'},{id:'claude',name:'Claude'}];
+const rows = characters.map(({id,name},i) => {
+ const category=i<2?'shy':'comfort';
+ return {id:`${id}_${category}_01`,character_id:id,category,version:'2',label:`${name} · ${category}`,meaning:category,builtin:true};
+});
+const built=await build({stdin:{contents:`import React from 'react';import{createRoot}from'react-dom/client';import Settings from './src/components/stickers/StickerSettings';
+ import {registerCharacters} from './src/characters';
+ registerCharacters(${JSON.stringify(characters)});
+ createRoot(document.getElementById('root')).render(<Settings/>);`,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,jsx:'automatic',format:'iife',plugins:[{name:'settings-fixture',setup(b){
  b.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'native'}));
  b.onLoad({filter:/.*/,namespace:'native'},()=>({contents:`export const invoke=async(command,args)=>{window.calls.push({command,args});if(command==='list_stickers')return{frequency:'occasional',stickers:window.rows};return{};};export const open=async()=> 'C:/fixture/sticker.png';`}));
  b.onResolve({filter:/react-i18next$|\/i18n$/},()=>({path:'translation',namespace:'translation'}));
@@ -22,7 +29,11 @@ try{
  await library.locator('h5').first().waitFor();
  assert.equal(await library.locator('h5').count(),new Set(rows.map(row=>row.category)).size);
  assert.equal((await library.textContent()).includes('薇薇安'),false);assert.equal((await library.textContent()).includes('娜娜'),false);
- assert.equal(await page.locator('select[aria-label$="表情包频率"]').count(),4);
+ assert.equal(await page.locator('select[aria-label$="表情包频率"]').count(),characters.length);
+ await page.getByLabel('娜娜 表情包频率').selectOption('normal');
+ await page.waitForFunction(()=>window.calls.some(c=>c.command==='set_sticker_frequency'));
+ assert.deepEqual(await page.evaluate(()=>window.calls.find(c=>c.command==='set_sticker_frequency').args),{characterId:'nana',frequency:'normal'});
+ assert.equal(await page.getByLabel('薇薇安 表情包频率').inputValue(),'occasional');
  await library.locator('summary').click();
  await library.getByLabel('贴纸类型',{exact:true}).selectOption('comfort');
  await library.getByLabel('贴纸名称',{exact:true}).fill('抱抱');

@@ -23,7 +23,7 @@ test('Zero window.confirm calls remain across ConfigWindow, ConfigTransferSettin
 test('ConfigWindow fixes ttsDrafts multi-character save, incremental diff save, dirty state, and shortcuts', () => {
   const cw = read('src/components/ConfigWindow.tsx');
   assert.match(cw, /diffConfigEntries\(savedConfigRef\.current/);
-  assert.match(cw, /mergedTtsDrafts/);
+  assert.match(cw, /await saveTtsDrafts\(\)/);
   assert.match(cw, /hasUnsavedChanges/);
   assert.match(cw, /closeAfter\?: boolean/);
   assert.match(cw, /key === 's' && !event\.shiftKey/);

@@ -5,12 +5,16 @@
 
 use std::sync::Arc;
 
-use once_cell::sync::Lazy;
+pub use crate::brain::coding_agent::CODING_AGENT;
+use crate::brain::work_model::resolve_context_window;
+use crate::brain::work_sessions::{
+    create_work_session, respond_work_question, sync_all_session_context_windows, sync_session_context_window,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::brain::coding_agent::{
-    CodingAgentService, CodingSession, CodingWorkspace, ExtraWorkspace,
+    CodingSession, CodingWorkspace, ExtraWorkspace,
 };
 use crate::state::AppState;
 
@@ -75,7 +79,7 @@ pub async fn coding_workspace_files(directory: String) -> Result<Vec<String>, St
         let root = std::path::Path::new(&directory);
         if !root.is_dir() { return Err(format!("目录不存在: {directory}")); }
         let mut files = Vec::new();
-        if let Ok(list) = super::git::run_git(&directory, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."]) {
+        if let Ok(list) = crate::utils::git_repository::run_git(&directory, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."]) {
             files.extend(list.split_terminator('\0').filter(|path| {
                 !path.is_empty() && !path.ends_with('/') && !path.starts_with("../")
             }).map(str::to_owned));
@@ -383,27 +387,6 @@ pub async fn rewrite_preview_selection(
     Ok(rewritten)
 }
 
-/// 全局编程智能体服务单例。
-pub static CODING_AGENT: Lazy<Arc<CodingAgentService>> =
-    Lazy::new(|| Arc::new(CodingAgentService::new()));
-
-/// 解析会话的上下文窗口：工作模型显式配置 → 主配置 → 厂商默认窗口。
-pub(crate) fn resolve_context_window(cfg: &crate::config::manager::AppConfig, model_id: Option<&str>) -> u64 {
-    if let Some(mid) = model_id {
-        if let Some(m) = cfg.work_models.iter().find(|m| m.id == mid) {
-            if let Some(w) = m.route.context_window {
-                return w;
-            }
-            return crate::providers::capabilities::default_context_window(&m.route.model);
-        }
-    }
-    if let Some(w) = cfg.ai.context_window {
-        return w;
-    }
-    crate::providers::capabilities::default_context_window(&cfg.ai.model)
-}
-
-/// Effective default without creating directories; shared with the work page.
 #[tauri::command]
 pub fn coding_default_workspace(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let cfg = state.config.read().get_all();
@@ -456,20 +439,6 @@ pub async fn coding_new_session(
     } else { None };
     Ok(create_work_session(&char_id, &working_directory, mode.as_deref().unwrap_or("standard"),
         isolation, &cfg, reasoning_level.as_deref(), permission.as_deref()))
-}
-
-pub(crate) fn create_work_session(char_id: &str, working_directory: &str, mode: &str,
-    isolation: Option<crate::brain::work_workspace::Isolation>, cfg: &crate::config::manager::AppConfig,
-    reasoning_level: Option<&str>, permission: Option<&str>) -> CodingSession {
-    let directory = isolation.as_ref().map(|item| item.directory.clone());
-    let profile = cfg.work_models.iter().find(|entry| Some(&entry.id) == cfg.active_work_model.as_ref());
-    let model = crate::brain::coding_agent::SessionModel {
-        id: profile.map(|entry| entry.id.clone()),
-        level: profile.map(|entry| crate::brain::work_reasoning::Options::for_route(&entry.route)
-            .keep_or_default(reasoning_level.unwrap_or("auto"))).unwrap_or("auto"),
-        context_window: resolve_context_window(cfg, cfg.active_work_model.as_deref()),
-    };
-    CODING_AGENT.create_session_in_workspace(char_id, directory.as_deref().unwrap_or(working_directory), mode, isolation, model, permission)
 }
 
 #[tauri::command]
@@ -599,8 +568,21 @@ pub fn coding_list_available_models(
 
 /// 会话简表（含完整消息，供列表与恢复）。
 #[tauri::command]
-pub fn coding_list_sessions(offset: Option<usize>, limit: Option<usize>, session_id: Option<String>, workspace: Option<String>, query: Option<String>, sidebar: Option<bool>) -> Vec<CodingSession> {
-    if let Some(id) = session_id { return CODING_AGENT.get_session(&id).into_iter().collect(); }
+pub fn coding_list_sessions(
+    state: State<'_, Arc<AppState>>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    session_id: Option<String>,
+    workspace: Option<String>,
+    query: Option<String>,
+    sidebar: Option<bool>,
+) -> Vec<CodingSession> {
+    let cfg = state.config.read().get_all();
+    if let Some(id) = session_id {
+        sync_session_context_window(&cfg, &id);
+        return CODING_AGENT.get_session(&id).into_iter().collect();
+    }
+    sync_all_session_context_windows(&cfg);
     if let Some(query) = query { return CODING_AGENT.search_sessions(&query); }
     if let Some(workspace) = workspace { return CODING_AGENT.list_sessions().into_iter().filter(|s| s.working_directory == workspace).collect(); }
     if sidebar == Some(true) { return CODING_AGENT.list_sessions(); }
@@ -610,9 +592,13 @@ pub fn coding_list_sessions(offset: Option<usize>, limit: Option<usize>, session
 #[tauri::command]
 pub(crate) async fn coding_session_update(state: State<'_, Arc<AppState>>, session_id: String, cursor: Option<String>)
     -> Result<crate::brain::work_session_view::Update<crate::brain::coding_agent::CodingMessage>, String> {
+    let cfg = state.config.read().get_all();
     let confirmation = state.tool_system.confirmation.clone();
-    tauri::async_runtime::spawn_blocking(move || CODING_AGENT.session_update(&session_id, cursor.as_deref(), None, &confirmation, Clone::clone)
-        .and_then(|update| update.ok_or_else(|| "会话不存在".into()))).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_session_context_window(&cfg, &session_id);
+        CODING_AGENT.session_update(&session_id, cursor.as_deref(), None, &confirmation, Clone::clone)
+            .and_then(|update| update.ok_or_else(|| "会话不存在".into()))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -669,6 +655,15 @@ pub fn coding_rename_session(session_id: String, title: String) -> Result<Coding
 /// 取消正在运行的会话任务。
 #[tauri::command]
 pub async fn coding_cancel_session(session_id: String) -> Result<bool, String> {
+    // 用户在工作页手动取消：记录人工活动并停止监工，防止监工自动 resume 用户叫停的会话。
+    let supervisor = crate::brain::work_supervisor::global();
+    supervisor.observe_manual_user_activity(&session_id);
+    supervisor.set_status(
+        &session_id,
+        crate::brain::work_supervisor::WatchStatus::Stopped,
+        Some("canceled_by_user".into()),
+        None,
+    );
     // Persisting cancellation must not block the inspector's UI thread.
     tokio::task::spawn_blocking(move || CODING_AGENT.cancel(&session_id))
         .await.map_err(|error| error.to_string())
@@ -699,8 +694,12 @@ pub fn coding_send_message(
         return Err("模型路由未初始化（请先配置模型）".into());
     }
     let tool_system = state.tool_system.clone();
+    let cfg = state.config.read().get_all();
+    sync_session_context_window(&cfg, &session_id);
+    // 用户在工作页手动发消息：记录人工活动时间戳，让桌宠监工自动让路不抢方向盘。
+    crate::brain::work_supervisor::global().observe_manual_user_activity(&session_id);
     // 单轮 LLM↔工具 循环预算（设置-工具-编程智能体最大轮次，默认 48）
-    let max_rounds = state.config.read().get_all().tools.max_coding_rounds as usize;
+    let max_rounds = cfg.tools.max_coding_rounds as usize;
     CODING_AGENT.send_composer_message(
         app,
         session_id,
@@ -728,8 +727,11 @@ pub async fn coding_input_queue(
     } else { None };
     tokio::task::spawn_blocking(move || {
         if action != "list" {
+            if matches!(action.as_str(), "add" | "add_steering" | "steer" | "edit" | "resume") {
+                crate::brain::work_supervisor::global().observe_manual_user_activity(&session_id);
+            }
             CODING_AGENT.change_input_queue(&session_id, &action, id.as_deref().unwrap_or(""), crate::brain::coding_agent::PendingInput {
-                content: message.unwrap_or_default(), images: images.unwrap_or_default(), file_refs: file_refs.unwrap_or_default(),
+                content: message.unwrap_or_default(), images: images.unwrap_or_default(), file_refs: file_refs.unwrap_or_default(), actor: Some("user".into()),
             })?;
             CODING_AGENT.emit_input_queue(&app, &session_id);
             if let Some((router, tools, rounds)) = routing { CODING_AGENT.dispatch_input_queue(app, &session_id, router, tools, rounds); }
@@ -745,6 +747,7 @@ pub fn coding_resume_session(
     state: State<'_, Arc<AppState>>,
     session_id: String,
 ) -> Result<(), String> {
+    crate::brain::work_supervisor::global().observe_manual_user_activity(&session_id);
     let router = state.model_router.read().clone().ok_or("模型路由未初始化（请先配置模型）")?;
     let max_rounds = state.config.read().get_all().tools.max_coding_rounds as usize;
     CODING_AGENT.resume(app, session_id, router, state.tool_system.clone(), max_rounds)
@@ -801,27 +804,12 @@ pub fn coding_respond_question(
     question_id: u64,
     answer: crate::brain::work_question::WorkQuestionAnswer,
 ) -> Result<(), String> {
-    respond_work_question(app, state.inner(), question_id, answer)
-}
-
-pub(crate) fn respond_work_question(app: AppHandle, state: &AppState, question_id: u64,
-    answer: crate::brain::work_question::WorkQuestionAnswer) -> Result<(), String> {
-    let registry = crate::brain::work_question::global_work_question_registry();
-    let restored = registry.resumed_session(question_id);
-    registry.respond(question_id, answer)?;
-    let _ = app.emit("coding:question_resolved", serde_json::json!({"question_id": question_id}));
-    if let Some(id) = restored {
-        if CODING_AGENT.get_session(&id).is_some_and(|session| session.resume_available) {
-            let router = state.model_router.read().clone().ok_or("回答已保存。请配置模型后继续任务。")?;
-            let rounds = state.config.read().get_all().tools.max_coding_rounds as usize;
-            if let Err(error) = CODING_AGENT.resume(app, id.clone(), router, state.tool_system.clone(), rounds) {
-                if !CODING_AGENT.get_session(&id).is_some_and(|session| session.status == crate::brain::coding_agent::CodingStatus::Running) {
-                    return Err(format!("回答已保存。{error}"));
-                }
-            }
-        }
+    if let Some(sid) = crate::brain::work_question::global_work_question_registry()
+        .session_id_for_question(question_id)
+    {
+        crate::brain::work_supervisor::global().observe_manual_user_activity(&sid);
     }
-    Ok(())
+    respond_work_question(app, state.inner(), question_id, answer)
 }
 
 /// 取当前会话尚未回答的提问（切换会话 / 面板重挂载时用来恢复询问卡片）。
@@ -854,4 +842,73 @@ pub fn coding_memory_save(session_id: String, document: String, content: String,
 pub async fn coding_memory_action(state: State<'_, Arc<AppState>>, session_id: String, action: String) -> Result<String, String> {
     let router = state.model_router.read().clone().ok_or("模型路由未初始化（请先配置模型）")?;
     CODING_AGENT.memory_action(&session_id, &router, &action).await
+}
+
+// ===== 项目级桌宠操控权限（Project Companion ACL） =====
+
+/// 列出所有已配置桌宠操控权限的项目（未列出项目默认对所有桌宠只读可见）。
+#[tauri::command]
+pub fn coding_list_project_permissions() -> Vec<crate::brain::work_project_acl::ProjectAclEntry> {
+    crate::brain::work_project_acl::global().list_all()
+}
+
+/// 为单个项目授予或撤销某只桌宠的操控权（撤销时立即停掉该项目下该桌宠的后台监工）。
+#[tauri::command]
+pub fn coding_set_project_companion_access(
+    app: AppHandle,
+    workspace_path: String,
+    char_id: String,
+    allowed: bool,
+) -> Result<Vec<String>, String> {
+    let path = workspace_path.trim();
+    let cid = char_id.trim();
+    if path.is_empty() || cid.is_empty() {
+        return Err("项目路径和桌宠 ID 不能为空".into());
+    }
+    let acl = crate::brain::work_project_acl::global();
+    if allowed {
+        acl.grant(path, cid, crate::brain::work_project_acl::GrantSource::Manual);
+    } else {
+        acl.revoke(path, cid);
+        crate::brain::work_supervisor::global().revoke_companion_on_project(path, cid);
+    }
+    let controllers = acl.controllers_for(path);
+    let _ = app.emit(
+        "work:project_permissions_changed",
+        serde_json::json!({
+            "workspace_path": path,
+            "workspace_key": crate::brain::coding_agent::workspace_key(path),
+            "controllers": controllers,
+        }),
+    );
+    Ok(controllers)
+}
+
+/// 批量设置某项目的桌宠操控权限列表（空列表表示恢复全员只读）。
+#[tauri::command]
+pub fn coding_set_project_controllers(
+    app: AppHandle,
+    workspace_path: String,
+    char_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let path = workspace_path.trim();
+    if path.is_empty() {
+        return Err("项目路径不能为空".into());
+    }
+    let acl = crate::brain::work_project_acl::global();
+    let before = acl.controllers_for(path);
+    acl.set_controllers(path, char_ids);
+    let after = acl.controllers_for(path);
+    for removed in before.iter().filter(|old| !after.contains(old)) {
+        crate::brain::work_supervisor::global().revoke_companion_on_project(path, removed);
+    }
+    let _ = app.emit(
+        "work:project_permissions_changed",
+        serde_json::json!({
+            "workspace_path": path,
+            "workspace_key": crate::brain::coding_agent::workspace_key(path),
+            "controllers": after,
+        }),
+    );
+    Ok(after)
 }

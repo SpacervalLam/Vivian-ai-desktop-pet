@@ -56,6 +56,17 @@ pub struct GraphEdge {
     pub created_at: f64,
 }
 
+/// 图谱 BFS 扩展方向（独立定义于 graph_store，避免对上层 relational_recall 的耦合）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FanoutDirection {
+    /// 仅沿出边（source → target）扩展
+    Out,
+    /// 仅沿入边（target → source）扩展
+    In,
+    /// 双向扩展
+    Both,
+}
+
 /// 图谱存储数据（持久化到 JSON）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GraphStoreData {
@@ -134,6 +145,15 @@ impl GraphDb {
 
     fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.edges.is_empty()
+    }
+
+    fn clear_all(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch("DELETE FROM graph_nodes; DELETE FROM graph_edges;")
+            .map_err(|e| format!("清空图谱数据库失败: {e}"))?;
+        self.nodes.clear();
+        self.edges.clear();
+        Ok(())
     }
 
     /// 单事务内执行节点/边的行级 upsert/delete。
@@ -216,6 +236,20 @@ pub struct KnowledgeGraph {
 }
 
 impl KnowledgeGraph {
+    /// 清空全部知识图谱实体、边与持久化记录
+    pub fn clear_all(&self) {
+        {
+            let mut data = self.inner.write();
+            *data = GraphStoreData::new();
+        }
+        if let Some(ref db_mutex) = self.db {
+            if let Err(e) = db_mutex.lock().clear_all() {
+                tracing::warn!("[KnowledgeGraph] 清空数据库失败: {e}");
+            }
+        }
+        *self.dirty.write() = false;
+    }
+
     /// 创建新的知识图谱存储
     pub fn new(store_path: PathBuf) -> Self {
         let db_path = store_path.with_extension("db");
@@ -342,6 +376,16 @@ impl KnowledgeGraph {
         timestamp: f64,
     ) -> (usize, usize) {
         let result = super::entity_extract::extract(content);
+        self.ingest_extraction(&result, memory_id, timestamp)
+    }
+
+    /// 将已提取的实体与关系结果写入图谱，返回写入的实体数和边数。
+    pub fn ingest_extraction(
+        &self,
+        result: &super::entity_extract::ExtractionResult,
+        memory_id: &str,
+        timestamp: f64,
+    ) -> (usize, usize) {
 
         let mut entity_count = 0;
         let mut edge_count = 0;
@@ -511,6 +555,27 @@ impl KnowledgeGraph {
         max_depth: usize,
         limit: usize,
     ) -> Vec<FanoutResult> {
+        self.fanout_directed(
+            seeds,
+            relation_types,
+            FanoutDirection::Both,
+            max_depth,
+            limit,
+        )
+    }
+
+    /// 方向感知的图谱 BFS 扩展：
+    /// - `Out`：仅沿 `source == current` 出边扩展（对称关系同时允许反向）；
+    /// - `In`：仅沿 `target == current` 入边扩展（如“谁投资了腾讯”）；
+    /// - `Both`：双向扩展。
+    pub fn fanout_directed(
+        &self,
+        seeds: &[&str],
+        relation_types: &[RelationType],
+        direction: FanoutDirection,
+        max_depth: usize,
+        limit: usize,
+    ) -> Vec<FanoutResult> {
         if seeds.is_empty() {
             return Vec::new();
         }
@@ -538,13 +603,17 @@ impl KnowledgeGraph {
                 break;
             }
 
-            // 查找从 current 出发的所有边
+            // 查找从 current 出发/指向 current 的边
             for edge in &store.edges {
-                // 方向：source → target 或 target → source
-                let (neighbor, _is_outgoing) = if edge.source == current {
-                    (edge.target.clone(), true)
-                } else if edge.target == current {
-                    (edge.source.clone(), false)
+                let symmetric = edge.relation_type.is_symmetric();
+                let neighbor = if edge.source == current
+                    && (symmetric || matches!(direction, FanoutDirection::Out | FanoutDirection::Both))
+                {
+                    edge.target.clone()
+                } else if edge.target == current
+                    && (symmetric || matches!(direction, FanoutDirection::In | FanoutDirection::Both))
+                {
+                    edge.source.clone()
                 } else {
                     continue;
                 };

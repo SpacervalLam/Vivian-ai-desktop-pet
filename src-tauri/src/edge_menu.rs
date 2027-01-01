@@ -51,7 +51,7 @@ fn create_menu(app: &AppHandle) -> Result<(), String> {
         .decorations(false).transparent(true).resizable(false).always_on_top(true)
         .skip_taskbar(true).shadow(false).visible(false).focused(false).build().map_err(|e| e.to_string())?;
     crate::borderless::guard(&menu);
-    crate::commands::window::set_webview_low_memory(&menu, true);
+    crate::webview_lifecycle::set_webview_low_memory(&menu, true);
     if let Err(error) = crate::screen_selection::disable_transitions(&menu) { let _ = menu.destroy(); return Err(error); }
     Ok(())
 }
@@ -253,12 +253,31 @@ pub fn set_chat_close_policy(origin: String) {
     DISMISS_CHAT.store(crate::desktop_menu_policy::dismiss_on_outside_click(&origin), Ordering::Release);
 }
 
-pub async fn open_chat(app: &AppHandle, origin: &str, panel: Option<&str>, character_id: Option<&str>) -> Result<(), String> {
+fn chat_navigation_target(panel: Option<&str>, view: Option<&str>, character: &str) -> (Value, String) {
+    if let Some(panel) = panel {
+        return (
+            json!({"view":"assistant","panel":panel,"character_id":character}),
+            format!("&assistant=1&assistant_character={}&assistant_panel={}", urlencoding::encode(character), urlencoding::encode(panel)),
+        );
+    }
+    if view == Some("private") && !character.is_empty() {
+        return (
+            json!({"view":"private","character_id":character}),
+            format!("&private_char_id={}", urlencoding::encode(character)),
+        );
+    }
+    if view == Some("group") {
+        return (json!({"view":"group"}), "&view_mode=group".into());
+    }
+    (json!({"view":"home"}), String::new())
+}
+
+pub async fn open_chat(app: &AppHandle, origin: &str, panel: Option<&str>, character_id: Option<&str>, view: Option<&str>) -> Result<(), String> {
     let _creation = CREATE_CHAT.lock().await;
     set_chat_close_policy(origin.into());
     let state = app.state::<Arc<AppState>>();
     let character = character_id.map(str::to_string).unwrap_or_else(|| state.active_character_id.read().clone());
-    let navigation = panel.map_or_else(|| json!({"view":"home"}), |panel| json!({"view":"assistant","panel":panel,"character_id":character}));
+    let (navigation, suffix) = chat_navigation_target(panel, view, &character);
     *CHAT_NAV.lock() = navigation.clone();
     CHAT_FROM_MENU.store(origin == "menu_chat" || origin == "menu_tool", Ordering::Release);
     if let Some(window) = app.get_webview_window("chat") {
@@ -271,7 +290,6 @@ pub async fn open_chat(app: &AppHandle, origin: &str, panel: Option<&str>, chara
     let (right, top, width, height, _) = geometry(app)?;
     CHAT_READY.store(false, Ordering::Release);
     let generation = CHAT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let suffix = panel.map(|panel| format!("&assistant=1&assistant_character={}&assistant_panel={}", urlencoding::encode(&character), urlencoding::encode(panel))).unwrap_or_default();
     let window = WebviewWindowBuilder::new(app, "chat", WebviewUrl::App(format!("index.html?view=chat&hidden=1{suffix}").into()))
         .title("聊天").inner_size(width, height).position(right, top)
         .decorations(false).transparent(true).resizable(false).always_on_top(true)
@@ -280,6 +298,7 @@ pub async fn open_chat(app: &AppHandle, origin: &str, panel: Option<&str>, chara
     if let Err(error) = crate::screen_selection::disable_transitions(&window) { let _ = window.destroy(); return Err(error); }
     window.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) && CHAT_GENERATION.load(Ordering::Acquire) == generation {
+            crate::commands::realtime_voice::release_phone_call(None);
             CHAT_READY.store(false, Ordering::Release);
             CHAT_ENTERING.store(false, Ordering::Release);
             CHAT_CLOSING.store(false, Ordering::Release);
@@ -296,7 +315,7 @@ fn fold_menu_when_chat_ready(app: &AppHandle) {
 }
 
 pub fn show_chat(window: &WebviewWindow) -> Result<(), String> {
-    crate::commands::window::thaw_webview(window);
+    crate::webview_lifecycle::thaw_webview(window);
     window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
     // Focus and navigation of an already visible chat never replay its entrance.
     let reopening = CHAT_CLOSING.swap(false, Ordering::AcqRel);
@@ -352,8 +371,8 @@ pub fn close_chat(window: &WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn open_chat_window(app: AppHandle, origin: Option<String>, panel: Option<String>, character_id: Option<String>) -> Result<(), String> {
-    open_chat(&app, origin.as_deref().unwrap_or("chat"), panel.as_deref(), character_id.as_deref()).await
+pub async fn open_chat_window(app: AppHandle, origin: Option<String>, panel: Option<String>, character_id: Option<String>, view: Option<String>) -> Result<(), String> {
+    open_chat(&app, origin.as_deref().unwrap_or("chat"), panel.as_deref(), character_id.as_deref(), view.as_deref()).await
 }
 
 #[cfg(windows)]
@@ -424,7 +443,7 @@ pub async fn open_quick_input(app: AppHandle, character_id: Option<String>, broa
             .title("快捷输入").inner_size(width, height).decorations(false).transparent(true)
             .always_on_top(true).skip_taskbar(true).shadow(false).resizable(false).visible(false).focused(false)
             .build().map_err(|e| e.to_string())?;
-        crate::commands::window::set_webview_low_memory(&created, true);
+        crate::webview_lifecycle::set_webview_low_memory(&created, true);
         created
     };
     crate::borderless::guard(&window);
@@ -461,7 +480,7 @@ pub async fn quick_input_ready(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub fn is_quick_input_foreground(window: WebviewWindow) -> bool {
     if window.label() != "input" { return false; }
-    crate::commands::window::is_window_foreground(&window)
+    crate::webview_lifecycle::is_window_foreground(&window)
 }
 
 #[tauri::command]
@@ -475,6 +494,7 @@ pub fn chat_window_ready(window: WebviewWindow, app: AppHandle) -> Result<(), St
 }
 
 pub fn outside_pointer_down(app: &AppHandle, x: i32, y: i32) {
+    if crate::commands::realtime_voice::phone_in_call() { return; }
     if !DISMISS_CHAT.load(Ordering::Acquire) || crate::commands::desktop_assistant::screen_capture_in_progress() { return; }
     let Some(chat) = app.get_webview_window("chat") else { return; };
     if !chat.is_visible().unwrap_or(false) { return; }
@@ -486,12 +506,13 @@ pub fn outside_pointer_down(app: &AppHandle, x: i32, y: i32) {
     };
     if contains(&chat) { return; }
     if app.get_webview_window("edge_menu").is_some_and(|menu| menu.is_visible().unwrap_or(false) && contains(&menu)) { return; }
+    if app.get_webview_window(crate::webview_lifecycle::MESSAGE_BANNER_LABEL).is_some_and(|banner| banner.is_visible().unwrap_or(false) && contains(&banner)) { return; }
     let _ = chat.destroy();
 }
 
 fn open_office(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("memory") {
-        crate::commands::window::thaw_webview(&window);
+        crate::webview_lifecycle::thaw_webview(&window);
         window.unminimize().map_err(|e| e.to_string())?;
         window.set_fullscreen(true).map_err(|e| e.to_string())?;
         window.show().map_err(|e| e.to_string())?;
@@ -518,7 +539,7 @@ fn edge_menu_action_task(app: AppHandle, action: String, enabled: Option<bool>)
     -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>> {
     Box::pin(async move {
     match action.as_str() {
-        "chat" => open_chat(&app, "menu_chat", None, None).await?,
+        "chat" => open_chat(&app, "menu_chat", None, None, None).await?,
         "office" => { open_office(&app)?; hide_edge_menu(app.clone()); },
         "dnd" => return crate::companion_quiet::set_companion_quiet(app.clone(), app.state(), enabled.unwrap_or(!crate::companion_quiet::active())).await,
         // 侧边栏把避让 / 重力合成一个三态按钮：服务端按当前配置推进到下一态。
@@ -531,7 +552,7 @@ fn edge_menu_action_task(app: AppHandle, action: String, enabled: Option<bool>)
         }
         action => {
             let panel = crate::desktop_menu_policy::menu_panel(action).ok_or("未知快捷入口")?;
-            open_chat(&app, "menu_tool", Some(panel), None).await?;
+            open_chat(&app, "menu_tool", Some(panel), None, None).await?;
         }
     }
     Ok(json!({}))
@@ -547,5 +568,24 @@ mod action_stack_tests {
         }
         let bytes = size(super::edge_menu_action);
         assert!(bytes < 4096, "edge menu command future uses {bytes} bytes before runtime dispatch");
+    }
+
+    #[test]
+    fn chat_navigation_target_supports_private_banner_deep_link() {
+        let (nav, suffix) = super::chat_navigation_target(None, Some("private"), "vivian");
+        assert_eq!(nav, serde_json::json!({"view": "private", "character_id": "vivian"}));
+        assert_eq!(suffix, "&private_char_id=vivian");
+
+        let (nav_empty, suffix_empty) = super::chat_navigation_target(None, Some("private"), "");
+        assert_eq!(nav_empty, serde_json::json!({"view": "home"}));
+        assert_eq!(suffix_empty, "");
+
+        let (nav_default, suffix_default) = super::chat_navigation_target(None, None, "vivian");
+        assert_eq!(nav_default, serde_json::json!({"view": "home"}));
+        assert_eq!(suffix_default, "");
+
+        let (nav_panel, suffix_panel) = super::chat_navigation_target(Some("notes"), Some("private"), "vivian");
+        assert_eq!(nav_panel, serde_json::json!({"view": "assistant", "panel": "notes", "character_id": "vivian"}));
+        assert_eq!(suffix_panel, "&assistant=1&assistant_character=vivian&assistant_panel=notes");
     }
 }

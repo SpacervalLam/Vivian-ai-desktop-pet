@@ -1,3 +1,4 @@
+// @test-requires assets
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { readFile, access } from 'node:fs/promises';

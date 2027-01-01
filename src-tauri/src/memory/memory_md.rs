@@ -559,11 +559,20 @@ fn enforce_char_budget(content: String) -> (usize, String) {
         sections.iter().map(|(_, s)| s.as_str()).collect::<String>()
     );
     if result.chars().count() > MEMORY_MD_MAX_CHARS {
-        // 单节仍超限：保尾部（最新内容），标记截断
+        // 单节仍超限：保尾部（最新内容），精确扣减文件头与截断横幅长度确保严格 <= MEMORY_MD_MAX_CHARS
+        const BANNER: &str = "\n## （更早内容因超长被截断）\n";
         let chars: Vec<char> = result.chars().collect();
-        let keep = MEMORY_MD_MAX_CHARS.saturating_sub(20);
-        let tail: String = chars[chars.len() - keep..].iter().collect();
-        result = format!("{head}\n## （更早内容因超长被截断）\n{tail}");
+        let overhead = head.chars().count() + BANNER.chars().count();
+        let keep = MEMORY_MD_MAX_CHARS.saturating_sub(overhead);
+        let tail: String = if keep == 0 {
+            String::new()
+        } else {
+            chars[chars.len().saturating_sub(keep)..].iter().collect()
+        };
+        result = format!("{head}{BANNER}{tail}");
+        if result.chars().count() > MEMORY_MD_MAX_CHARS {
+            result = result.chars().take(MEMORY_MD_MAX_CHARS).collect();
+        }
         if evicted == 0 {
             evicted = 1;
         }
@@ -632,11 +641,13 @@ fn is_date_header(header: &str) -> bool {
 
 /// 解析 `REPLACE: 原条目 => 新条目`（也接受 `UPDATE:`）。
 fn parse_replace(line: &str) -> Option<(String, String)> {
-    let prefix = line.get(..8)?.to_ascii_uppercase();
-    if !(prefix.starts_with("REPLACE:") || prefix.starts_with("UPDATE:")) {
+    let rest = if line.len() >= 8 && line.as_bytes()[..8].eq_ignore_ascii_case(b"REPLACE:") {
+        line[8..].trim()
+    } else if line.len() >= 7 && line.as_bytes()[..7].eq_ignore_ascii_case(b"UPDATE:") {
+        line[7..].trim()
+    } else {
         return None;
-    }
-    let rest = line.get(8..)?.trim();
+    };
     let (old, new) = rest.split_once("=>")?;
     let (old, new) = (old.trim(), new.trim());
     if old.is_empty() || new.is_empty() {

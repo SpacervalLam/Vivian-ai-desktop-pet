@@ -677,17 +677,23 @@ export default function PhoneHomeScreen({ awake, visible, unread, characterId, p
       if (mounted.current) { setShortcuts(next.shortcuts); setWeather(next.weather ?? null); setCity(next.city ?? ''); setLoaded(true); setError(''); }
     } finally { if (refreshWeather && mounted.current) setWeatherLoading(false); }
   }, []);
+  const photoWidgetVisible = visible && !isLockScreen;
+  const galleryRequest = useRef(0);
   const loadGallery = useCallback(async () => {
+    const request = ++galleryRequest.current;
     setGalleryLoading(true);
     try {
-      setGalleryImages(await invoke<GalleryImageRecord[]>('list_gallery_images'));
+      const images = await invoke<GalleryImageRecord[]>('list_gallery_images');
+      if (request === galleryRequest.current) setGalleryImages(images);
     } catch {
-      setGalleryImages([]);
+      if (request === galleryRequest.current) setGalleryImages([]);
     } finally {
-      setGalleryLoading(false);
+      if (request === galleryRequest.current) setGalleryLoading(false);
     }
   }, []);
-  useEffect(() => { void loadGallery(); }, [loadGallery]);
+  useEffect(() => {
+    if (photoWidgetVisible && !appPage && !galleryRequest.current) void loadGallery();
+  }, [photoWidgetVisible, appPage, loadGallery]);
   useEffect(() => {
     if (!awake || !visible || isLockScreen || appPage || widgetPhotos.length < 2) return;
     const timer = setInterval(() => setPhotoIndex(index => (index + 1) % widgetPhotos.length), 8000);
@@ -1138,7 +1144,7 @@ export default function PhoneHomeScreen({ awake, visible, unread, characterId, p
       </>}
     </>}
     <div className="phone-home-unlocked" hidden={isLockScreen} {...(folder ? { inert: "" } : {})}>
-      <div className={`phone-home-layout${editing ? ' is-editing' : ''}${searching ? ' is-searching' : ''}`}
+      <div className={`phone-home-layout${editing ? ' is-editing' : ''}${searching ? ' is-searching' : ''}${searchResults?.size === 0 ? ' is-empty-search' : ''}`}
         onDragStart={event => event.preventDefault()}>
       <div className="phone-home-widgets">
         <PhoneSmartStack
@@ -1161,7 +1167,7 @@ export default function PhoneHomeScreen({ awake, visible, unread, characterId, p
             void remindersData.refresh();
           }}
         />
-        <div className="phone-widget-cell" hidden={isItemHidden('photo')} data-home-item="photo" draggable={editing} style={{order: orderOf('photo')}}><button type="button" className="phone-photo-widget" onClick={() => setAppPage('photos')} aria-label={label('照片', '写真', 'Photos')}>{widgetPhotos.length > 0 && <img key={widgetPhotos[photoIndex % widgetPhotos.length].id} src={widgetPhotos[photoIndex % widgetPhotos.length].src} alt="" draggable={false} />}</button><span>{label('照片', '写真', 'Photos')}</span></div>
+        <div className="phone-widget-cell" hidden={isItemHidden('photo')} data-home-item="photo" draggable={editing} style={{order: orderOf('photo')}}><button type="button" className="phone-photo-widget" onClick={() => setAppPage('photos')} aria-label={label('照片', '写真', 'Photos')}>{photoWidgetVisible && widgetPhotos.length > 0 && <img key={widgetPhotos[photoIndex % widgetPhotos.length].id} src={widgetPhotos[photoIndex % widgetPhotos.length].src} alt="" draggable={false} />}</button><span>{label('照片', '写真', 'Photos')}</span></div>
       </div>
       <div className="phone-home-apps">
         <div className="phone-app-grid phone-system-apps">

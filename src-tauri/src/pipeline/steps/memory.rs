@@ -28,10 +28,7 @@ const VAGUE_RECALL_THRESHOLD: f64 = 0.55;
 const SPONTANEOUS_RECALL_PROBABILITY: f64 = 0.01;
 
 fn is_authored_context(memory: &crate::memory::MemoryItem) -> bool {
-    memory.id.starts_with("seed_") || matches!(
-        memory.metadata.get("source").and_then(Value::as_str),
-        Some("system_seed" | "environment_preset")
-    )
+    crate::memory::provenance::authored_context(&memory.id, &memory.metadata)
 }
 
 /// 本轮召回的"深度档位"。
@@ -125,12 +122,97 @@ fn previous_recall_preview(state: &PipelineState) -> &[String] {
         .map_or(&[], |preview| preview.memory_ids.as_slice())
 }
 
+fn extract_negation_phrase(text: &str) -> Option<String> {
+    // 中文/日文否定与忌口词直接在原串查找（保证 UTF-8 字节边界安全）
+    for cue in [
+        "不能吃", "不喜欢", "不吃", "不喝", "讨厌", "过敏", "忌口", "不爱", "不想", "不要", "害怕",
+        "嫌い", "苦手", "アレルギー",
+    ] {
+        if let Some(pos) = text.find(cue) {
+            let phrase: String = text[pos..]
+                .chars()
+                .take_while(|c| !matches!(c, '，' | '。' | '！' | '？' | ',' | '.' | '!' | '?' | ';' | '；' | '\n'))
+                .take(12)
+                .collect();
+            let trimmed = phrase.trim();
+            if !trimmed.is_empty() && !trimmed.chars().any(char::is_numeric) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    let lower = text.to_lowercase();
+    for cue in ["don't like", "doesn't like", "allergic", "dislike", "never", "hate"] {
+        if let Some(pos) = lower.find(cue) {
+            let phrase: String = lower[pos..]
+                .chars()
+                .take_while(|c| !matches!(c, ',' | '.' | '!' | '?' | ';' | '\n'))
+                .take(24)
+                .collect();
+            let trimmed = phrase.trim();
+            if !trimmed.is_empty() && !trimmed.chars().any(char::is_numeric) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn recall_hint(memory: &crate::memory::MemoryItem, plain: &str) -> String {
     let topics = memory.description.as_deref().filter(|description| !description.trim().is_empty()).unwrap_or(plain);
-    let words = crate::memory::recall_policy::query_terms(topics).into_iter()
+    let mut words = crate::memory::recall_policy::query_terms(topics).into_iter()
         .filter(|word| word.chars().count() <= 24 && !word.chars().any(char::is_numeric))
         .take(4).collect::<Vec<_>>();
+    // 保留否定/忌口/过敏极性短语，避免闲聊线索把“不吃香菜”退化成“香菜”
+    if let Some(neg) = extract_negation_phrase(topics).or_else(|| extract_negation_phrase(plain)) {
+        if !words.iter().any(|w| w.contains(&neg)) {
+            words.retain(|w| !neg.contains(w.as_str()));
+            words.insert(0, neg);
+            words.truncate(4);
+        }
+    }
     words.join(" / ")
+}
+
+/// 心境一致召回（Mood-Congruent Recall）微调制系数：
+/// 仅在当前情绪效价明显偏离中性（|valence| >= 0.25）且记忆携带情感极性标注时，
+/// 对同极性记忆施加温和加权（1.00 ~ 1.08），让相关性始终主导、情绪只作自然底色偏移。
+fn mood_congruence_factor(memory: &crate::memory::MemoryItem, current_valence: f64) -> f64 {
+    if !current_valence.is_finite() || current_valence.abs() < 0.25 {
+        return 1.0;
+    }
+    let mem_valence = memory
+        .metadata
+        .get("emotion_valence")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            let tag = memory
+                .metadata
+                .get("mood_tag")
+                .or_else(|| memory.metadata.get("user_emotion"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_lowercase());
+            match tag.as_deref() {
+                Some("happy" | "good" | "joy" | "excited" | "warm") => Some(0.7),
+                Some("sad" | "angry" | "anxious" | "tired" | "frustrated" | "lonely") => Some(-0.7),
+                _ => None,
+            }
+        })
+        .or_else(|| {
+            if memory.tags.iter().any(|t| matches!(t.to_lowercase().as_str(), "happy" | "good" | "joy")) {
+                Some(0.6)
+            } else if memory.tags.iter().any(|t| matches!(t.to_lowercase().as_str(), "sad" | "angry" | "anxious" | "tired")) {
+                Some(-0.6)
+            } else {
+                None
+            }
+        });
+    match mem_valence {
+        Some(mv) if mv * current_valence > 0.0 => {
+            1.0 + 0.08 * (mv * current_valence).clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    }
 }
 
 fn permits_spontaneous_recall(state: &PipelineState) -> bool {
@@ -520,10 +602,17 @@ impl MemoryRetrievalStep {
         // 保留：无 metadata 的普通记忆、用户直接对话、自己参与的跨角色对话、自己旁观的记忆。
         // 过滤发生在 MemoryFilter 之前，避免无关记忆挤占基础召回配额。
         let char_id = self.memory.char_id().to_string();
+        // 仍在当前对话历史窗口里的原话不再作为记忆重复出现；滑出窗口后仍可被召回。
+        let history_texts: std::collections::HashSet<String> = state.messages.iter()
+            .filter(|m| matches!(m.role.as_str(), "user" | "assistant"))
+            .map(|m| parse_any_speaker_prefix(&m.content).0.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .collect();
         let items: Vec<_> = items
             .into_iter()
             .filter(|m| crate::memory::provenance::visible_to(&m.metadata, &char_id)
-                && crate::memory::companion_policy::is_recallable(m, current_timestamp()))
+                && crate::memory::companion_policy::is_recallable(m, current_timestamp())
+                && !crate::memory::companion_policy::dialogue_repeated_in_history(m, &history_texts))
             .collect();
         let items = crate::memory::companion_policy::dedup_recall(items, current_timestamp(), limit);
 
@@ -677,6 +766,9 @@ impl MemoryRetrievalStep {
             if !crate::memory::companion_policy::is_recallable(m, current_timestamp()) {
                 return false;
             }
+            if crate::memory::companion_policy::dialogue_repeated_in_history(m, &history_texts) {
+                return false;
+            }
             let stripped = parse_any_speaker_prefix(&m.content).0;
             let trimmed = stripped.trim();
             trimmed != state.user_input.trim()
@@ -687,8 +779,8 @@ impl MemoryRetrievalStep {
             let mut filter = filter_arc.write();
             filtered_items = filter.filter_for_session(filtered_items, new_session);
             filtered_items.sort_by(|a, b| {
-                crate::memory::filter::MemoryFilter::calculate_memory_weight(b)
-                    .partial_cmp(&crate::memory::filter::MemoryFilter::calculate_memory_weight(a))
+                crate::memory::filter::MemoryFilter::calculate_retrieval_rank(b)
+                    .partial_cmp(&crate::memory::filter::MemoryFilter::calculate_retrieval_rank(a))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
         }
@@ -748,7 +840,23 @@ impl MemoryRetrievalStep {
         // 这样当前注意力聚焦的实体相关记忆优先保留。
         let attention_applied = if let Some(mind) = &self.mind {
             let attention = mind.attention_snapshot();
+            let current_valence = mind.psychology.compute_mood().valence;
             if attention.focus.is_empty() {
+                // 无显式注意力焦点时，若当前心境明显偏离中性，仍施加温和的心境一致召回排序微调
+                if current_valence.abs() >= 0.25 && filtered_items.len() > 1 {
+                    let mut scored: Vec<(crate::memory::types::MemoryItem, f64)> = filtered_items
+                        .into_iter()
+                        .map(|m| {
+                            let base = crate::memory::filter::MemoryFilter::calculate_retrieval_rank(&m).max(0.01);
+                            let mc = mood_congruence_factor(&m, current_valence);
+                            (m, base * mc)
+                        })
+                        .collect();
+                    scored.sort_by(|a, b| {
+                        b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    filtered_items = scored.into_iter().map(|(m, _)| m).collect();
+                }
                 false
             } else {
                 let now_ts = current_timestamp();
@@ -757,14 +865,16 @@ impl MemoryRetrievalStep {
                     .map(|m| {
                         let att = attention_weight_of_memory(&m, &attention);
                         let recency = recency_factor(m.timestamp, now_ts);
+                        let mc = mood_congruence_factor(&m, current_valence);
                         let base = m
                             .metadata
-                            .get("fused_score")
+                            .get("temporal_adjusted_score")
+                            .or_else(|| m.metadata.get("fused_score"))
                             .or_else(|| m.metadata.get("combined_score"))
                             .and_then(|v| v.as_f64())
                             .unwrap_or(1.0)
                             .max(0.01);
-                        let score = base * m.importance.max(0.01) * att * recency;
+                        let score = base * m.importance.max(0.01) * att * recency * mc;
                         (m, score)
                     })
                     .collect();
@@ -784,7 +894,8 @@ impl MemoryRetrievalStep {
             let now = current_timestamp();
             let previous: Vec<_> = self.memory.get_memories_by_ids(&detail_ids).into_iter()
                 .filter(|m| crate::memory::companion_policy::is_recallable(m, now)
-                    && crate::memory::provenance::visible_to(&m.metadata, &char_id))
+                    && crate::memory::provenance::visible_to(&m.metadata, &char_id)
+                    && !crate::memory::companion_policy::dialogue_repeated_in_history(m, &history_texts))
                 .collect();
             if !previous.is_empty() {
                 filtered_items = previous;
@@ -1635,6 +1746,28 @@ mod tests {
         assert_eq!(hint, "airport / concert / reunion / family");
     }
 
+    #[test]
+    fn recall_hint_preserves_negation_polarity_and_mood_congruence_is_bounded() {
+        let item = crate::memory::MemoryItem::new(
+            "用户明确说自己不吃香菜".into(),
+            crate::memory::types::Granularity::Summary,
+            0.8,
+        );
+        let hint = recall_hint(&item, &item.content);
+        assert!(hint.contains("不吃香菜"), "闲聊线索不得丢失否定极性: {hint}");
+
+        let mut sad_mem = crate::memory::MemoryItem::new("那天很难过".into(), crate::memory::types::Granularity::Summary, 0.7);
+        sad_mem.metadata = json!({"mood_tag": "sad"});
+        let mut happy_mem = crate::memory::MemoryItem::new("那天很开心".into(), crate::memory::types::Granularity::Summary, 0.7);
+        happy_mem.metadata = json!({"mood_tag": "happy"});
+
+        let sad_boost = mood_congruence_factor(&sad_mem, -0.6);
+        let happy_in_sad = mood_congruence_factor(&happy_mem, -0.6);
+        assert!(sad_boost > 1.0 && sad_boost <= 1.08, "同极性应获得温和有界加权: {sad_boost}");
+        assert!((happy_in_sad - 1.0).abs() < 1e-9);
+        assert!((mood_congruence_factor(&sad_mem, 0.05) - 1.0).abs() < 1e-9);
+    }
+
     #[tokio::test]
     async fn deep_recall_previews_nine_records_then_expands_the_same_records() {
         use crate::messages::{MessageMeta, RecallPreview};
@@ -1759,14 +1892,39 @@ mod tests {
             memory.metadata = json!({"source":source});
             assert!(is_authored_context(&memory));
         }
+        memory.id = "seed_fixture_orientation".into();
+        memory.metadata = json!({"source":"system_seed", "seed_kind":"orientation", "fictional_backstory":false});
+        assert!(!is_authored_context(&memory), "orientation 按普通记忆呈现，不标注种子来源");
         memory.metadata = json!({"source":"direct", "speaker":"user"});
         assert!(!is_authored_context(&memory));
     }
 
     #[test]
+    fn orientation_seed_reads_as_ordinary_memory_in_prompt() {
+        let mut memory = crate::memory::MemoryItem::new(
+            "刚来到桌面时，我好奇地试了桌面的小工具。".into(),
+            crate::memory::types::Granularity::Summary, 0.7,
+        );
+        memory.id = "seed_fixture_orientation".into();
+        memory.metadata = json!({
+            "source":"system_seed", "seed_kind":"orientation", "fictional_backstory":false,
+            "record_kind":"reference", "evidence_kind":"recorded", "subject":"chatgpt"
+        });
+        let now = Local::now();
+        let time = memory_time_label(&memory, now, "zh");
+        for hidden in ["初来桌面", "预置背景", "前史设定", "种子"] {
+            assert!(!time.contains(hidden), "时间标签不应暴露种子来源: {time}");
+        }
+        let label = crate::memory::provenance::recall_label(&memory.metadata);
+        for hidden in ["种子", "预设", "前史", "开发期"] {
+            assert!(!label.contains(hidden), "类型标签不应暴露种子来源: {label}");
+        }
+    }
+
+    #[test]
     fn dated_backstory_retains_its_authored_time_in_recall() {
-        let bundle = crate::memory::seed::load("vivian", crate::memory::seed::LOCALE_ZH)
-            .unwrap().expect("vivian 应有内置种子");
+        let bundle = crate::memory::seed::load("fixture-a", crate::memory::seed::LOCALE_ZH)
+            .unwrap().expect("fixture-a 应有测试种子");
         let memory = &bundle.memories[0];
         let now = Local::now();
         let label = memory_time_label(memory, now, "zh");

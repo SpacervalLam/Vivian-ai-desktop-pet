@@ -74,6 +74,9 @@ const pending = new Map(), failures = [];
 let loadActiveModel = async () => 'global-model';
 const selectionContext = {
   deletedSessionIds: { current: new Set() },
+  activeIdRef: { get current() { return selectedId; } },
+  pendingFirstMessages: { current: new Set() },
+  prepareLanding: () => {}, resetSnow: () => {},
   useCallback: callback => callback, sessionSelection: { current: 0 },
   switchComposerDraft: () => {}, switchPreview: () => {},
   loadActiveModelId: () => loadActiveModel(),

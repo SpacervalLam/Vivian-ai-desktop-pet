@@ -6,6 +6,10 @@ import ResourceLibrarySettings from './settings/ResourceLibrarySettings';
 import CharacterPackageSettings from './settings/CharacterPackageSettings';
 import { QuicRelayField } from './settings/QuicRelayField';
 import { TextField, BrowseTextField, SelectField, NumberField, SliderField, ToggleField, SegmentedControl, subsectionTitleStyle, fieldStyle, labelStyle, inputStyle, sectionTitleStyle } from './settings/SettingsFields';
+import MossTtsSettings from './settings/MossTtsSettings';
+import type { TtsConfigState } from './settings/ttsDrafts';
+import { useTtsDrafts } from './settings/useTtsDrafts';
+import MossLiveSettings from './settings/MossLiveSettings';
 import { ROUTING_TASKS, ROUTING_TIERS, normalizeEmbeddingEndpoint, presetMatches, useProviderPresets, needsSecretFor, needsAppIdFor, ProviderSelector, WorkModelProviderSelector, type ConfigValue, type ConfigObject, type EmbeddingProviderPreset } from './settings/ModelSettings';
 export { PROVIDER_PRESETS, invalidateProviderPresetsCache } from './settings/ModelSettings';
 import StickerSettings from './stickers/StickerSettings';
@@ -25,6 +29,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { open as openShell } from '@tauri-apps/plugin-shell';
 import { useTranslation } from 'react-i18next';
 import { changeLanguage } from '../i18n';
+import { synchronizeWindowLanguage } from '../utils/windowLanguage';
+import { createLanguagePreference } from './settings/languagePreference';
 import { formatTaskLabel } from '../taskCatalog';
 import { getCharacterId } from '../characterContext';
 import TtsHelpDialog, { TtsBackendKey } from './TtsHelpDialog';
@@ -32,7 +38,7 @@ import AsrHelpDialog, { AsrBackendKey } from './AsrHelpDialog';
 import './settings/SpeechSettings.css';
 import ShortcutRecorder, { type ConflictResult, formatForDisplay } from './ShortcutRecorder';
 import ClearConfirmDialog, { useSettingsConfirm } from './ClearConfirmDialog';
-import { diffConfigEntries, isMainLlmConfigured } from './settings/configDiff';
+import { acknowledgeConfig, diffConfigEntries, isMainLlmConfigured } from './settings/configDiff';
 import NetworkDiagnosisDialog from './NetworkDiagnosisDialog';
 import SetupGuideModal from './SetupGuideModal';
 import type { FishSpeechServiceState, GptSoVitsServiceState, OllamaServiceState, WhisperServiceState } from '../types';
@@ -51,104 +57,6 @@ import { useAppUpdate } from './settings/AppUpdateSettings';
 import AboutTab from './settings/AboutTab';
 import ConfigTransferSettings from './settings/ConfigTransferSettings';
 import PersonalInstructionsSettings from './settings/PersonalInstructionsSettings';
-
-interface TtsConfigState {
-  enabled: boolean;
-  rate: number;
-  volume: number;
-  voice_id: string | null;
-  engine: 'none' | 'edgetts' | 'azure' | 'gptsovits' | 'fishspeech' | 'bertvits2' | 'minimax' | 'doubao' | 'mimo' | 'elevenlabs' | 'gemini';
-  fallback_engine: 'none' | 'edgetts' | 'azure' | 'gptsovits' | 'fishspeech' | 'bertvits2' | 'minimax' | 'doubao' | 'mimo' | 'elevenlabs' | 'gemini' | null;
-  retry_count: number;
-  // Azure
-  azure_key: string | null;
-  azure_region: string | null;
-  azure_style: string | null;
-  azure_style_degree: number | null;
-  azure_role: string | null;
-  azure_pitch: number | null;
-  azure_output_format: string | null;
-  // GPT-SoVITS
-  gpt_sovits_url: string | null;
-  gpt_sovits_install_path: string | null;
-  gpt_sovits_config_path: string | null;
-  gpt_sovits_gpt_model: string | null;
-  gpt_sovits_sovits_model: string | null;
-  gpt_sovits_gpu: number | null;
-  gpt_sovits_port: number | null;
-  gpt_sovits_python_path: string | null;
-  gpt_sovits_ref_audio: string | null;
-  gpt_sovits_prompt_text: string | null;
-  gpt_sovits_prompt_lang: string | null;
-  gpt_sovits_aux_ref_audios: string[] | null;
-  gpt_sovits_parallel_infer: boolean | null;
-  gpt_sovits_text_split_method: string | null;
-  gpt_sovits_top_k: number | null;
-  gpt_sovits_top_p: number | null;
-  gpt_sovits_temperature: number | null;
-  gpt_sovits_timeout_secs: number | null;
-  gpt_sovits_format: string | null;
-  gpt_sovits_auto_start: boolean;
-  gpt_sovits_dual_instance: boolean;
-  gpt_sovits_second_port: number | null;
-  // 跨语言 TTS
-  display_language: string | null;
-  tts_language: string | null;
-  translation_provider: string | null;
-  translation_api_key: string | null;
-  translation_endpoint: string | null;
-  // Fish Speech
-  fish_speech_url: string | null;
-  fish_speech_key: string | null;
-  fish_speech_character: string | null;
-  fish_speech_format: string | null;
-  fish_speech_ref_audio: string | null;
-  fish_speech_ref_text: string | null;
-  // Fish Speech 本地服务管理（一键启动）
-  fish_speech_install_path: string | null;
-  fish_speech_python_path: string | null;
-  fish_speech_port: number | null;
-  fish_speech_auto_start: boolean;
-  fish_speech_llama_checkpoint_path: string | null;
-  fish_speech_decoder_checkpoint_path: string | null;
-  fish_speech_half: boolean;
-  fish_speech_compile: boolean;
-  // MiniMax
-  minimax_key: string | null;
-  minimax_voice_id: string | null;
-  minimax_model: string | null;
-  minimax_format: string | null;
-  minimax_sample_rate: number | null;
-  // 豆包(火山引擎)
-  doubao_appid: string | null;
-  doubao_access_token: string | null;
-  doubao_cluster: string | null;
-  doubao_voice_type: string | null;
-  doubao_format: string | null;
-  doubao_sample_rate: number | null;
-  // 小米 MiMo（语音克隆）
-  mimo_key: string | null;
-  mimo_voice_audio_path: string | null;
-  mimo_model: string | null;
-  mimo_endpoint: string | null;
-  mimo_style_prompt: string | null;
-  // ElevenLabs（云端音色库/克隆）
-  elevenlabs_key: string | null;
-  elevenlabs_voice_id: string | null;
-  elevenlabs_model: string | null;
-  elevenlabs_output_format: string | null;
-  elevenlabs_endpoint: string | null;
-  elevenlabs_stability: number | null;
-  elevenlabs_similarity_boost: number | null;
-  elevenlabs_style: number | null;
-  elevenlabs_speaker_boost: boolean | null;
-  // Gemini 3.8 Expressive TTS
-  gemini_key: string | null;
-  gemini_voice: string | null;
-  gemini_model: string | null;
-  gemini_endpoint: string | null;
-  gemini_style_prompt: string | null;
-}
 
 /**
  * 日记配置状态 - 对齐后端 `diary::DiaryConfig`
@@ -843,6 +751,7 @@ const ShortcutsDrawer: React.FC<{
 const ConfigWindow: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState<TabKey>('general');
+  const [languagePreference] = useState(createLanguagePreference);
   const [settingsQuery, setSettingsQuery] = useState('');
   const contentRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -893,12 +802,6 @@ const ConfigWindow: React.FC = () => {
   // 主 LLM 未配置时显示初始配置引导弹窗
   const [setupGuideOpen, setSetupGuideOpen] = useState(false);
   const [config, setConfig] = useState<ConfigObject>({});
-  const [apartmentInstalled, setApartmentInstalled] = useState(false);
-  useEffect(() => {
-    void invoke<{ installed: boolean }>('apartment_plugin_status')
-      .then((status) => setApartmentInstalled(status.installed))
-      .catch(() => setApartmentInstalled(false));
-  }, []);
   // 应用版本号（来自 tauri.conf.json 的 version）
   const [appVersion, setAppVersion] = useState<string>('');
   const appUpdate = useAppUpdate();
@@ -947,42 +850,12 @@ const ConfigWindow: React.FC = () => {
   const handleResetPhoneWallpaper = useCallback(() => {
     applyPhoneWallpaper('');
   }, [applyPhoneWallpaper]);
-  const [ttsConfig, setTtsConfig] = useState<TtsConfigState | null>(null);
-  // 语音页签当前正在编辑的角色 ID（默认为窗口所属角色）
-  // 允许在同一配置窗口内切换编辑 Vivian / Nana 的 TTS 配置
-  const [ttsEditCharId, setTtsEditCharId] = useState<string | null>(null);
-  // 所有角色列表（用于语音页签的角色切换器）
-  const [characters, setCharacters] = useState<Array<{ id: string; name: string; online: boolean }>>([]);
-  // 所有角色的 TTS 引擎（用于判断双实例开关是否显示）
-  const [charTtsEngines, setCharTtsEngines] = useState<Record<string, string>>({});
-  useEffect(() => {
-    let disposed = false;
-    const refreshResidents = () => {
-      void invoke<{ characters: Array<{ id: string; name: string; online: boolean }> }>('list_characters')
-        .then(async response => {
-          const list = response.characters ?? [];
-          const engines = await Promise.all(list.map(async character => {
-            const cfg = await invoke<TtsConfigState>('get_tts_config', { characterId: character.id }).catch(() => null);
-            return [character.id, cfg?.engine ?? 'none'] as const;
-          }));
-          if (!disposed) {
-            setCharacters(list);
-            setCharTtsEngines(Object.fromEntries(engines));
-            setTtsEditCharId(prev => (prev && list.some(c => c.id === prev) ? prev : (list[0]?.id ?? null)));
-          }
-        }).catch(error => console.warn('刷新入住角色失败:', error));
-    };
-    window.addEventListener('character-packages:changed', refreshResidents);
-    return () => {
-      disposed = true;
-      window.removeEventListener('character-packages:changed', refreshResidents);
-    };
-  }, []);
-  // 未保存的 TTS 配置草稿（切换角色时保留编辑中内容，不丢失）
-  const [ttsDrafts, setTtsDrafts] = useState<Record<string, TtsConfigState>>({});
+  const {
+    characters, ttsConfig, ttsEditCharId, setTtsConfig, switchTtsEditChar, reloadTtsDrafts,
+    edgeTtsVoices, allUseGptsovits, hasTtsChanges, saveTtsDrafts, persistTtsConfig,
+  } = useTtsDrafts();
   const { confirm: confirmSettingsAction, dialog: settingsConfirmDialog } = useSettingsConfirm();
   const savedConfigRef = useRef<ConfigObject | null>(null);
-  const savedTtsRef = useRef<Record<string, string>>({});
   const savedDiaryRef = useRef<string | null>(null);
   const [baselineVersion, setBaselineVersion] = useState(0);
   // GPT-SoVITS 服务子进程状态(一键启动/停止)
@@ -1032,8 +905,6 @@ const ConfigWindow: React.FC = () => {
   // TTS 帮助说明书抽屉
   const [ttsHelpOpen, setTtsHelpOpen] = useState(false);
   const [ttsHelpBackend, setTtsHelpBackend] = useState<TtsBackendKey>('edgetts');
-  // EdgeTTS 语音列表
-  const [edgeTtsVoices, setEdgeTtsVoices] = useState<Array<{ id: string; name: string; language: string }>>([]);
   // ASR 帮助说明书抽屉
   const [asrHelpOpen, setAsrHelpOpen] = useState(false);
   const [asrHelpBackend, setAsrHelpBackend] = useState<AsrBackendKey>('winrt');
@@ -1146,6 +1017,7 @@ const ConfigWindow: React.FC = () => {
     // 注意：id 保持稳定（作为激活/移除的标识），但 name（模型别名）必须允许 patch 覆盖
     updateWorkModels(workModels.map((m, i) => (i === idx ? { ...m, ...patch, id: m.id } : m)));
   const addWorkModel = () => {
+    const defaultPreset = allProviderPresets.find((p) => p.id === 'openai');
     updateWorkModels([
       ...workModels,
       {
@@ -1159,6 +1031,7 @@ const ConfigWindow: React.FC = () => {
         app_id: '',
         temperature: null,
         max_tokens: null,
+        context_window: defaultPreset?.contextWindow ?? null,
       },
     ]);
   };
@@ -1221,68 +1094,6 @@ const ConfigWindow: React.FC = () => {
     }
   };
 
-  // 加载指定角色的 TTS 配置（charId 为空时回退到窗口所属角色）
-  const loadTtsConfig = async (charId?: string) => {
-    try {
-      const id = charId ?? getCharacterId() ?? undefined;
-      const tts = await invoke<TtsConfigState>('get_tts_config', {
-        characterId: id,
-      });
-      const normalized = {
-        ...tts,
-        gpt_sovits_dual_instance: tts.gpt_sovits_dual_instance ?? false,
-        gpt_sovits_second_port: tts.gpt_sovits_second_port ?? 9881,
-        fish_speech_auto_start: tts.fish_speech_auto_start ?? false,
-        fish_speech_half: tts.fish_speech_half ?? false,
-        fish_speech_compile: tts.fish_speech_compile ?? false,
-      };
-      setTtsConfig(normalized);
-      // 加载后作为初始草稿存入，确保未编辑时草稿与持久化配置一致
-      if (id) {
-        savedTtsRef.current[id] = JSON.stringify(normalized);
-        setTtsDrafts((prev) => ({ ...prev, [id]: normalized }));
-        setBaselineVersion((v) => v + 1);
-      }
-      // 如果当前引擎是 EdgeTTS，加载语音列表
-      if (tts.engine === 'edgetts') {
-        await loadEdgeTtsVoices(id);
-      }
-    } catch (e) {
-      console.warn('加载 TTS 配置失败:', e);
-      setTtsConfig(null);
-    }
-  };
-
-  const loadEdgeTtsVoices = async (charId?: string) => {
-    try {
-      const voices = await invoke<Array<{ id: string; name: string; language: string }>>(
-        'list_tts_voices',
-        { characterId: charId ?? undefined }
-      );
-      setEdgeTtsVoices(voices ?? []);
-    } catch (e) {
-      console.warn('加载 EdgeTTS 语音列表失败:', e);
-      setEdgeTtsVoices([]);
-    }
-  };
-
-  // 切换语音页签正在编辑的角色：保存当前编辑内容到草稿，优先从草稿恢复目标角色
-  const switchTtsEditChar = useCallback(async (charId: string) => {
-    if (charId === ttsEditCharId) return;
-    // 1. 将当前角色未保存的编辑内容存入草稿
-    if (ttsEditCharId && ttsConfig) {
-      setTtsDrafts((prev) => ({ ...prev, [ttsEditCharId]: ttsConfig }));
-    }
-    setTtsEditCharId(charId);
-    // 2. 优先使用草稿，没有草稿才从后端加载
-    const draft = ttsDrafts[charId];
-    if (draft) {
-      setTtsConfig(draft);
-    } else {
-      await loadTtsConfig(charId);
-    }
-  }, [ttsEditCharId, ttsConfig, ttsDrafts]);
-
   // 拉取 GPT-SoVITS 服务状态(单次)
   // 记录上一次的服务状态,用于检测 Running → Crashed 的变化
   const prevServiceStatusRef = useRef<string | null>(null);
@@ -1333,30 +1144,6 @@ const ConfigWindow: React.FC = () => {
       document.removeEventListener('visibilitychange', poll);
     };
   }, [activeTab, ttsConfig?.engine, refreshGptsovitsService]);
-
-  // 同步当前编辑角色的 TTS 引擎到 charTtsEngines，用于双实例开关显示条件判断
-  useEffect(() => {
-    if (ttsEditCharId && ttsConfig) {
-      setCharTtsEngines((prev) => {
-        if (prev[ttsEditCharId] === ttsConfig.engine) return prev;
-        return { ...prev, [ttsEditCharId]: ttsConfig.engine };
-      });
-    }
-  }, [ttsConfig?.engine, ttsEditCharId]);
-
-  // 当不再满足"所有角色都用 GPT-SoVITS"条件时，自动关闭双实例开关
-  useEffect(() => {
-    if (!ttsConfig) return;
-    const allUseGptsovits = characters.length >= 2
-      && characters.every((c) => charTtsEngines[c.id] === 'gptsovits');
-    if (!allUseGptsovits && ttsConfig.gpt_sovits_dual_instance) {
-      setTtsConfig((prev) => prev ? {
-        ...prev,
-        gpt_sovits_dual_instance: false,
-        gpt_sovits_second_port: null,
-      } : prev);
-    }
-  }, [charTtsEngines, characters.length]);
 
   // 安装路径变化时刷新模型列表，扫描结果为空或缺失 runtime 时通过 toast 提示
   useEffect(() => {
@@ -1446,7 +1233,7 @@ const ConfigWindow: React.FC = () => {
         setTtsConfig(patched);
         setGptsovitsServiceBusy(true);
         try {
-          await invoke('set_tts_config', { config: patched, characterId: ttsEditCharId ?? undefined });
+          await persistTtsConfig(patched);
           // 模型列表由 install_path/python_path 变化触发的 useEffect 自动刷新，此处无需重复调用
           const st = await invoke<GptSoVitsServiceState>('start_gpt_sovits_service', { characterId: ttsEditCharId ?? undefined });
           setGptsovitsService(st);
@@ -1547,7 +1334,7 @@ const ConfigWindow: React.FC = () => {
         setTtsConfig(patched);
         setFishSpeechServiceBusy(true);
         try {
-          await invoke('set_tts_config', { config: patched, characterId: ttsEditCharId ?? undefined });
+          await persistTtsConfig(patched);
           const st = await invoke<FishSpeechServiceState>('start_fish_speech_service', { characterId: ttsEditCharId ?? undefined });
           setFishSpeechService(st);
           prevFishServiceStatusRef.current = st.status;
@@ -1945,30 +1732,9 @@ const ConfigWindow: React.FC = () => {
     void (async () => {
       try {
         await loadConfig();
-        const resp = await invoke<{ characters: Array<{ id: string; name: string; online: boolean }> }>('list_characters');
-        const list = resp?.characters ?? [];
-        setCharacters(list);
-        const winCharId = getCharacterId();
-        const initial = winCharId && list.some(c => c.id === winCharId)
-          ? winCharId
-          : (list[0]?.id ?? null);
-        setTtsEditCharId(initial);
-        await loadTtsConfig(initial ?? undefined);
-        // 并行加载所有角色的 TTS 引擎（用于判断双实例开关是否显示）
-        const enginePairs = await Promise.all(
-          list.map(async (c): Promise<[string, string]> => {
-            try {
-              const cfg = await invoke<TtsConfigState>('get_tts_config', { characterId: c.id });
-              return [c.id, cfg.engine];
-            } catch {
-              return [c.id, 'none'];
-            }
-          }),
-        );
-        setCharTtsEngines(Object.fromEntries(enginePairs));
-      } catch (e) {
-        console.warn('加载角色列表失败:', e);
-        await loadTtsConfig();
+        await reloadTtsDrafts();
+      } catch (error) {
+        console.warn('加载角色列表失败', error);
       } finally {
         // 首次打开设置窗口时自动弹出配置指引
         if (!localStorage.getItem('vivian-setup-guide-seen')) {
@@ -2031,22 +1797,8 @@ const ConfigWindow: React.FC = () => {
 
   // 监听主窗口语言切换事件，实时同步本窗口的 i18n 语言
   useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void (async () => {
-      try {
-        unlisten = await listen<{ language: string }>('config:language-changed', (e) => {
-          if (e.payload?.language) void changeLanguage(e.payload.language);
-        });
-        if (cancelled) { unlisten(); return; }
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
+    const sync = synchronizeWindowLanguage(changeLanguage, { readInitial: false });
+    return sync.dispose;
   }, []);
 
   useGlobalTheme();
@@ -2143,7 +1895,7 @@ const ConfigWindow: React.FC = () => {
         }
       }
       // 先持久化当前编辑中的配置，确保后端使用最新选中的引擎而非旧配置
-      await invoke('set_tts_config', { config: ttsConfig, characterId: ttsEditCharId ?? undefined });
+      await persistTtsConfig(ttsConfig);
       // 试听文案随界面语言切换，以便检验目标语种语音效果
       const lang = i18n.language;
       const charName = characters.find((c) => c.id === ttsEditCharId)?.name ?? ttsEditCharId;
@@ -2181,9 +1933,7 @@ const ConfigWindow: React.FC = () => {
     setNested('base.language', lang);
     void changeLanguage(lang);
     try {
-      await invoke('set_config', { key: 'base.language', value: lang });
-      await invoke('save_config');
-      await emit('config:language-changed', { language: lang });
+      await languagePreference.save(lang);
     } catch (e) {
       console.warn('即时保存语言设置失败:', e);
     }
@@ -2425,33 +2175,6 @@ const ConfigWindow: React.FC = () => {
     }
   }, [get, setNested]);
 
-  /** 公寓快捷键变化处理 */
-  const handleRoomShortcutChange = useCallback(async (shortcut: string): Promise<ConflictResult> => {
-    setNested('base.shortcut_room', shortcut);
-    try {
-      await invoke('set_config', { key: 'base.shortcut_room', value: shortcut });
-      await invoke('save_config');
-      await invoke('update_text_shortcuts');
-      void emit('toast:show', {
-        message: shortcut
-          ? t('toast.shortcut_applied', { shortcut: formatForDisplay(shortcut) })
-          : t('config.shortcut_recorder_idle'),
-        type: 'success',
-        duration: 4000,
-        key: Date.now(),
-      });
-      return { ok: true };
-    } catch (e) {
-      void emit('toast:show', {
-        message: t('toast.shortcut_register_failed', { shortcut: formatForDisplay(shortcut) }),
-        type: 'error',
-        duration: 4000,
-        key: Date.now(),
-      });
-      return { ok: false, reason: 'conflict' };
-    }
-  }, [t]);
-
   // 网络检测 —— 把当前 UI 中（可能尚未保存）的网络设置同步到后端内存配置，
   // 保证检测的就是用户眼前这份配置。真实诊断逻辑在后端 `network::diagnose`，
   // 结果由 NetworkDiagnosisDialog 呈现。
@@ -2557,20 +2280,13 @@ const ConfigWindow: React.FC = () => {
     if (savedConfigRef.current && diffConfigEntries(savedConfigRef.current, config).length > 0) {
       return true;
     }
-    const mergedTts: Record<string, TtsConfigState> = { ...ttsDrafts };
-    if (ttsEditCharId && ttsConfig) {
-      mergedTts[ttsEditCharId] = ttsConfig;
-    }
-    for (const [charId, draft] of Object.entries(mergedTts)) {
-      const base = savedTtsRef.current[charId];
-      if (base !== undefined && JSON.stringify(draft) !== base) return true;
-    }
+    if (hasTtsChanges) return true;
     if (diaryConfig && savedDiaryRef.current !== null && JSON.stringify(diaryConfig) !== savedDiaryRef.current) {
       return true;
     }
     return false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config, ttsConfig, ttsDrafts, ttsEditCharId, diaryConfig, baselineVersion]);
+  }, [config, hasTtsChanges, diaryConfig, baselineVersion]);
 
   const handleSave = async (options: { closeAfter?: boolean } = {}) => {
     if (importingSettings || saving) return;
@@ -2580,6 +2296,8 @@ const ConfigWindow: React.FC = () => {
     // 任何失败都收集为错误信息显示给用户；主配置保存失败则不关闭窗口
     let criticalError: string | null = null;
     const warnings: string[] = [];
+
+    await languagePreference.flush();
 
     // 保存前先抓取旧的嵌入配置，用于保存后检测是否切换了嵌入模型/来源
     let oldEmbedding: ConfigObject | undefined;
@@ -2595,9 +2313,11 @@ const ConfigWindow: React.FC = () => {
 
     // 仅提交与基线快照相比真正发生变更的配置项（大幅减少 IPC 往返）
     const changedEntries = diffConfigEntries(savedConfigRef.current, configCopy);
+    const written = [];
     for (const entry of changedEntries) {
       try {
         await invoke('set_config', { key: entry.key, value: entry.value });
+        written.push(entry);
       } catch (e) {
         console.warn(`保存配置项 ${entry.key} 失败:`, e);
         warnings.push(`${entry.key}: ${e}`);
@@ -2620,40 +2340,7 @@ const ConfigWindow: React.FC = () => {
       catch (e) { console.warn('更新快捷键失败:', e); }
     }
 
-    // 保存全部已修改角色的 TTS 配置草稿（修复切换角色后旧角色草稿丢失）
-    const mergedTtsDrafts: Record<string, TtsConfigState> = { ...ttsDrafts };
-    if (ttsEditCharId && ttsConfig) {
-      mergedTtsDrafts[ttsEditCharId] = ttsConfig;
-    } else if (!ttsEditCharId && ttsConfig) {
-      mergedTtsDrafts['__default__'] = ttsConfig;
-    }
-    let savedAnyTts = false;
-    for (const [charKey, draft] of Object.entries(mergedTtsDrafts)) {
-      const serialized = JSON.stringify(draft);
-      if (charKey !== '__default__' && savedTtsRef.current[charKey] === serialized) {
-        continue;
-      }
-      try {
-        await invoke('set_tts_config', {
-          config: draft,
-          characterId: charKey === '__default__' ? undefined : charKey,
-        });
-        savedAnyTts = true;
-        if (charKey !== '__default__') {
-          savedTtsRef.current[charKey] = serialized;
-        }
-      } catch (e) {
-        console.warn(`保存角色 ${charKey} TTS 配置失败:`, e);
-        warnings.push(`TTS (${charKey}): ${e}`);
-      }
-    }
-    if (savedAnyTts && ttsConfig) {
-      try {
-        await emit('tts:config-changed', { enabled: ttsConfig.enabled });
-      } catch {
-        /* ignore */
-      }
-    }
+    warnings.push(...await saveTtsDrafts());
 
     // 保存日记配置（仅当发生修改时提交）
     if (diaryConfig && (savedDiaryRef.current === null || JSON.stringify(diaryConfig) !== savedDiaryRef.current)) {
@@ -2671,9 +2358,9 @@ const ConfigWindow: React.FC = () => {
       }
     }
 
-    // 通知主窗口同步语言切换
-    const newLang = (configCopy?.base as ConfigObject | undefined)?.language;
-    if (typeof newLang === 'string' && newLang) {
+    // Only broadcast a language actually written by this save.
+    const newLang = written.find(entry => entry.key === 'base.language')?.value;
+    if (!criticalError && typeof newLang === 'string' && newLang) {
       try {
         await emit('config:language-changed', { language: newLang });
       } catch {
@@ -2699,7 +2386,7 @@ const ConfigWindow: React.FC = () => {
     }
 
     // 更新本地配置基线快照
-    savedConfigRef.current = JSON.parse(JSON.stringify(config));
+    savedConfigRef.current = acknowledgeConfig(savedConfigRef.current, written);
     setBaselineVersion((v) => v + 1);
 
     // 重新初始化 Brain / ModelRouter，让新的 LLM 配置立即生效（无需重启应用）
@@ -2840,7 +2527,7 @@ const ConfigWindow: React.FC = () => {
     try {
       await invoke('reload_config');
       await loadConfig();
-      await loadTtsConfig(ttsEditCharId ?? undefined);
+      await reloadTtsDrafts(true);
       await loadDiaryConfig();
       setSaveError(null);
     } catch (e) {
@@ -2924,9 +2611,9 @@ const ConfigWindow: React.FC = () => {
               value={get('base.language', 'zh-CN')}
               onChange={(v) => void handleLanguageChange(v)}
               options={[
-                { value: 'zh-CN', label: '简体中文' },
-                { value: 'en', label: 'English' },
-                { value: 'ja', label: '日本語' },
+                { value: 'zh-CN', label: '简体中文', disabled: saving },
+                { value: 'en', label: 'English', disabled: saving },
+                { value: 'ja', label: '日本語', disabled: saving },
               ]}
             />
             <SelectField
@@ -3028,14 +2715,6 @@ const ConfigWindow: React.FC = () => {
               value={get('base.auto_start', false)}
               onChange={(v) => setNested('base.auto_start', v)}
             />
-            {apartmentInstalled ? (
-              <ToggleField
-                label={t('config.field_apartment_enabled')}
-                help={t('config.apartment_enabled_help')}
-                value={get('base.apartment_enabled', true)}
-                onChange={(v) => setNested('base.apartment_enabled', v)}
-              />
-            ) : null}
             <ResourceLibrarySettings />
             <ShortcutsDrawer
               label={t('config.section_shortcuts')}
@@ -3047,7 +2726,6 @@ const ConfigWindow: React.FC = () => {
                 get<string>('base.shortcut_settings', ''),
                 get<string>('base.shortcut_memory', ''),
                 get<string>('base.shortcut_screen_analyze', 'Control+LeftAlt+A'),
-                apartmentInstalled && get('base.apartment_enabled', true) ? get<string>('base.shortcut_room', '') : '',
               ].filter((v) => !!v).length}
             >
               <ShortcutRecorder
@@ -3076,13 +2754,6 @@ const ConfigWindow: React.FC = () => {
                 labelKey="config.field_shortcut_memory"
                 helpKey="config.shortcut_memory_help"
               />
-              {apartmentInstalled && get('base.apartment_enabled', true) && <ShortcutRecorder
-                value={get<string>('base.shortcut_room', 'CommandOrControl+Shift+R')}
-                defaultValue="CommandOrControl+Shift+R"
-                onChange={handleRoomShortcutChange}
-                labelKey="config.field_shortcut_room"
-                helpKey="config.shortcut_room_help"
-              />}
               <ShortcutRecorder
                 value={get<string>('base.shortcut_screen_analyze', 'Control+LeftAlt+A')}
                 defaultValue="Control+LeftAlt+A"
@@ -3244,19 +2915,20 @@ const ConfigWindow: React.FC = () => {
             />
             <NumberField
               label={t('config.field_min_trigger_interval')}
-              value={get('proactive.min_trigger_interval', 180)}
+              value={get('proactive.min_trigger_interval', 90)}
               onChange={(v) => setNested('proactive.min_trigger_interval', v)}
               min={60}
-              step={60}
+              step={30}
             />
             <SliderField
               label={t('config.field_proactivity')}
+              help={t('config.proactivity_help')}
               value={get('proactive.proactivity', 0.5)}
               onChange={(v) => setNested('proactive.proactivity', v)}
               min={0}
               max={1}
               step={0.05}
-              format={(v) => v.toFixed(2)}
+              format={(v) => `${Math.round(v * 100)}%`}
             />
             <ToggleField
               label={t('config.field_enable_idle_trigger')}
@@ -3427,7 +3099,9 @@ const ConfigWindow: React.FC = () => {
             <ProviderSamplingFields presets={allProviderPresets} t={t} get={get} target={{ prefix: 'ai', setNested }} />
             <NumberField
               label={t('config.field_context_window')}
-              value={get('ai.context_window', 1000000)}
+              value={get('ai.context_window', allProviderPresets.find(
+                (p) => presetMatches(p, get('ai.provider', 'openai') as string, get('ai.endpoint', '') as string),
+              )?.contextWindow ?? 131072)}
               onChange={(v) => setNested('ai.context_window', v)}
               min={8192}
               step={4096}
@@ -3544,7 +3218,28 @@ const ConfigWindow: React.FC = () => {
                 onRerun={handleTestLlmRoutes}
               />
             )}
-            <ModelCompatibility targets={probeTargets} testing={llmTesting} />
+            <ModelCompatibility
+              targets={probeTargets}
+              testing={llmTesting}
+              onFixRoute={(key, patch) => {
+                if (key === 'main') {
+                  if ('send_temperature' in patch) setNested('ai.send_temperature', Boolean(patch.send_temperature));
+                  if ('send_max_tokens' in patch) setNested('ai.send_max_tokens', Boolean(patch.send_max_tokens));
+                  if ('reasoning' in patch) setNested('ai.reasoning', patch.reasoning ?? null);
+                } else if (key.startsWith('work:')) {
+                  const id = key.slice(5);
+                  const idx = workModels.findIndex(m => m.id === id);
+                  if (idx >= 0) patchWorkModel(idx, patch);
+                } else {
+                  const matched = routeTargets().find(r => r.key === key);
+                  if (matched) {
+                    if ('send_temperature' in patch) setNested(`${matched.prefix}.send_temperature`, Boolean(patch.send_temperature));
+                    if ('send_max_tokens' in patch) setNested(`${matched.prefix}.send_max_tokens`, Boolean(patch.send_max_tokens));
+                    if ('reasoning' in patch) setNested(`${matched.prefix}.reasoning`, patch.reasoning ?? null);
+                  }
+                }
+              }}
+            />
             <RoutingMatrix
               t={t}
               enabled={get('enable_routing_matrix', false)}
@@ -3678,7 +3373,9 @@ const ConfigWindow: React.FC = () => {
                   <ProviderSamplingFields presets={allProviderPresets} t={t} get={get} target={{ work: m, patch: patch => patchWorkModel(idx, patch) }} />
                   <NumberField
                     label={t('config.field_context_window')}
-                    value={m.context_window ?? 1000000}
+                    value={m.context_window ?? allProviderPresets.find(
+                      (p) => presetMatches(p, m.provider_type || 'openai', m.endpoint || ''),
+                    )?.contextWindow ?? get('ai.context_window', 131072)}
                     onChange={(v) => patchWorkModel(idx, { context_window: v })}
                     min={8192}
                     step={4096}
@@ -3899,7 +3596,7 @@ const ConfigWindow: React.FC = () => {
 
             <div style={{ ...sectionTitleStyle, marginTop: 28 }}>{t('config.section_tools_execution')}</div>
             <SchemaSettings command="get_desktop_settings" language={i18n.language}
-              get={(key, fallback) => get(key, fallback) as number} set={setNested} />
+              get={get} set={setNested} />
             <NumberField
               label={t('config.field_tool_max_iterations')}
               value={(get('tools.max_iterations', 10) as number) === 0 ? -1 : (get('tools.max_iterations', 10) as number)}
@@ -5203,11 +4900,6 @@ const ConfigWindow: React.FC = () => {
                   onChange={(v) => {
                     const newEngine = v as TtsConfigState['engine'];
                     setTtsConfig({ ...ttsConfig, engine: newEngine });
-                    if (newEngine === 'edgetts') {
-                      void loadEdgeTtsVoices(ttsEditCharId ?? undefined);
-                    } else {
-                      setEdgeTtsVoices([]);
-                    }
                   }}
                   options={[
                     { value: 'none', label: t('config.opt_tts_none') },
@@ -5220,6 +4912,7 @@ const ConfigWindow: React.FC = () => {
                     { value: 'mimo', label: t('config.opt_tts_mimo') },
                     { value: 'elevenlabs', label: t('config.opt_tts_elevenlabs') },
                     { value: 'gemini', label: 'Gemini 3.8 Expressive TTS' },
+                    { value: 'moss', label: 'MOSS TTS' },
                   ]}
                   labelExtra={(() => {
                     // 只有写了说明书的后端才显示帮助按钮：
@@ -5285,12 +4978,12 @@ const ConfigWindow: React.FC = () => {
                     { value: 'mimo', label: t('config.opt_tts_mimo') },
                     { value: 'elevenlabs', label: t('config.opt_tts_elevenlabs') },
                     { value: 'gemini', label: 'Gemini 3.8 Expressive TTS' },
+                    { value: 'moss', label: 'MOSS TTS' },
                   ]}
                 />
                 {/* 双实例并行模式：仅在所有角色都选择 GPT-SoVITS 引擎且配置了安装路径时显示 */}
                 {(() => {
-                  const allCharsUseGptsovits = characters.length >= 2
-                    && characters.every((c) => charTtsEngines[c.id] === 'gptsovits');
+                  const allCharsUseGptsovits = allUseGptsovits;
                   if (!allCharsUseGptsovits) return null;
                   return (
                     <div style={{ marginBottom: 8 }}>
@@ -6447,6 +6140,12 @@ const ConfigWindow: React.FC = () => {
                 )}
 
                 {/* Gemini 3.8 Expressive TTS 配置 */}
+                {(ttsConfig.engine === 'moss' || ttsConfig.fallback_engine === 'moss') && (
+                  <MossTtsSettings key={ttsEditCharId} characterId={ttsEditCharId ?? characters[0]?.id ?? ''}
+                    config={ttsConfig} change={patch => setTtsConfig({ ...ttsConfig, ...patch })}
+                    liveKey={get('realtime_voice.moss.api_key', '')}
+                    liveVoice={get('realtime_voice.moss.voice', '')} />
+                )}
                 {ttsConfig.engine === 'gemini' && (
                   <>
                     <div
@@ -6766,6 +6465,7 @@ const ConfigWindow: React.FC = () => {
                     </>
                   )}
 
+                {ttsConfig.engine !== 'moss' && (
                 <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
                   <button
                     onClick={handleTestTts}
@@ -6784,6 +6484,7 @@ const ConfigWindow: React.FC = () => {
                     {t('config.btn_test_tts')}
                   </button>
                 </div>
+                )}
               </>
             ) : (
               <div style={{ fontSize: 12, color: 'var(--panel-text-tertiary)' }}>{t('common.loading')}</div>
@@ -6813,9 +6514,13 @@ const ConfigWindow: React.FC = () => {
                   options={[
                     { value: 'doubao', label: t('config.opt_realtime_provider_doubao') },
                     { value: 'gemini_live', label: t('config.opt_realtime_provider_gemini_live') },
+                    { value: 'moss_live', label: 'MOSS Live' },
                     { value: 'gpt_live', label: t('config.opt_realtime_provider_gpt_live'), disabled: true },
                   ]}
                 />
+                {get<string>('realtime_voice.provider', 'doubao') === 'moss_live' && (
+                  <MossLiveSettings get={get} setNested={setNested} />
+                )}
                 {get<string>('realtime_voice.provider', 'doubao') === 'gemini_live' && (
                   <>
                     <TextField
@@ -7137,8 +6842,7 @@ const ConfigWindow: React.FC = () => {
               </CollapsibleSection>
             ))}
 
-            {/* DeepSeek 官方原生搜索子配置（启用 deepseek 时显示） */}
-            {get<string[]>('web_search.providers', ['duckduckgo']).includes('deepseek') && (
+            {/* 图片搜索可独立于网页搜索供应商启用。 */}
               <CollapsibleSection
                 title={t('config.section_web_search_deepseek')}
                 defaultOpen
@@ -7150,6 +6854,19 @@ const ConfigWindow: React.FC = () => {
                   placeholder={t('config.ph_ds_search_api_key')}
                   type="password"
                 />
+                <NumberField
+                  label={t('config.image_limit')}
+                  value={get('web_search.deepseek.image_daily_limit', 0)}
+                  onChange={(v) => setNested('web_search.deepseek.image_daily_limit', Math.max(0, Math.floor(v)))}
+                  min={0} step={1}
+                />
+                <ToggleField
+                  label={t('config.image_upload')}
+                  help={t('config.image_upload_help')}
+                  value={get('web_search.deepseek.allow_chat_image_upload', false)}
+                  onChange={(v) => setNested('web_search.deepseek.allow_chat_image_upload', v)}
+                />
+                {get<string[]>('web_search.providers', ['duckduckgo']).includes('deepseek') && <>
                 <TextField
                   label={t('config.field_ds_search_model')}
                   value={get('web_search.deepseek.model', '')}
@@ -7176,8 +6893,8 @@ const ConfigWindow: React.FC = () => {
                   min={10}
                   step={10}
                 />
+                </>}
               </CollapsibleSection>
-            )}
           </>
         );
       case 'about':

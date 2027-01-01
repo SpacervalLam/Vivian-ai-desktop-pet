@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronDown, Loader2, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, HelpCircle, Loader2, SlidersHorizontal, Wrench, XCircle } from 'lucide-react';
 import { probeParams, type ProbeTarget } from './llmProbe';
 
 const capabilities = ['chat', 'system', 'streaming', 'tools', 'streamingTools', 'parallelTools',
@@ -20,20 +20,87 @@ type Report = {
   findings: Finding[]; canProbe: boolean;
 };
 type Update = { available: boolean; automatic: boolean; version: number; canRollback: boolean; outcome: string };
-type Props = { targets: (ProbeTarget & { label: string })[]; testing: boolean };
+export type RouteFixPatch = {
+  send_temperature?: boolean;
+  send_max_tokens?: boolean;
+  reasoning?: null;
+};
+type RouteFix = {
+  id: string;
+  targetKey: string;
+  targetLabel: string;
+  descriptionKey: string;
+  patch: RouteFixPatch;
+};
+type Props = {
+  targets: (ProbeTarget & { label: string })[];
+  testing: boolean;
+  onFixRoute?: (key: string, patch: RouteFixPatch) => void;
+};
 
-export function ModelCompatibility({ targets, testing }: Props) {
+function sameModel(a: ProbeTarget, b: ProbeTarget): boolean {
+  return a.providerType === b.providerType
+    && a.endpoint.trim().replace(/\/+$/, '') === b.endpoint.trim().replace(/\/+$/, '')
+    && a.model.trim() === b.model.trim();
+}
+
+function collectFixes(
+  selected: ProbeTarget & { label: string },
+  routes: (ProbeTarget & { label: string })[],
+  features: Features,
+): RouteFix[] {
+  const fixes: RouteFix[] = [];
+  for (const route of routes) {
+    if (!sameModel(selected, route)) continue;
+    if (features.temperature === 'unsupported' && route.sendTemperature !== false) {
+      fixes.push({
+        id: `${route.key}:temperature`,
+        targetKey: route.key,
+        targetLabel: route.label,
+        descriptionKey: 'fixTemperature',
+        patch: { send_temperature: false },
+      });
+    }
+    if (features.maxTokens === 'unsupported' && route.sendMaxTokens !== false) {
+      fixes.push({
+        id: `${route.key}:maxTokens`,
+        targetKey: route.key,
+        targetLabel: route.label,
+        descriptionKey: 'fixMaxTokens',
+        patch: { send_max_tokens: false },
+      });
+    }
+    if (features.reasoning === 'unsupported' && route.reasoning?.mode === 'on') {
+      fixes.push({
+        id: `${route.key}:reasoning`,
+        targetKey: route.key,
+        targetLabel: route.label,
+        descriptionKey: 'fixReasoning',
+        patch: { reasoning: null },
+      });
+    }
+  }
+  return fixes;
+}
+
+export function ModelCompatibility({ targets, testing, onFixRoute }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   return <div className="model-compat">
     <button type="button" className="model-compat-heading" aria-expanded={open} onClick={() => setOpen(!open)}>
       <SlidersHorizontal size={16} aria-hidden />{t('modelCompatibility.title')}<ChevronDown size={16} aria-hidden />
     </button>
-    {open && <CompatibilityPanel targets={targets} testing={testing} />}
+    {open && <CompatibilityPanel targets={targets} testing={testing} onFixRoute={onFixRoute} />}
   </div>;
 }
 
-function CompatibilityPanel({ targets, testing }: Props) {
+function StatusIcon({ state }: { state: Support }) {
+  if (state === 'supported') return <CheckCircle2 size={13} aria-hidden />;
+  if (state === 'unsupported') return <XCircle size={13} aria-hidden />;
+  return <HelpCircle size={13} aria-hidden />;
+}
+
+function CompatibilityPanel({ targets, testing, onFixRoute }: Props) {
   const { t } = useTranslation();
   const label = (key: string) => t('modelCompatibility.' + key);
   const routes = targets.filter(tg => tg.endpoint && tg.model && tg.providerType !== 'jev');
@@ -44,6 +111,7 @@ function CompatibilityPanel({ targets, testing }: Props) {
   const [error, setError] = useState(false);
   const [update, setUpdate] = useState<Update>();
   const [updateMessage, setUpdateMessage] = useState('');
+  const [fixMessage, setFixMessage] = useState('');
   const [updating, setUpdating] = useState(false);
   const [revision, bump] = useState(0);
   const request = useRef(0);
@@ -67,6 +135,7 @@ function CompatibilityPanel({ targets, testing }: Props) {
     setReport(undefined);
     setPending('');
     setError(false);
+    setFixMessage('');
     if (params) void load('inspect');
     return () => { ++request.current; };
   }, [params, revision]);
@@ -94,6 +163,11 @@ function CompatibilityPanel({ targets, testing }: Props) {
     else manual[key] = value as Support;
     void load('override', manual);
   }
+  function applyFixes(items: RouteFix[]) {
+    if (!onFixRoute || !items.length) return;
+    for (const item of items) onFixRoute(item.targetKey, item.patch);
+    setFixMessage(t('modelCompatibility.fixApplied', { count: items.length }));
+  }
   function row(key: string, name: string) {
     if (!report) return null;
     const { features, sources, expiresAt } = report.profile;
@@ -101,42 +175,97 @@ function CompatibilityPanel({ targets, testing }: Props) {
     const source = sources[key];
     const test = report.findings.find(f => f.feature === key);
     const expiry = expiresAt[key];
+    const meta = [
+      source && label(source === 'probe' ? 'probeSource' : source),
+      test?.httpStatus && `HTTP ${test.httpStatus}`,
+      test?.reason && label(test.reason),
+      test && `${test.elapsedMs} ms`,
+    ].filter(Boolean).join(' · ');
     return <div className="model-compat-row" key={key}>
-      <div><strong>{name}</strong>
-        <small title={expiry ? t('modelCompatibility.expires', { date: new Date(expiry * 1000).toLocaleString() }) : undefined}>
-          {source && label(source === 'probe' ? 'probeSource' : source)}
-          {test && [source && ' · ', test.httpStatus && 'HTTP ' + test.httpStatus + ' · ',
-            test.reason && label(test.reason) + ' · ', test.elapsedMs + ' ms'].filter(Boolean).join('')}
-        </small>
+      <div className="model-compat-meta">
+        <strong>{name}</strong>
+        {meta && <small title={expiry ? t('modelCompatibility.expires', { date: new Date(expiry * 1000).toLocaleString() }) : undefined}>{meta}</small>}
       </div>
-      <span data-state={status}>{label(status)}</span>
+      <span className="model-compat-pill" data-state={status}>
+        <StatusIcon state={status} />
+        {label(status)}
+      </span>
       <select aria-label={name} disabled={busy} value={source === 'user' ? status : 'auto'}
         onChange={e => override(key, e.target.value)}>
         {['auto', 'supported', 'unsupported'].map(option => <option key={option} value={option}>{label(option)}</option>)}
       </select>
     </div>;
   }
+
+  const summary = report
+    ? capabilities.reduce((acc, key) => {
+        const st = report.profile.features[key] ?? 'unknown';
+        acc[st] += 1;
+        return acc;
+      }, { supported: 0, unsupported: 0, unknown: 0 })
+    : null;
+  const fixes = report && target && onFixRoute ? collectFixes(target, routes, report.profile.features) : [];
+
   return <div className="model-compat-panel">
     {target ? <>
       <select className="model-compat-target" aria-label={label('target')} value={target.key}
         disabled={busy} onChange={e => select(e.target.value)}>
         {routes.map(r => <option key={r.key} value={r.key}>{r.label} · {r.model} ({r.providerType})</option>)}
       </select>
-      <p>{label(report && !report.canProbe ? 'unavailable' : 'help')}</p>
+      <p className="model-compat-help">{label(report && !report.canProbe ? 'unavailable' : 'help')}</p>
       <div className="model-compat-actions">
         <button type="button" className="model-compat-primary" disabled={busy || testing || !report?.canProbe}
-          onClick={() => void load('probe')}>{pending === 'probe' ? label('running') : label('probe')}</button>
+          onClick={() => void load('probe')}>
+          {pending === 'probe' && <Loader2 size={14} className="llm-probe-spin" aria-hidden />}
+          {pending === 'probe' ? label('running') : label('probe')}
+        </button>
         <button type="button" disabled={busy || !report || !Object.keys(report.profile.expiresAt).length}
           onClick={() => void load('forget')}>{label('forget')}</button>
-        {pending && <Loader2 size={15} className="llm-probe-spin" aria-label={label('inspect')} />}
+        {pending && pending !== 'probe' && <Loader2 size={15} className="llm-probe-spin" aria-label={label('inspect')} />}
       </div>
       {error && <p role="alert">{label('failed')}</p>}
+      {fixMessage && <p className="model-compat-fix-status" role="status">{fixMessage}</p>}
       {report && <>
-        <p>{label('scope')}</p>
-        {!!report.findings.length && <p role="status">{t('modelCompatibility.results', { count: report.findings.length })}</p>}
-        {capabilities.map(key => row(key, label('features.' + key)))}
-        <details><summary>{label('advanced')}</summary>
-          {Object.entries(parameters).map(([key, name]) => row(key, name))}
+        <div className="model-compat-summary">
+          {summary && <>
+            <span className="model-compat-pill" data-state="supported"><StatusIcon state="supported" />{t('modelCompatibility.summarySupported', { count: summary.supported })}</span>
+            <span className="model-compat-pill" data-state="unsupported"><StatusIcon state="unsupported" />{t('modelCompatibility.summaryUnsupported', { count: summary.unsupported })}</span>
+            <span className="model-compat-pill" data-state="unknown"><StatusIcon state="unknown" />{t('modelCompatibility.summaryUnknown', { count: summary.unknown })}</span>
+          </>}
+          {!!report.findings.length && <span className="model-compat-count" role="status">{t('modelCompatibility.results', { count: report.findings.length })}</span>}
+        </div>
+        {fixes.length > 0 && (
+          <div className="model-compat-fixes" role="region" aria-label={label('fixesTitle')}>
+            <div className="model-compat-fixes-head">
+              <strong><AlertTriangle size={14} aria-hidden />{label('fixesTitle')}</strong>
+              {fixes.length > 1 && (
+                <button type="button" className="model-compat-fix-btn" onClick={() => applyFixes(fixes)}>
+                  <Wrench size={13} aria-hidden />{label('fixApplyAll')}
+                </button>
+              )}
+            </div>
+            <p>{label('fixesHelp')}</p>
+            {fixes.map(fix => (
+              <div className="model-compat-fix-row" key={fix.id}>
+                <div>
+                  <strong>{fix.targetLabel}</strong>
+                  <small>{label(fix.descriptionKey)}</small>
+                </div>
+                <button type="button" className="model-compat-fix-btn" onClick={() => applyFixes([fix])}>
+                  <Wrench size={13} aria-hidden />{label('fixApply')}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="model-compat-scope">{label('scope')}</p>
+        <div className="model-compat-grid">
+          {capabilities.map(key => row(key, label('features.' + key)))}
+        </div>
+        <details className="model-compat-details"><summary>{label('advanced')}</summary>
+          <div className="model-compat-grid">
+            {Object.entries(parameters).map(([key, name]) => row(key, name))}
+          </div>
         </details>
       </>}
     </> : <p>{label('empty')}</p>}

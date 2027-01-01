@@ -87,7 +87,7 @@ impl BeliefGenerator {
     pub fn new(router: Arc<ModelRouter>) -> Self {
         Self {
             router,
-            merge_overlap_threshold: 1,
+            merge_overlap_threshold: 2,
         }
     }
 
@@ -172,6 +172,7 @@ impl BeliefGenerator {
                  - Each belief must include source_ids (from the memory IDs below)\n\
                  - At most 3 beliefs, at most 2 goals\n\
                  - Use \"user\" for the user, \"self\" for yourself, \"world\" for the environment\n\
+                 - Write every statement and goal in the character's own plain, spoken first-person inner voice; no analyst, coach or task-spec wording\n\
                  - Output JSON only, no other text\n\n\
                  ## Existing Beliefs\n{}\n\n\
                  The following Beliefs already exist. If a new Belief is semantically duplicate with one of them, output the same statement to reinforce it; otherwise add a new one.\n\n\
@@ -196,6 +197,7 @@ impl BeliefGenerator {
                  - 各 belief には source_ids を含めること（下の記憶の ID から）\n\
                  - beliefs は最大3件、goals は最大2件\n\
                  - subject は \"user\" でユーザーを、\"self\" で自分を、\"world\" で環境を指す\n\
+                 - statement と goal はキャラクター自身の普段の話し言葉・一人称の内なる声で書く（カウンセラー口調やタスク説明調は避ける）\n\
                  - JSONのみを出力し、他のテキストは不要\n\n\
                  ## 既存の Belief\n{}\n\n\
                  以下の Belief は既に存在します。新 Belief がこれらと意味的に重複する場合は同じ statement を出力して強化し、そうでなければ新規追加してください。\n\n\
@@ -220,6 +222,7 @@ impl BeliefGenerator {
                  - 每条 belief 必须带 source_ids（来自下方记忆的 ID）\n\
                  - beliefs 最多 3 条，goals 最多 2 条\n\
                  - subject 用 \"user\" 指代用户，\"self\" 指代你自己，\"world\" 指代环境\n\
+                 - 每条 statement 和 goal 都用角色自己平时说话的口吻写（第一人称、口语、简短），不要写成心理咨询师/助理式行为准则或任务说明\n\
                  - 只输出 JSON，无其他文本\n\n\
                  ## 既有 Belief\n{}\n\n\
                  以下 Belief 已存在，若新 Belief 与之语义重复则输出相同 statement 进行强化，否则新增。\n\n\
@@ -264,7 +267,7 @@ impl BeliefGenerator {
             .collect();
 
         // 写入 Belief（走合并逻辑）
-        for draft in parsed.beliefs.iter().take(3) {
+        for (idx, draft) in parsed.beliefs.iter().take(3).enumerate() {
             if draft.source_ids.is_empty() {
                 tracing::debug!("[BeliefGenerator] Belief 草稿无 source_ids，丢弃：{}", draft.statement);
                 continue;
@@ -279,8 +282,9 @@ impl BeliefGenerator {
                 .into_iter()
                 .collect();
 
+            let short_id = &uuid::Uuid::new_v4().simple().to_string()[..6];
             let belief = Belief {
-                id: format!("belief_{}_{}", now, &draft.statement.chars().take(8).collect::<String>()),
+                id: format!("belief_{}_{}_{}", now, idx, short_id),
                 statement: draft.statement.clone(),
                 subject: if draft.subject.is_empty() { "user".to_string() } else { draft.subject.clone() },
                 category: parse_category(&draft.category),
@@ -325,9 +329,10 @@ impl BeliefGenerator {
         }
 
         // 写入 Goal（先 deactivate 旧的同类，再添加新的）
-        for draft in parsed.goals.iter().take(2) {
+        for (idx, draft) in parsed.goals.iter().take(2).enumerate() {
+            let short_id = &uuid::Uuid::new_v4().simple().to_string()[..6];
             let goal = Goal::new(
-                format!("goal_{}_{}", now, &draft.description.chars().take(8).collect::<String>()),
+                format!("goal_{}_{}_{}", now, idx, short_id),
                 draft.description.clone(),
                 parse_goal_origin(&draft.origin),
                 draft.priority.clamp(0.0, 1.0),

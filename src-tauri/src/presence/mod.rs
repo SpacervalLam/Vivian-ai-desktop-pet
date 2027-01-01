@@ -22,7 +22,8 @@ pub(crate) mod activity_budget;
 pub(crate) mod token_budget;
 
 pub use background_tasks::{
-    spawn_knowledge_acquisition, spawn_memory_consolidation, spawn_user_cognition_consolidation,
+    spawn_knowledge_acquisition, spawn_memory_consolidation, spawn_rest_consolidation,
+    spawn_user_cognition_consolidation,
 };
 pub use config::PresenceConfig;
 pub use meme_acquisition::spawn_meme_acquisition_loop;
@@ -421,6 +422,24 @@ impl PresenceManager {
         true
     }
 
+    /// 在进入自主 Rest 状态后显式启动记忆沉淀与用户认知整理。
+    /// 手动 UI/展示态切换（`UserInteraction`）不自动触发，由执行中枢在生物节律休息时调用。
+    pub fn start_rest_consolidation(&self) -> bool {
+        let spawner = {
+            let _gate = self.transition_gate.lock();
+            if self.is_task_in_progress() {
+                return false;
+            }
+            let Some(spawner) = self.rest_task_spawner.read().clone() else {
+                return false;
+            };
+            self.begin_task_inner();
+            spawner
+        };
+        spawner();
+        true
+    }
+
     pub fn recent_history(&self, n: usize) -> Vec<PresenceEvent> {
         let state = self.state.read();
         let len = state.history.len();
@@ -785,6 +804,26 @@ mod lifecycle_tests {
         assert!(manager.start_private_learning());assert_eq!(manager.current(),PresenceState::Online);
         assert!(!manager.start_private_learning());assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),1);
         assert!(manager.finish_task(&PresenceConfig::default()).is_none());assert_eq!(manager.current(),PresenceState::Online);
+    }
+    #[test]
+    fn rest_consolidation_runs_once_and_preserves_rest_state() {
+        let manager = PresenceManager::new_with_temp_dir("rest-consolidation").unwrap();
+        assert!(!manager.start_rest_consolidation());
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        manager.set_rest_task_spawner(Arc::new(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }));
+        manager
+            .transition(PresenceState::Rest, PresenceChangeReason::PersonalNeeds)
+            .unwrap();
+        assert!(manager.start_rest_consolidation());
+        assert!(manager.is_task_in_progress());
+        assert!(!manager.start_rest_consolidation());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(manager.finish_task(&PresenceConfig::default()).is_none());
+        assert!(!manager.is_task_in_progress());
+        assert_eq!(manager.current(), PresenceState::Rest);
     }
     #[test]
     fn five_residents_decide_independently_and_only_resume_their_own_break() {

@@ -296,9 +296,9 @@ impl UserEntityState {
 
     /// 用户活跃信号（来自 proactive tick 的 idle_seconds < 60）
     ///
-    /// 当从 Away → Present 时返回回归事件，携带实际离开时长供 Observation 生成。
-    /// 回归时清除当前活动状态（上一个持续状态如睡觉/出门已结束）。
-    pub fn mark_present(&self) -> Option<ReturnEvent> {
+    /// 当从 Away → Present 时返回回归事件（携带离开时长）以及需要封存的离线期间持续活动。
+    /// 用户原本就在场时（was_away == false）绝不清除 `current_activity`，避免每 10 秒心跳擦掉正在进行的活动。
+    pub fn mark_present_with_away_activity(&self) -> (Option<ReturnEvent>, Option<UserActivity>) {
         let mut inner = self.inner.write();
         let now = chrono::Local::now().timestamp() as f64;
         let was_away = inner.presence == UserPresence::Away;
@@ -311,21 +311,27 @@ impl UserEntityState {
         inner.presence = UserPresence::Present;
         inner.last_active_at = now;
         inner.away_since = None;
-        // 回归后清空预期与超时标志（下次离开时重新建立）
-        inner.expected_return = None;
         inner.overdue_observed = false;
-        // 回归时清除持续活动：用户回来意味着上一个持续状态（睡觉/出门/上班）已结束
-        inner.current_activity = None;
 
         if was_away {
-            Some(ReturnEvent {
-                away_secs,
-                expected,
-                returned_at: now,
-            })
+            // 仅在真正从离开回归时清空预期与离线持续活动（睡觉/出门/上班结束）
+            inner.expected_return = None;
+            let ended_activity = inner.current_activity.take();
+            (
+                Some(ReturnEvent {
+                    away_secs,
+                    expected,
+                    returned_at: now,
+                }),
+                ended_activity,
+            )
         } else {
-            None
+            (None, None)
         }
+    }
+
+    pub fn mark_present(&self) -> Option<ReturnEvent> {
+        self.mark_present_with_away_activity().0
     }
 
     /// 设置用户当前持续活动（由 LLM 反思阶段调用）

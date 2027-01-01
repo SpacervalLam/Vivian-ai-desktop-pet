@@ -10,6 +10,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { changeLanguage } from '../i18n';
+import { synchronizeWindowLanguage } from '../utils/windowLanguage';
 import MindInspector from './mind-inspector/MindInspector';
 import {
   PET_REVEAL_EVENT,
@@ -183,25 +184,8 @@ const MemoryWindow: React.FC = () => {
 
   // 语言变更监听
   useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void (async () => {
-      try {
-        unlisten = await listen<{ language: string }>('config:language-changed', (e) => {
-          if (e.payload?.language) void changeLanguage(e.payload.language);
-        });
-        if (cancelled) {
-          unlisten();
-          return;
-        }
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
+    const sync = synchronizeWindowLanguage(changeLanguage, { readInitial: false });
+    return sync.dispose;
   }, []);
 
   // 主题：统一使用 useGlobalTheme（支持手动主题、跟随系统与日出日落自动切换）

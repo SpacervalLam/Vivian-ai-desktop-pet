@@ -26,6 +26,11 @@ function endOf(text, start, block = true) {
       continue;
     }
     if (quoted) { if (c === '\\') i++; else if (c === '"') quoted = false; continue; }
+    // Rust char literals can contain a double quote or a brace. Lifetimes have no closing quote.
+    if (c === "'") {
+      const literal = /^'(?:\\.|[^'\\\n])'/u.exec(text.slice(i, i + 5));
+      if (literal) { i += literal[0].length - 1; continue; }
+    }
     if (c === '/' && next === '/') { line = true; i++; continue; }
     if (c === '/' && next === '*') { comment = 1; i++; continue; }
     if (c === '"') { quoted = true; continue; }
@@ -50,7 +55,7 @@ const constant = name => {
 };
 const modulePath = name => JSON.stringify(path.resolve(`src-tauri/src/brain/${name}.rs`).replaceAll('\\', '/'));
 const requestBody = (await readFile('src-tauri/src/providers/request_body.rs', 'utf8')).split('#[cfg(test)]')[0];
-const types = ['PendingInput', 'CodingImage', 'CodingWidget', 'CodingFileRef', 'CodingMessage', 'CodingTokenUsage',
+const types = ['PendingInput', 'CodingWidget', 'CodingFileRef', 'CodingMessage', 'CodingTokenUsage',
   'CodingStats', 'ExtraWorkspace', 'CodingSession', 'WorkTodo', 'FileChange', 'CodingFileChangeView']
   .map(name => item(source, `pub struct ${name} {`, true)).join('\n');
 const requestView = item(source, 'struct WorkRequestView {');
@@ -62,6 +67,7 @@ const tests = ['legacy_low_reasoning_level_migrates_to_off_once', 'continuation_
   'rendered_snapshot_is_included_in_compaction_pressure', 'work_slash_goal_retains_its_task_and_receipts_on_resume',
   'work_slash_plan_approves_only_the_recorded_draft', 'work_slash_restores_legacy_approved_plans_for_execution']
   .map(name => `#[test]\n${fn(name)}`).join('\n');
+const executor = await readFile('src-tauri/src/tools/executor.rs', 'utf8');
 const directoryTools = await readFile('src-tauri/src/tools/builtin/coding_tools.rs', 'utf8');
 const fileTools = await readFile('src-tauri/src/tools/builtin/file_tools.rs', 'utf8');
 const listImpl = item(directoryTools, 'impl Tool for ListDirTool {');
@@ -148,7 +154,7 @@ try {
 #[cfg(test)] mod recovery_tools {
   use serde_json::{json,Value};
   struct ToolUseContext {working_directory:String}
-  impl ToolUseContext { fn resolve_path(&self,path:&str)->String {
+  impl ToolUseContext { fn is_work_agent(&self)->bool { true } fn resolve_path(&self,path:&str)->String {
     let p=std::path::Path::new(path);if p.is_absolute(){path.into()}else{std::path::Path::new(&self.working_directory).join(p).to_string_lossy().into()}
   }}
   struct ToolResult {success:bool,data:Option<Value>}
@@ -184,7 +190,7 @@ try {
     impl ReadFileTool {${item(fileImpl, 'async fn call(')}}
     #[tokio::test] async fn budgeted_pages_roundtrip_and_bad_offset_fails() {
       let root=tempfile::tempdir().unwrap();let path=root.path().join("output.txt");
-      let raw="甲🙂乙".repeat(1500);std::fs::write(&path,&raw).unwrap();
+      let raw="甲🙂乙".repeat(5000);std::fs::write(&path,&raw).unwrap();
       let ctx=ToolUseContext{working_directory:root.path().to_string_lossy().into()};
       let mut offset=0;let mut text=String::new();
       loop {
@@ -200,7 +206,9 @@ try {
 }
 // This fixture isolates work settlement; the advisor's persisted context is tested in the desktop crate.
 pub mod plugin_advisor { pub fn context(_:&str)->String {String::new()} }
-pub mod types { pub mod response {
+pub mod types {
+    #[path=${modulePath('../types/attachment')}] pub mod attachment;
+    pub mod response {
   use serde::{Serialize, Deserialize};
   #[derive(Debug, Clone, Serialize, Deserialize)] pub struct MessageToolCall { pub id:String, pub name:String, pub arguments:serde_json::Value }
   pub struct MessageImage { pub media_type:String, pub data:String, pub url:Option<String>, pub detail:Option<String> }
@@ -278,7 +286,9 @@ pub mod utils {
   }
   pub mod token_estimate { const BYTES_PER_TOKEN:usize=4; ${item(tokenSource, 'pub fn estimate_tokens(')} }
 }
+pub mod cross_character { pub fn display_name(id:&str)->String { id.into() } }
 pub mod tools {
+  #[path=${modulePath('../tools/surface')}] pub mod surface;
   pub mod types {
     use serde::{Deserialize, Serialize};
     use std::sync::Arc;
@@ -292,7 +302,10 @@ pub mod tools {
   pub struct ToolSystem {pub outcomes:std::collections::HashMap<String,types::ToolResult>,pub started:Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>}
   impl ToolSystem { pub fn can_parallelize_read(&self,name:&str)->bool {crate::brain::work_harness::parallel_read(name)} }
   pub mod executor {
-    pub fn text_page_budget(requested:usize)->usize {requested.min(1800)}
+    struct Config { max_result_chars:usize }
+    fn current_runtime_config()->Config {Config {max_result_chars:2800}}
+    ${executor.match(/const WORK_TEXT_PAGE_MAX_CHARS:[^;]+;/)[0]}
+    ${item(executor, 'pub(crate) fn text_page_budget_for(')}
     pub async fn execute_tool_use(name:&str,_:serde_json::Value,tools:&super::ToolSystem,_:&super::types::ToolUseContext,_:Option<()>)->super::types::ToolResult {
       if let Some(started)=&tools.started {started.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}
       let result=tools.outcomes.get(name).expect("fixture outcome").clone();
@@ -386,6 +399,7 @@ pub mod brain {
     use super::coding_input_queue::InputQueue;
     use super::work_slash::{self, Action as SlashAction};
     ${item(inputService, 'fn validate(')}
+    pub use crate::types::attachment::CodingImage;
     ${types}\n${enums}\n${requestView}
     ${item(source, "pub struct WorkMemoryDocument {", true)}
     static MEMORY_POLICY_GATE: std::sync::LazyLock<parking_lot::Mutex<()>> = std::sync::LazyLock::new(Default::default);
@@ -412,6 +426,11 @@ ${fn('goal_status_after_turn')}
     fn project_memory_path(wd:&str)->std::path::PathBuf {std::path::Path::new(wd).join(".vivian/memory.md")}
     fn intact_history_boundary(_:&[CodingMessage],split:usize)->usize {split}
     fn prune_tool_result(content:&str,max:usize)->String {content.chars().take(max).collect()}
+    ${pubFn('actor_companion_id')}
+    ${pubFn('format_actor_label')}
+    ${fn('extract_preview_u64')}
+    ${fn('extract_preview_str')}
+    ${fn('project_tool_result_for_llm')}
     fn session_cache_from_loaded(sessions:BTreeMap<String,CodingSession>)->BTreeMap<String,CodingSession> {sessions}
     struct CodingAgentService {active_runs:Arc<super::coding_cancel::Runs>,sessions:RwLock<BTreeMap<String,CodingSession>>}
     impl CodingAgentService {
@@ -471,7 +490,7 @@ ${fn('goal_status_after_turn')}
       #[test] fn steering_is_prioritized_in_the_first_persisted_revision_and_retries_do_not_duplicate() {
         let service=CodingAgentService {active_runs:Default::default(),sessions:RwLock::new(BTreeMap::from([("a".into(),test_session("a","",0))]))};
         let id=uuid::Uuid::new_v4().to_string();
-        let mut payload=PendingInput {content:"/help".into(),images:vec![],file_refs:vec![]};
+        let mut payload=PendingInput {actor:None,content:"/help".into(),images:vec![],file_refs:vec![]};
         assert!(service.change_input_queue("a","add_steering",&id,payload.clone()).is_err());
         assert!(service.input_queue("a").unwrap().items.is_empty());
         payload.content="stop after reviewing".into();
@@ -488,11 +507,11 @@ ${fn('goal_status_after_turn')}
       #[test] fn host_input_queue_keeps_attachments_edits_and_restart_pause() {
         let service=CodingAgentService {active_runs:Default::default(),sessions:RwLock::new(BTreeMap::from([("a".into(),test_session("a","",0)),("b".into(),test_session("b","",0))]))};
         let id=uuid::Uuid::new_v4().to_string();
-        let payload=PendingInput {content:"initial".into(),images:vec![CodingImage {media_type:"image/png".into(),data:"BASE64".into(),name:Some("image".into())}],file_refs:vec![CodingFileRef {path:"src/a.rs".into(),content:None,error:None}]};
+        let payload=PendingInput {actor:None,content:"initial".into(),images:vec![CodingImage {media_type:"image/png".into(),data:"BASE64".into(),name:Some("image".into())}],file_refs:vec![CodingFileRef {path:"src/a.rs".into(),content:None,error:None}]};
         service.change_input_queue("a","add",&id,payload.clone()).unwrap();
         service.change_input_queue("a","add",&id,payload.clone()).unwrap();
         assert_eq!(service.input_queue("a").unwrap().items.len(),1);
-        service.change_input_queue("a","edit",&id,PendingInput {content:"edited".into(),images:vec![],file_refs:vec![]}).unwrap();
+        service.change_input_queue("a","edit",&id,PendingInput {actor:None,content:"edited".into(),images:vec![],file_refs:vec![]}).unwrap();
         service.change_input_queue("a","steer",&id,payload.clone()).unwrap();
         let queue=service.input_queue("a").unwrap();
         assert_eq!(queue.items[0].payload.content,"edited");
@@ -512,7 +531,7 @@ ${fn('goal_status_after_turn')}
       #[test] fn concurrent_queue_additions_preserve_every_unique_message() {
         let service=Arc::new(CodingAgentService {active_runs:Default::default(),sessions:RwLock::new(BTreeMap::from([("a".into(),test_session("a","",0))]))});
         let threads:Vec<_>=(0..16).map(|index| {let service=service.clone();std::thread::spawn(move || {
-          let id=uuid::Uuid::new_v4().to_string();let payload=PendingInput {content:format!("item {index}"),images:vec![],file_refs:vec![]};
+          let id=uuid::Uuid::new_v4().to_string();let payload=PendingInput {actor:None,content:format!("item {index}"),images:vec![],file_refs:vec![]};
           service.change_input_queue("a","add",&id,payload.clone()).unwrap();
           service.change_input_queue("a","add",&id,payload).unwrap();
         })}).collect();

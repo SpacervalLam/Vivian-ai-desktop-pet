@@ -23,6 +23,7 @@ mod utils {
         pub fn get_user_data_dir() -> std::path::PathBuf { panic!("tests never use application data") }
     }
     #[path = ${source('utils/git_changes')}] pub mod git_changes;
+    #[path = ${source('utils/git_repository')}] pub mod git_repository;
 }
 #[path = ${source('commands/coding_agent/preview_file')}] mod preview_file;
 #[path = ${source('brain/work_workspace')}] mod work_workspace;
@@ -41,7 +42,7 @@ uuid={version="1",features=["v4"]}
 chardetng="0.1"
 encoding_rs="0.8"
 `);
-  // The imported Git adapter also defines a push/pull lifecycle suite. Keep the
+  // The repository service also defines a push/pull lifecycle suite. Keep the
   // default workbench run local to the three reviewed modules. The extended run
   // additionally spawns Git's transport helper against a temporary bare repo.
   const modules = process.argv.includes('--with-repository-commands')

@@ -66,6 +66,7 @@ pub struct ResolvedTurn {
     pub execution_actor: Option<String>,
 }
 
+#[cfg(test)]
 impl ResolvedTurn {
     pub fn for_actor(mut self, channel: &str, current: &str) -> Self {
         if channel == "broadcast" {
@@ -105,8 +106,10 @@ impl ResolvedTurn {
     }
 }
 
+#[cfg(test)]
 pub const RESOLVE_SYSTEM: &str = include_str!("../../prompts/execution/intent-resolve-system.en.md");
 
+#[cfg(test)]
 pub const ASSIGNMENT_SYSTEM: &str = include_str!("../../prompts/execution/intent-assignment.en.md");
 
 fn normalized(text: &str) -> String {
@@ -156,13 +159,13 @@ impl TaskTracker {
 
     /// Every user turn owns a revision; late results cannot overwrite a newer turn.
     ///
-    /// 生产路径一律走 [`Self::begin_resolved`]（它带意图解析结果）；
-    /// 这个无 resolved 的重载只供单测构造初始状态。
+    /// Test convenience for ordinary turns without an explicit room assignment.
     #[cfg(test)]
     pub fn begin(&mut self, input: &str, new_request: bool, empty_history: bool, now: f64) -> (u64, Option<Continuation>) {
         self.begin_resolved(input, new_request, empty_history, now, None)
     }
 
+    #[cfg(test)]
     pub fn snapshot(&self, now: f64) -> Option<Value> {
         self.active_task(now)
             .and_then(|task| serde_json::to_value(task).ok())

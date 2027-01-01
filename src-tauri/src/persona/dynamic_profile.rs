@@ -517,7 +517,7 @@ mod tests {
             );
         }
         let formatted = profile.format_for_prompt();
-        assert!(formatted.contains("Vivian近期行为画像"));
+        assert!(formatted.contains("近期行为画像"));
         assert_eq!(profile.inner.read().turns.len(), 5);
         assert!(formatted.contains("最近话题："));
     }

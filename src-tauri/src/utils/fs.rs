@@ -41,6 +41,11 @@ pub fn backup_corrupted_file(path: &Path) -> Option<PathBuf> {
 /// 要么是完整新内容，不会出现半截 JSON。配合 [`load_json_or_backup`]：
 /// 极端情况下仍损坏的文件会在下次加载时被备份并按空态处理。
 pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    atomic_write_parts(path, &[content])
+}
+
+/// Publish one replacement from non-contiguous slices without a second full-file allocation.
+pub fn atomic_write_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -49,13 +54,14 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
     let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
-    {
+    let mut f = std::fs::File::create_new(&tmp)?;
+    let result = (|| {
         use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(content)?;
+        for part in parts { f.write_all(part)?; }
         f.sync_all()?;
-    }
-    let result = replace_file(&tmp, path);
+        drop(f);
+        replace_file(&tmp, path)
+    })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

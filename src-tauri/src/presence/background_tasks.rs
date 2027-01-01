@@ -99,7 +99,7 @@ pub fn spawn_knowledge_acquisition(
         let Some(_activity) = super::activity_budget::try_acquire(&char_id) else {
             completion.finish(json!({"status":"skipped","summary":"已有后台活动，稍后再整理"})); return;
         };
-        if crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
+        if crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
             completion.finish(json!({"status":"skipped","summary":"工作任务执行中，暂缓自主整理"})); return;
         }
         // 从 AppState 读取 web_search 配置 + 代理 URL
@@ -198,7 +198,7 @@ pub fn spawn_memory_consolidation(
         let Some(_activity) = super::activity_budget::try_acquire(&char_id) else {
             completion.finish(json!({"status":"skipped","summary":"已有后台活动，稍后再整理"})); return;
         };
-        if crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
+        if crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
             completion.finish(json!({"status":"skipped","summary":"工作任务执行中，暂缓自主整理"})); return;
         }
         // 直接调 pipeline.run，跳过 MemoryConsolidator 的 6h 冷却
@@ -231,6 +231,141 @@ pub fn spawn_memory_consolidation(
     });
 }
 
+/// 串行执行 Rest 记忆沉淀 + 用户认知整理（共享同一 activity_budget 许可，彻底避免并发抢锁跳过）。
+pub fn spawn_rest_consolidation(
+    char_id: String,
+    app: AppHandle,
+    presence: Arc<PresenceManager>,
+    pipeline: Arc<ConsolidationPipeline>,
+    memory: Arc<MemoryManager>,
+    router: Arc<ModelRouter>,
+    mind: Arc<Mind>,
+    world_state: Arc<WorldState>,
+    recent_n: usize,
+) {
+    let mut completion =
+        PresenceTaskGuard::new(&char_id, "memory_consolidation", &app, &presence, &memory);
+    tokio::spawn(async move {
+        let cancel = crate::utils::cancel_token::cancel_token();
+        if cancel.is_cancelled() {
+            return;
+        }
+        let _ = app.emit(
+            "presence:task_started",
+            json!({
+                "character_id": &char_id,
+                "task": "memory_consolidation",
+            }),
+        );
+
+        let Some(_activity) = super::activity_budget::try_acquire(&char_id) else {
+            completion.finish(json!({"status":"skipped","summary":"已有后台活动，稍后再整理"}));
+            return;
+        };
+        if crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
+            completion.finish(json!({"status":"skipped","summary":"工作任务执行中，暂缓自主整理"}));
+            return;
+        }
+        if cancel.is_cancelled() {
+            return;
+        }
+
+        // 1. 记忆沉淀流水线（Stage 1/2/3）+ Stage 4 BeliefGenerator / Stage 5 memory.md 整理
+        let mem_result = tokio::select! {
+            _ = cancel.cancelled() => return,
+            result = tokio::time::timeout(
+                std::time::Duration::from_secs(10 * 60),
+                pipeline.run(&memory),
+            ) => result,
+        };
+        let stage1_summaries = match mem_result {
+            Ok(Ok(r)) => Some(r.stage1_summaries),
+            Ok(Err(e)) => {
+                tracing::warn!("[Presence:{}] Rest 记忆沉淀流水线失败: {}", char_id, e);
+                None
+            }
+            Err(_) => {
+                tracing::warn!("[Presence:{}] Rest 记忆沉淀超时", char_id);
+                None
+            }
+        };
+        if !cancel.is_cancelled() {
+            if let Some(consolidator) = crate::character_registry::get_brain(&char_id)
+                .and_then(|b| b.consolidator.clone())
+            {
+                let _ = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    r = tokio::time::timeout(
+                        std::time::Duration::from_secs(8 * 60),
+                        consolidator.consolidate(),
+                    ) => r,
+                };
+            }
+            // 低频后台内容探索（6 小时节流）：让 discover_round 在后台跑起来，不再等实时聊天阻塞 20-60s
+            let _ = tokio::select! {
+                _ = cancel.cancelled() => return,
+                r = tokio::time::timeout(
+                    std::time::Duration::from_secs(3 * 60),
+                    crate::discovery::maybe_background_discover_round(&char_id),
+                ) => r,
+            };
+        }
+
+        // 2. 串行执行用户认知整理（沿用同一 activity_budget 许可，不再互相挤掉）
+        let mut cognition_payload = json!({});
+        if !cancel.is_cancelled()
+            && !crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&char_id)
+        {
+            let _ = app.emit(
+                "presence:task_started",
+                json!({
+                    "character_id": &char_id,
+                    "task": "user_cognition_consolidation",
+                }),
+            );
+            let engine = UserCognitionEngine::new(router);
+            let behavior_log = world_state.behavior_log();
+            let cog_res = tokio::select! {
+                _ = cancel.cancelled() => return,
+                r = tokio::time::timeout(
+                    std::time::Duration::from_secs(10 * 60),
+                    engine.consolidate_behaviors_to_beliefs(&behavior_log, &mind, recent_n),
+                ) => r,
+            };
+            cognition_payload = match cog_res {
+                Ok(Ok(r)) => json!({
+                    "character_id": &char_id,
+                    "task": "user_cognition_consolidation",
+                    "raw_count": r.raw_count,
+                    "beliefs_created": r.beliefs_created,
+                    "beliefs_reinforced": r.beliefs_reinforced,
+                }),
+                Ok(Err(e)) => {
+                    tracing::warn!("[Presence:{}] 用户认知整理失败: {}", char_id, e);
+                    json!({
+                        "character_id": &char_id,
+                        "task": "user_cognition_consolidation",
+                        "error": e.to_string(),
+                    })
+                }
+                Err(_) => json!({
+                    "character_id": &char_id,
+                    "task": "user_cognition_consolidation",
+                    "status": "timeout",
+                }),
+            };
+            let _ = app.emit("presence:task_finished", &cognition_payload);
+        }
+
+        completion.finish(json!({
+            "character_id": &char_id,
+            "task": "memory_consolidation",
+            "stage1_summaries": stage1_summaries.unwrap_or(0),
+            "user_cognition": cognition_payload,
+        }));
+    });
+}
+
 /// 启动 Rest 用户认知整理任务
 ///
 /// 在记忆沉淀之后串行调用：从行为日志（UserBehaviorLog）提炼出用户习惯 Belief
@@ -258,7 +393,7 @@ pub fn spawn_user_cognition_consolidation(
         let Some(_activity) = super::activity_budget::try_acquire(&char_id) else {
             completion.finish(json!({"status":"skipped","summary":"已有后台活动"})); return;
         };
-        if crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
+        if crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&char_id) {
             completion.finish(json!({"status":"skipped","summary":"工作任务执行中"})); return;
         }
         let _ = app.emit(

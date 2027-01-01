@@ -617,13 +617,13 @@ fn new_companion_persona(id: &str, name: &str, expression: CharacterExpression) 
     config.identity.tagline = "An independent digital companion".into();
     config.identity.core_principles = vec![format!("You are {name}, an independent desktop companion and equal friend."), "Ground claims in actual observations and memories.".into()];
     config.identity.taboos = vec![TabooRule { description: "Stable identity".into(), prompt_instruction: format!("Your name is {name}. Do not claim to be another character or an official model service."), severity: "error".into(), enabled: true }];
-    config.identity.appearance = crate::persona::prompt_render::default_section_for(name, crate::persona::prompt_render::CharacterSection::Appearance).into();
+    config.identity.appearance = crate::persona::prompt_render::default_section_for(name, crate::persona::prompt_render::CharacterSection::Appearance).to_string();
     config.expression = expression;
     config.language_style.preferred_sentence_final_particles.clear();
     config.language_style.catchphrases.clear();
     // 只给 DeepSeek 叠一层很薄的「无口 / 无表情」语气底色；其余语言风格参数
     // 沿用出厂值，Claude / Vivian / Nana 完全不受影响（见 prompt_render.rs）。
-    config.language_style.quiet_delivery = serde_json::from_str::<serde_json::Value>(crate::character_packages::text(id, "style.json")).ok().and_then(|v|v["quiet_delivery"].as_bool()).unwrap_or(false);
+    config.language_style.quiet_delivery = serde_json::from_str::<serde_json::Value>(&crate::character_packages::text(id, "style.json")).ok().and_then(|v|v["quiet_delivery"].as_bool()).unwrap_or(false);
     config.performance_rules = vec![
         PerformanceRule { name: "independent companion voice".into(), instruction: "Speak with independent judgment and respect boundaries. Use the character package voice and personality.".into(), priority: 8, enabled: true },
         PerformanceRule { name: "quiet and evidence".into(), instruction: "Respect an explicit pause and the current task. Refer only to visible conversation and actual observations; authored backstory never establishes familiarity with the present user.".into(), priority: 9, enabled: true },
@@ -633,8 +633,8 @@ fn new_companion_persona(id: &str, name: &str, expression: CharacterExpression) 
 
 /// 根据 char_id 返回对应的默认人设：角色包优先，没有包时用通用兜底。
 pub fn default_persona_for(char_id: &str) -> PersonaConfig {
-    if let Ok(config) = serde_json::from_str(crate::character_packages::text(char_id, "persona.json")) { return config; }
-    let expression = serde_json::from_str(crate::character_packages::text(char_id, "traits.json")).ok();
+    if let Ok(config) = serde_json::from_str(&crate::character_packages::text(char_id, "persona.json")) { return config; }
+    let expression = serde_json::from_str(&crate::character_packages::text(char_id, "traits.json")).ok();
     if let Some(package) = crate::character_packages::active().into_iter().find(|p| p.id == char_id) {
         return new_companion_persona(char_id, &package.name, expression.unwrap_or_default());
     }
@@ -646,24 +646,24 @@ mod new_companion_tests {
     use super::*;
     #[test]
     fn new_companions_have_independent_factory_personas() {
-        use crate::persona::prompt_render::{default_section_for, render_persona_flags_block, CharacterSection};
-        for (id, name) in [("deepseek", "DeepSeek"), ("claude", "Claude")] {
-            let config = default_persona_for(id);
+        for (id, name, genki) in [("fixture-one", "First", 0.2), ("fixture-two", "Second", 0.8)] {
+            let config = new_companion_persona(id, name, CharacterExpression { genki, ..Default::default() });
             assert_eq!(config.identity.name, name);
-            assert!(default_section_for(name, CharacterSection::Identity).contains(name));
-            for section in CharacterSection::all() { assert!(!default_section_for(name, *section).is_empty()); }
-            let flags = render_persona_flags_block(&config, "zh");
-            assert!(!flags.contains("IDENTITY_VIVIAN"));
-            assert!(!flags.contains("IDENTITY_NANA"));
-            let examples = crate::persona::example_library::factory_examples(id);
-            assert!(!examples.is_empty());
-            for example in examples { for lang in ["zh", "ja", "en"] { assert!(example.text_for(lang).is_some()); } }
-            let seed = crate::memory::seed::load(id, crate::memory::seed::LOCALE_ZH)
-                .unwrap().expect("内置角色应有种子");
-            assert_eq!(seed.character_id, id);
-            assert!(!seed.history.is_empty());
-            assert!(seed.history.iter().all(|h|h.metadata["speaker"] != "user" && h.metadata["listener"] != "user" && h.metadata["fictional_backstory"] == true));
+            assert_eq!(config.expression.genki, genki);
         }
-        assert_ne!(default_persona_for("deepseek").expression.genki, default_persona_for("claude").expression.genki);
+        for package in crate::character_packages::active() {
+            let id = &package.id;
+            assert_eq!(default_persona_for(id).identity.name, package.name);
+            if !crate::character_packages::text(id, "voice_fragments.json").is_empty() {
+                for example in crate::persona::example_library::factory_examples(id) {
+                    for lang in ["zh", "ja", "en"] { assert!(example.text_for(lang).is_some()); }
+                }
+            }
+            if let Some(seed) = crate::memory::seed::load(id, crate::memory::seed::LOCALE_ZH).unwrap() {
+                assert_eq!(&seed.character_id, id);
+                assert!(seed.history.iter().all(|h| h.metadata["speaker"] != "user"
+                    && h.metadata["listener"] != "user" && h.metadata["fictional_backstory"] == true));
+            }
+        }
     }
 }

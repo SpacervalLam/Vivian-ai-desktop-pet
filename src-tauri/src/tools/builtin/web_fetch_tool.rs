@@ -269,7 +269,7 @@ impl Tool for WebFetchTool {
                     payload["url"].as_str(),
                     payload["text"].as_str().and_then(|s| s.split_once('\n')),
                 ) {
-                    crate::commands::provider_presets::record_official_read(
+                    crate::provider_preset_service::record_official_read(
                         &ctx.session_id, &url, final_url, body,
                     );
                 }

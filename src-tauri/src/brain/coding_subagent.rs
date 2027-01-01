@@ -9,7 +9,6 @@
 //! - **子 agent 不能向用户提问**：它面前没有人类应答者，`work_ask_user` 挂起
 //!   等待会永久阻塞。被拒时模型应把未决问题写进最终结果带回父级
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -17,7 +16,7 @@ use serde_json::Value;
 use tauri::Emitter;
 
 use crate::brain::coding_agent::{coding_sandbox_confirm, summarize_result, execute_audited_tool_use};
-use crate::providers::base::{LLMRequest, StreamEvent, ToolDefinition};
+use crate::providers::base::{LLMRequest, ToolDefinition};
 use crate::providers::router::ModelRouter;
 use crate::tools::types::{AgentAccessLevel, ToolUseContext, WorkingDirectoryPermission};
 use crate::tools::ToolSystem;
@@ -308,10 +307,10 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
     let instruction_section = super::work_instructions::render(&super::work_instructions::discover(
         &crate::utils::path::get_user_data_dir(), std::path::Path::new(&req.working_directory), &[]));
     let mut memory_section = String::new();
-    if let Some(session) = crate::commands::coding_agent::CODING_AGENT.get_session(&req.parent_session_id) {
+    if let Some(session) = crate::brain::coding_agent::CODING_AGENT.get_session(&req.parent_session_id) {
         memory_section.push_str(&format!("\n父会话记忆设置：读取={}，生成={}。关闭的能力不得通过文件或终端绕过；显式项目规约仍适用。", session.memory_policy.use_memories, session.memory_policy.generate_memories));
     }
-    if crate::commands::coding_agent::CODING_AGENT.get_session(&req.parent_session_id).is_some_and(|s| s.memory_policy.use_memories) {
+    if crate::brain::coding_agent::CODING_AGENT.get_session(&req.parent_session_id).is_some_and(|s| s.memory_policy.use_memories) {
         for path in [crate::utils::path::get_user_data_dir().join("work_memory/user.md"),
             std::path::Path::new(&req.working_directory).join(".vivian/memory.md")] {
             if let Ok(raw) = std::fs::read_to_string(&path) {
@@ -390,7 +389,7 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
                             && !work_contract::is_read_only_network_tool(&call.name)
                     });
                     if succeeded {
-                        crate::commands::coding_agent::CODING_AGENT.record_tool_file_change(app,
+                        crate::brain::coding_agent::CODING_AGENT.record_tool_file_change(app,
                             &req.parent_session_id, &call.name, &call.arguments, result);
                         summarize_result(&serde_json::to_string(&result.data).unwrap_or_default())
                     } else {
@@ -462,77 +461,38 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
         }
 
         save(&messages, rounds - 1, &[], &receipts, outbound_seen, tool_ctx.content_reader_ready)?;
-        let mut llm_req = LLMRequest::new(crate::providers::base::TASK_WORK_AGENT, messages.clone())
-            .with_tools(definitions.clone())
-            .with_character_id(req.char_id.clone());
-        llm_req.reasoning = crate::brain::coding_agent::reasoning_level_to_pref("medium");
+        use super::work_response::Reply;
         let (timeout_secs, attempts) = tool_system.work_request_limits();
         let budget = Arc::new(crate::providers::base::RequestBudget::new(
             std::time::Duration::from_secs(timeout_secs), attempts));
         let deadline = budget.deadline();
-        let mut rx = tokio::select! {
-            result = tokio::time::timeout_at(deadline, router.scope_call_options(
-                crate::providers::base::ProviderCallOptions { request_budget: Some(budget), ..Default::default() },
-                router.generate_stream_with_tools(llm_req))) => result
-                    .map_err(|_| "子 agent 模型请求超时".to_string())?
-                    .map_err(|e| format!("子 agent LLM 调用失败：{e}"))?,
-            _ = wait_for_subagent_cancel(req.cancel.as_ref()) => break 'agent cancelled_outcome(&last_text, rounds, tool_calls_total, &receipts, outbound_seen),
-        };
-
-        let mut text = String::new();
-        let mut thinking = String::new();
-        let mut stream_done = false;
-        let mut finish_reason = None;
-        let mut call_buf: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
-        loop {
-            let next = tokio::select! {
-                result = tokio::time::timeout_at(deadline, rx.recv()) => result.map_err(|_| "子 agent 模型响应超时".to_string())?,
+        let mut attempt = 0;
+        let mut retry_hint = None;
+        let Reply { content: text, reasoning: thinking, tool_calls: mut calls, .. } = loop {
+            attempt += 1;
+            let mut input = messages.clone();
+            if let Some(hint) = retry_hint { input.push(ChatMessage::system(hint)); }
+            let mut llm_req = LLMRequest::new(crate::providers::base::TASK_WORK_AGENT, input)
+                .with_tools(definitions.clone())
+                .with_character_id(req.char_id.clone());
+            llm_req.reasoning = crate::brain::coding_agent::reasoning_level_to_pref("medium");
+            let mut reply = Reply::default();
+            tokio::select! {
+                result = tokio::time::timeout_at(deadline, async {
+                    let rx = router.scope_call_options(
+                        crate::providers::base::ProviderCallOptions { preserve_empty_done: true, request_budget: Some(budget.clone()), ..Default::default() },
+                        router.generate_stream_with_tools(llm_req)).await
+                        .map_err(|e| format!("子 agent LLM 调用失败：{e}"))?;
+                    reply.read(rx, |_| {}).await.map_err(|e| format!("子 agent 流式请求失败：{e}"))
+                }) => result.map_err(|_| "子 agent 模型响应超时".to_string())??,
                 _ = wait_for_subagent_cancel(req.cancel.as_ref()) => break 'agent cancelled_outcome(&last_text, rounds, tool_calls_total, &receipts, outbound_seen),
-            };
-            let Some(event) = next else { break; };
-            match event {
-                StreamEvent::Text { content } => text.push_str(&content),
-                StreamEvent::Thinking { content } => thinking.push_str(&content),
-                StreamEvent::ToolCallDelta {
-                    index,
-                    id,
-                    name,
-                    arguments_delta,
-                } => {
-                    let entry = call_buf
-                        .entry(index)
-                        .or_insert_with(|| (String::new(), String::new(), String::new()));
-                    if let Some(i) = id {
-                        entry.0 = i;
-                    }
-                    if let Some(n) = name {
-                        entry.1 = n;
-                    }
-                    if let Some(a) = arguments_delta {
-                        entry.2.push_str(&a);
-                    }
-                }
-                StreamEvent::Done { finish_reason: reason } => { stream_done = true; finish_reason = reason; break; }
-                StreamEvent::Error { message } => return Err(format!("子 agent 流式请求失败：{message}")),
-                _ => {}
             }
-        }
-
-        let mut calls: Vec<MessageToolCall> = call_buf
-            .values()
-            .map(|(id, name, args)| MessageToolCall {
-                id: id.clone(),
-                name: name.clone(),
-                arguments: serde_json::from_str(args).unwrap_or(Value::Null),
-            })
-            .filter(|c| !c.name.is_empty())
-            .collect();
-        if !stream_done || finish_reason.as_deref().is_some_and(|r| matches!(r, "length" | "max_tokens" | "content_filter")) {
-            return Err(format!("子 agent 响应未完整结束：{finish_reason:?}"));
-        }
-        if calls.is_empty() && (finish_reason.as_deref() == Some("tool_calls") || text.trim().is_empty()) {
-            return Err("子 agent 未返回有效文本或完整工具调用".into());
-        }
+            let Some(issue) = reply.problem() else { break reply; };
+            if !issue.retry(attempt) || budget.exhausted() {
+                return Err(format!("子 agent 响应无效：{}", issue.reason()));
+            }
+            if let Some(hint) = issue.retry_hint() { retry_hint = Some(hint); }
+        };
 
         // 没有工具调用 = 模型在给最终回复，子 agent 到此结束
         if calls.is_empty() {
@@ -619,7 +579,7 @@ async fn run_subagent_inner(router: &ModelRouter, tool_system: &ToolSystem, app:
             // 子智能体改的文件也要记到父会话上：委托出去的改动正是模型最容易
             // 汇报不全的部分，而写工具执行成功的这一刻宿主是确切知道的。
             if succeeded {
-                crate::commands::coding_agent::CODING_AGENT.record_tool_file_change(
+                crate::brain::coding_agent::CODING_AGENT.record_tool_file_change(
                     app,
                     &req.parent_session_id,
                     &call.name,

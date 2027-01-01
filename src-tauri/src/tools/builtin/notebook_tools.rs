@@ -1126,7 +1126,7 @@ async fn share_notebook_to_wechat(
         }
     }
 
-    crate::commands::chat::emit_channel_activity(app_handle, char_id, "wechat");
+    crate::chat_delivery::emit_channel_activity(app_handle, char_id, "wechat");
     // emit 链接卡片事件
     let _ = app_handle.emit(
         "chat:link_card",
@@ -1156,7 +1156,7 @@ async fn share_notebook_to_wechat(
             note.title.clone()
         };
         // 走统一出口：横幅窗口空闲时被冻结，emit 前需先解冻
-        crate::commands::window::emit_message_banner(
+        crate::webview_lifecycle::emit_message_banner(
             app_handle,
             json!({
                 "character_id": char_id,

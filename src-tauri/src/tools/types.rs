@@ -296,7 +296,7 @@ pub struct ToolResult {
     /// 既吃满上下文预算，又不可能被模型真的「看懂」。这里单独走一条通道，
     /// 由调用方映射成 provider 的 image part。
     #[serde(skip)]
-    pub images: Option<Vec<crate::brain::coding_agent::CodingImage>>,
+    pub images: Option<Vec<crate::types::attachment::CodingImage>>,
     /// 本调用被挂起等待用户审批（当前 run 应结束，用户答复后再恢复）。
     #[serde(default)]
     pub deferred: bool,
@@ -514,6 +514,8 @@ pub struct ToolUseContext {
     pub input_grants: std::sync::Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
     #[serde(skip)]
     pub check_input_target: bool,
+    #[serde(skip)]
+    pub check_non_sensitive_target: bool,
     /// Clones of one work run share takeover state. Never restore it from storage.
     #[serde(skip)]
     pub desktop_interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -545,6 +547,7 @@ impl Default for ToolUseContext {
             unattended: false,
             input_grants: Default::default(),
             check_input_target: false,
+            check_non_sensitive_target: false,
             desktop_interrupted: Default::default(),
         }
     }
@@ -576,6 +579,7 @@ impl ToolUseContext {
             unattended: false,
             input_grants: Default::default(),
             check_input_target: false,
+            check_non_sensitive_target: false,
             desktop_interrupted: Default::default(),
         }
     }

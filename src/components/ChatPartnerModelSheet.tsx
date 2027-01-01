@@ -397,7 +397,7 @@ const ChatPartnerModelSheet: React.FC<Props> = ({ partnerId, partnerName, onClos
                     fontSize: 13, fontWeight: 500, cursor: saving ? 'default' : 'pointer', fontFamily: 'inherit',
                   }}
                 >
-                  {t('chat.partner_model_reset')}
+                  {t('chat.partner_model_clear')}
                 </button>
               )}
               <button

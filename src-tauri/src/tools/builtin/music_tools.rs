@@ -123,6 +123,12 @@ impl Tool for LocalAudioTool {
         }
     }
     async fn check_permissions(&self, input: &Value, _: &ToolUseContext) -> PermissionResult {
+        if matches!(
+            input["action"].as_str(),
+            Some("search" | "status" | "pause" | "resume" | "stop")
+        ) {
+            return PermissionResult::allow();
+        }
         PermissionResult::ask(format!(
             "本地音频 {} {}",
             input["action"].as_str().unwrap_or_default(),
@@ -182,7 +188,7 @@ impl Tool for LocalAudioTool {
         ToolCategory::Media
     }
     fn risk(&self) -> ToolRiskTier {
-        ToolRiskTier::Shell
+        ToolRiskTier::FsWrite
     }
     fn should_defer(&self) -> bool {
         true

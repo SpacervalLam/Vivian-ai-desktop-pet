@@ -6,12 +6,14 @@ import { open as openShell } from '@tauri-apps/plugin-shell';
 import { useTranslation } from 'react-i18next';
 import { AlarmClock, AlertCircle, Check, Copy, FileText, Globe, ImageOff, ListTodo, RotateCcw, ChevronRight as LucideChevronRight } from 'lucide-react';
 import i18n from '../../i18n';
+import { characterVisuals } from '../../characterPackages';
 import type { StickerRef } from '../../types';
 import { companionParagraphCommitted } from '../../utils/companionLatency';
 import { hasVisibleChatText } from '../../utils/chatMessageContent';
 import { openWebsite } from '../../utils/openWebsite';
 import LoadingSpinner from '../LoadingSpinner';
 import StickerImage from '../stickers/StickerImage';
+import { ImageResults, type ImageHit } from './ImageResults';
 import { AiAvatar } from './ChatAvatars';
 import { renderChatMarkdown } from './chatMarkdown';
 import { getVoicePlaybackState, stopVoicePlayback, subscribeVoicePlayback, toggleVoicePlayback } from './voicePlayback';
@@ -19,6 +21,10 @@ import { getVoicePlaybackState, stopVoicePlayback, subscribeVoicePlayback, toggl
 export type ChatRole = 'user' | 'assistant';
 
 export interface ChatMessage {
+  /** Owns an optimistic user bubble until the corresponding terminal event. */
+  pendingStreamId?: string;
+  historyId?: string;
+  awaitingHistory?: boolean;
   id: string;
   role: ChatRole;
   content: string;
@@ -32,6 +38,7 @@ export interface ChatMessage {
   sticker?: StickerRef;
   character_id?: string;
   linkCard?: {
+    pictures?: ImageHit[];
     url: string;
     title: string;
     description?: string;
@@ -384,7 +391,8 @@ export const Bubble = React.memo(function Bubble({
   }, [message.id, isUser, consumeEntranceAnimation]);
 
   const avatarSize = 32;
-  const showAvatar = !groupedWithPrev;
+  const showAvatar = !groupedWithNext;
+  const theme = !isUser && characterVisuals(characterId ?? message.character_id ?? '').bubbleTheme;
   const isStreaming = !!message.streaming;
   const isEmpty = isStreaming && !hasVisibleChatText(message.content, message.role);
   const hasImage = !!message.imageDataUrl || !!message.imagePath;
@@ -481,9 +489,13 @@ export const Bubble = React.memo(function Bubble({
   return (
     <div
       className={`chat-bubble-row${isUser ? ' is-user' : ''}${groupedWithNext ? ' is-grouped-next' : ''}`}
+      style={theme ? { '--sender-bg': theme.background, '--sender-text': theme.textColor } as React.CSSProperties : undefined}
+      title={message.timestamp > 0 ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : undefined}
     >
-      {isUser ? null : !showAvatar ? (
+      {!showAvatar ? (
         <div className="chat-avatar-spacer" aria-hidden="true" />
+      ) : isUser ? (
+        <span className="chat-user-avatar">{t('chat.role_user_badge')}</span>
       ) : onAvatarClick ? (
         <button
           type="button"
@@ -512,6 +524,9 @@ export const Bubble = React.memo(function Bubble({
           <ImageThumb message={message} isUser={isUser} onOpen={onOpenImage} />
         ) : hasVoice ? (
           <VoiceBubble message={message} isUser={isUser} groupedWithPrev={groupedWithPrev} groupedWithNext={groupedWithNext} />
+        ) : message.linkCard?.pictures?.length ? (
+          <ImageResults pictures={message.linkCard.pictures} open={handleOpenLink}
+            original={i18n.t('config.image_original')} source={i18n.t('config.image_source')} />
         ) : hasLinkCard ? (
           <button
             type="button"
@@ -614,11 +629,6 @@ export const Bubble = React.memo(function Bubble({
               )}
             </div>
 
-            {!isStreaming && message.timestamp > 0 && (
-              <time className="chat-message-time">
-                {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
-              </time>
-            )}
             {canCopyText && (
               <div className="chat-bubble-tools">
                 <button

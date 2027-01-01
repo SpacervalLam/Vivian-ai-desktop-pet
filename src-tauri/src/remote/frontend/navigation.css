@@ -1,7 +1,88 @@
-.app { padding-bottom: 0; }
-.chat-panel { bottom: calc(8px + var(--sb)); }
-.wx-input-bar { padding-bottom: calc(10px + var(--sb)); }
-.page-body.memory-body { padding-bottom: calc(24px + var(--sb)); }
+:root { --tab-height: 62px; --nav-height: calc(var(--tab-height) + var(--sb)); }
+.keyboard-open { --nav-height: 0px; }
+.keyboard-open .bottom-nav { display: none; }
+.page { height: calc(var(--app-height) - var(--nav-height)); }
+.bottom-nav {
+  z-index: 35; position: relative; flex: 0 0 var(--nav-height); padding: 4px 10px calc(4px + var(--sb));
+  display: flex; align-items: stretch; gap: 4px; border-top: 1px solid var(--separator);
+  background: var(--card);
+}
+.bottom-nav button, .record-nav button {
+  display: flex; justify-content: center; align-items: center; border: 0; background: transparent;
+  font-size: 12px; color: var(--text2); font-weight: 500; cursor: pointer; min-width: 44px; min-height: 44px;
+}
+.bottom-nav button { flex: 1; flex-direction: column; gap: 2px; border-radius: 16px; }
+.bottom-nav svg { width: 23px; height: 23px; }
+.bottom-nav button[aria-current] { color: var(--mobile-accent); background: var(--mobile-soft); font-weight: 650; }
+.bottom-nav button[aria-current] svg { stroke-width: 2.1; }
+.record-nav { display: flex; flex: 1; margin: 0 46px 0 2px; }
+.record-nav button { position: relative; flex: 1; font-size: 14px; border-radius: 12px; }
+.record-nav button[aria-current] { color: var(--text); font-weight: 700; }
+.record-nav button[aria-current]::after { content: ''; position: absolute; bottom: 1px; height: 3px; width: 20px; border-radius: 3px; background: var(--mobile-accent); }
+
+.bottom-nav button:active, .record-nav button:active, .character-switch button:active { background: var(--fill); }
+.home-header { flex-shrink: 0; padding: calc(12px + var(--st)) 12px 8px; }
+.home-header .mobile-navigation-button { right: 12px; }
+.character-switch { display: flex; align-items: center; gap: 8px; margin-right: 52px; }
+.character-switch button { display: flex; align-items: center; gap: 7px; height: 44px; border: 0; border-radius: 15px; cursor: pointer; }
+.character-switch svg { flex: none; width: 18px; height: 18px; }
+#stageSelect { padding: 0 8px 0 2px; min-width: 0; color: var(--text); background: transparent; margin-right: auto; }
+#stageSelect:disabled { opacity: 1; cursor: default; }
+#stageSelect:disabled svg { display: none; }
+#stageIdentity { min-width: 0; display: flex; gap: 10px; align-items: center; font-size: 17px; }
+#stageIdentity strong, #pickerResults strong, #pickerResults small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#stagePrivate { flex: none; padding-inline: 13px; font-size: 14px; font-weight: 600; color: var(--mobile-accent); background: var(--mobile-soft); }
+.stage-avatar.avatar-frame { width: 38px; height: 38px; flex: none; border-radius: 50%; background: var(--card); color: var(--mobile-accent); }
+.direct-audience { color: var(--text2); font-size: 12px; text-align: center; padding: 5px 0; border-top: 1px solid var(--separator); flex: none; }
+.direct-input-bar { padding-top: 3px; border: 0; }
+#characterPicker {
+  position: fixed; inset: auto 0 max(0px, calc(100dvh - var(--app-height) - var(--viewport-top)));
+  width: min(100%, 480px); max-width: 100%; max-height: none; margin: 0 auto;
+  border: none; border-radius: 24px 24px 0 0; color: var(--text); background: var(--bg);
+}
+#characterPicker::backdrop { background: rgba(30,26,52,.33); }
+.picker-sheet {
+  max-height: min(640px, calc(var(--app-height) - var(--st) - 12px));
+  display: flex; flex-direction: column; gap: 10px; padding: 10px 16px calc(12px + var(--sb));
+}
+.picker-sheet header, .picker-sheet footer { flex: none; display: flex; align-items: center; justify-content: space-between; }
+.picker-sheet h2 { font-size: 19px; }
+.picker-sheet button { min-height: 44px; min-width: 44px; cursor: pointer; border: none; border-radius: 14px; color: var(--mobile-accent); background: transparent; }
+.picker-sheet button:active { background: var(--fill); }
+.picker-sheet footer button { padding-inline: 10px; font-size: 14px; }
+#pickerClose { font-size: 26px; }
+#pickerSearch { flex: none; width: 100%; height: 44px; border: 1px solid var(--mobile-line); padding-inline: 14px; font-size: 16px; border-radius: 14px; color: var(--text); background: var(--card); }
+#pickerSearch:focus { outline: 2px solid var(--mobile-accent); outline-offset: -1px; }
+#pickerResults { min-height: 0; overflow-y: auto; overscroll-behavior: contain; text-align: center; color: var(--text2); }
+#pickerResults button { display: flex; width: 100%; align-items: center; gap: 12px; text-align: left; padding: 10px; color: var(--text); outline-offset: -2px; }
+#pickerResults button > span:last-child { min-width: 0; flex: 1; }
+#pickerResults strong, #pickerResults small { display: block; }
+#pickerResults strong { font-size: 15px; }
+#pickerResults small { margin-top: 3px; font-size: 12px; color: var(--text2); }
+#pickerResults button[aria-pressed="true"] { background: var(--mobile-soft); }
+#pickerResults button[aria-pressed="true"]::after { content: '✓'; color: var(--mobile-accent); font-size: 20px; }
+@media (max-width: 359px) {
+  #stagePrivate svg { display: none; }
+  #stageIdentity { gap: 7px; font-size: 16px; }
+}
+@media (max-height: 420px) {
+  .picker-sheet { gap: 4px; padding-block: 4px; }
+}
+.memory-controls .mem-tabs, .mobile-segments[id$="Owners"] {
+  min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+}
+.memory-controls .mem-tab, .mobile-segments[id$="Owners"] button { flex: 1 0 auto; padding-inline: 12px; min-height: 44px; white-space: nowrap; }
+.mem-tabs button:focus-visible, .mobile-segments button:focus-visible { outline-offset: -2px; }
+@media (max-height: 500px) and (orientation: landscape) {
+  :root { --tab-height: 54px; }
+  .bottom-nav button { flex-direction: row; gap: 6px; }
+  .home-header { padding-block: calc(4px + var(--st)) 2px; }
+  .home-header .mobile-navigation-button { top: calc(6px + var(--st)); }
+}
+@media (prefers-color-scheme: dark) {
+  .bottom-nav button:not([aria-current]), .record-nav button:not([aria-current]), .direct-audience, #pickerResults small { color: #b3b3c0; }
+  .bottom-nav button[aria-current], #stagePrivate { color: #8fc5ff; }
+}
 .navigation-drawer { position: fixed; top: var(--viewport-top); left: 0; right: 0; height: var(--app-height); z-index: 120; visibility: hidden; pointer-events: none; transition: visibility 0s linear .24s; }
 .navigation-backdrop { position: absolute; inset: 0; border: 0; width: 100%; height: 100%; background: rgba(35,31,57,.28); opacity: 0; transition: opacity .24s ease; }
 .mobile-nav { position: absolute; top: 0; left: 0; right: auto; width: min(300px,84vw); max-width: none; height: 100%; margin: 0; padding: calc(22px + var(--st)) 18px calc(20px + var(--sb)); display: flex; flex-direction: column; gap: 8px; border: 0; border-radius: 0 26px 26px 0; background: #F8F7FD; box-shadow: 10px 0 40px rgba(49,40,80,.12); transform: translateX(-104%); transition: transform .24s cubic-bezier(.2,.8,.2,1); overflow-y: auto; }
@@ -18,3 +99,46 @@
 .nav-hint { margin-top: auto; padding: 24px 16px 4px; color: #9791A8; font-size: 12px; line-height: 1.7; }
 .keyboard-open .mobile-nav { display: flex; }
 @media (prefers-reduced-motion: reduce) { .navigation-drawer, .mobile-nav, .navigation-backdrop { transition: none; } }
+
+/* LINE 会话使用完整视口，列表保留应用导航。 */
+.app:has(#pageWechat.open #wxChatWrap:not([hidden])) .bottom-nav { display: none; }
+#pageWechat:has(#wxChatWrap:not([hidden])) { height: var(--app-height); }
+#pageWechat { background: var(--card); }
+#pageWechat .page-header {
+  background: transparent; border: 0; padding: calc(6px + var(--st)) 6px 6px;
+  color: var(--text); gap: 0;
+}
+#wxChatWrap { background: var(--chat-bg); }
+#pageWechat .page-title { margin: 0; text-align: left; }
+#pageWechat .page-header button, #wxFindBar button {
+  position: static; background: transparent; color: inherit; border: none;
+  display: grid; place-items: center; padding: 0; width: 44px; height: 44px;
+}
+#pageWechat .back-btn { font-size: 32px; }
+#pageWechat .wx-chat-list { padding: 0; background: var(--card); }
+#pageWechat .wx-contact { margin: 0; border: none; border-radius: 0; padding: 12px 16px; }
+#pageWechat .wx-contact:active { background: var(--fill); }
+#pageWechat .wx-contact-name { font-weight: 600; }
+#pageWechat .wx-contact-time { align-self: flex-start; }
+.line-search {
+  border: none; border-radius: 12px; background: var(--fill); color: var(--text);
+  margin: 0 14px 8px; padding: 10px 14px; font-size: 16px; min-width: 0;
+}
+#wxFindBar { display: flex; align-items: center; padding: 0 6px 6px 0; }
+#wxFindBar input { flex: 1; margin-bottom: 0; }
+#wxFindBar output { font-size: 13px; }
+#wxFindBar button { font-size: 22px; }
+#wxMessages .line-hit { outline: 3px solid #ffab00; }
+#wxChatWrap .wx-chat { padding-bottom: var(--sb); background: var(--card); }
+.keyboard-open #wxChatWrap .wx-chat { padding-bottom: 0; }
+#wxChatWrap .wx-input-bar { position: relative; background: var(--card); padding: 6px 10px 6px 2px; }
+#wxChatWrap textarea { background: var(--chat-bg); padding: 11px 88px 11px 14px; border-radius: 22px; }
+#wxChatWrap textarea:focus { box-shadow: 0 0 0 2px rgba(6,170,89,.4); }
+#wxChatWrap .wx-input-bar > button:where(:not(#wxMediaBtn)) { position: absolute; right: 10px; bottom: 6px; }
+#wxChatWrap #wxMediaBtn, #wxChatWrap #wxVoiceToggle { background: transparent; color: var(--text); }
+#wxChatWrap .wx-input-bar > #wxEmojiBtn { right: 54px; }
+#wxChatWrap #wxSendBtn { background: transparent; color: #248aff; box-shadow: none; }
+#wxChatWrap #wxSendBtn svg { width: 22px; height: 22px; }
+#wxChatWrap .wx-input-area:has(#wxHoldTalk:not([hidden])) { margin-right: 44px; }
+#wxChatWrap #wxHoldTalk { background: var(--fill); border-radius: 22px; }
+#wxChatWrap #wxHoldTalk.recording { background: var(--mobile-soft); }

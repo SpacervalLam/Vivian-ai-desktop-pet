@@ -227,14 +227,14 @@ const DEFAULT_BEHAVIOR: &str = include_str!("../prompts/behavior.default.json");
 
 /// 按 char_id 获取角色行为参数：角色包优先，没有包时使用通用出厂参数。
 pub fn get_behavior(char_id: &str) -> CharacterBehavior {
-    serde_json::from_str(crate::character_packages::text(char_id, "behavior.json"))
+    serde_json::from_str(&crate::character_packages::text(char_id, "behavior.json"))
         .or_else(|_| serde_json::from_str(DEFAULT_BEHAVIOR))
         .expect("默认角色行为参数必须是有效 JSON")
 }
 
 /// 深度待机阶段（IdleStage::Asleep）播放的动作名：从角色包 `behavior.json` 读取，默认 `"sleep"`。
 pub fn idle_asleep_motion(char_id: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(crate::character_packages::text(char_id, "behavior.json"))
+    serde_json::from_str::<serde_json::Value>(&crate::character_packages::text(char_id, "behavior.json"))
         .ok()
         .and_then(|v| v["idle_asleep_motion"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
         .unwrap_or_else(|| "sleep".to_string())

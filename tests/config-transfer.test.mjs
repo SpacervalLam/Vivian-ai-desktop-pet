@@ -16,7 +16,7 @@ const h = globalThis.__configShareHarness = {
 };
 globalThis.window = { confirm: () => h.confirm };
 const mocks = {
-  react: `export const useState = initial => { const h=globalThis.__configShareHarness; const index=h.cursor++; if (!(index in h.state)) h.state[index]=initial; return [h.state[index], value => {h.state[index]=typeof value==='function'?value(h.state[index]):value;}]; };`,
+  react: `export const useState = initial => { const h=globalThis.__configShareHarness; const index=h.cursor++; if (!(index in h.state)) h.state[index]=initial; return [h.state[index], value => {h.state[index]=typeof value==='function'?value(h.state[index]):value;}]; }; export const useCallback = fn => fn; export const useEffect = () => {}; export const useRef = v => ({ current: v }); export const useId = () => 'test-id'; export default {};`,
   'react/jsx-runtime': `export const jsx=(type,props)=>({type,props}); export const jsxs=jsx;`,
   '@tauri-apps/api/core': `export const invoke=(...args)=>globalThis.__configShareHarness.invoke(...args);`,
   '@tauri-apps/plugin-dialog': `export const open=async()=>'/share.altn'; export const save=async()=>'/export.altn';`,
@@ -48,18 +48,24 @@ assert.equal(commands('export_settings_share').at(-1).args.includeCharacters, tr
 await click('Choose .altn');
 assert.equal(checks()[1].props.checked, false, 'Adding imported characters is optional and off by default');
 assert.ok(text(render()).includes('Alice、Bob'));
+const walkNodes = n => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(walkNodes) : [n, ...walkNodes(n.props?.children)];
+const confirmDialog = () => walkNodes(render()).find(n => typeof n.type === 'function' && n.props && 'onConfirm' in n.props && 'onCancel' in n.props);
+const settle = () => new Promise(r => setImmediate(r));
 h.confirm = false;
 await click('Import and restart');
+await confirmDialog()?.props.onCancel?.(); await settle();
 assert.equal(commands('import_settings_share').length, 0, 'Cancelling overwrite must not import or restart');
 h.confirm = true;
 checks()[1].props.onChange({ target: { checked: true } });
 h.failImport = true;
 await click('Import and restart');
+await confirmDialog()?.props.onConfirm?.(); await settle();
 assert.deepEqual(h.importing, [true, false], 'Failure unlocks the settings window');
 assert.equal(commands('restart_after_settings_import').length, 0);
 assert.ok(text(render()).includes('invalid settings'));
 h.failImport = false;
 await click('Import and restart');
+await confirmDialog()?.props.onConfirm?.(); await settle();
 assert.equal(commands('import_settings_share').at(-1).args.includeCharacters, true);
 assert.equal(commands('restart_after_settings_import').length, 1);
 assert.ok(find('button', 'Import and restart').props.disabled, 'Successful import prevents duplicate application');

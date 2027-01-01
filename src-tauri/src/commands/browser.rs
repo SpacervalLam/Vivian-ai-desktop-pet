@@ -83,31 +83,13 @@ pub async fn open_embedded_browser(
     state: State<'_, Arc<AppState>>,
     url: Option<String>,
 ) -> Result<(), String> {
-    open_browser_page(app, &state, url).await
+    crate::browser_bridge::navigation::open_browser_page(&app, &state.browser_bridge, url).await
 }
 
-pub(crate) fn browser_page_url(input: &str) -> Result<String, String> {
-    let parsed = tauri::Url::parse(input.trim()).map_err(|_| "网址无效".to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none()
-        || !parsed.username().is_empty() || parsed.password().is_some()
-    {
-        return Err("仅支持不含账号密码的 HTTP(S) 网址".into());
+impl crate::browser_bridge::navigation::BrowserHost for AppHandle {
+    async fn reveal(&self) -> Result<(), String> {
+        reveal_browser(self).await
     }
-    Ok(parsed.into())
-}
-
-/// Shared by desktop actions and settings: reveal the workspace, open/select its tab,
-/// then repeat the navigation event so a freshly mounted inspector also sees it.
-pub(crate) async fn open_browser_page(app: AppHandle, state: &AppState, url: Option<String>) -> Result<(), String> {
-    let url = url.as_deref().map(browser_page_url).transpose()?;
-    reveal_browser(&app).await?;
-    if let Some(url) = url {
-        state.browser_bridge.request_tool(
-            "browser_open_tab", &serde_json::json!({"url":url}),
-            std::time::Duration::from_secs(20), Some("desktop-open"),
-        ).await?;
-    }
-    reveal_browser(&app).await
 }
 
 async fn reveal_browser(app: &AppHandle) -> Result<(), String> {
@@ -118,7 +100,7 @@ async fn reveal_browser(app: &AppHandle) -> Result<(), String> {
         ).await?;
     }
     if let Some(window) = app.get_webview_window("memory") {
-        super::window::thaw_webview(&window);
+        crate::webview_lifecycle::thaw_webview(&window);
         window.unminimize().map_err(|e| e.to_string())?;
         window.show().map_err(|e| e.to_string())?;
         // tao posts show/restore to its UI queue. Focusing before those flags update
@@ -132,18 +114,6 @@ async fn reveal_browser(app: &AppHandle) -> Result<(), String> {
     app.emit_to("memory", "memory:navigate", serde_json::json!({
         "page":"code", "browserRequest":chrono::Utc::now().timestamp_millis()
     })).map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod browser_page_tests {
-    use super::browser_page_url;
-    #[test]
-    fn page_urls_are_normalized_before_opening_either_browser() {
-        assert_eq!(browser_page_url(" HTTPS://EXAMPLE.COM/path?q=1#part ").unwrap(), "https://example.com/path?q=1#part");
-        for url in ["file:///C:/secret.txt", "javascript:alert(1)", "https://user:password@example.com", "not a url", "https://"] {
-            assert!(browser_page_url(url).is_err(), "{url}");
-        }
-    }
 }
 
 #[tauri::command]

@@ -164,7 +164,12 @@ impl ModelManifest {
     /// 动作词汇由 `src/chibi/animations.json` 声明（构建期嵌入二进制），
     /// 按 `model_dir` 目录名匹配角色；目录名不在词汇表角色列表中时返回 `None`。
     pub fn load_from_dir(model_dir: &Path) -> Option<Self> {
-        Self::from_chibi_vocab(model_dir)
+        Self::from_chibi_vocab(model_dir, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_chibi_vocab_for_test(char_id: &str) -> Option<Self> {
+        Self::from_chibi_vocab(Path::new(char_id), false)
     }
 
     /// 从 Q 版动作词汇表构建清单。
@@ -176,14 +181,16 @@ impl ModelManifest {
     /// 只有词表里标了 `promptable` 的条目会写进 prompt；`category` 决定它落在
     /// 「表情」还是「动作」一栏。两栏刻意不重叠——一次回复里可以同时挑一个神态和
     /// 一个动作，词表重叠会让 LLM 把同一个动作填进两个字段。
-    fn from_chibi_vocab(model_dir: &Path) -> Option<Self> {
+    fn from_chibi_vocab(model_dir: &Path, require_installed: bool) -> Option<Self> {
         let char_id = model_dir.file_name()?.to_str()?.to_lowercase();
         let root: serde_json::Value = serde_json::from_str(chibi_animations_json()?).ok()?;
-        if !crate::character_packages::contains(&char_id) && !root
-            .get("characters")?
-            .as_array()?
-            .iter()
-            .any(|id| id.as_str() == Some(char_id.as_str()))
+        if require_installed
+            && !crate::character_packages::contains(&char_id)
+            && !root
+                .get("characters")?
+                .as_array()?
+                .iter()
+                .any(|id| id.as_str() == Some(char_id.as_str()))
         {
             return None;
         }

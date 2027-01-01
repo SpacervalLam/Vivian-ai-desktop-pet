@@ -8,8 +8,9 @@ import { listen } from '@tauri-apps/api/event';
 import { BookOpen, Clock3, Heart, Image as ImageIcon, MessageCircle, RefreshCw, Search, Sparkles, ArrowUpRight, X } from 'lucide-react';
 import StickerImage from '../../stickers/StickerImage';
 import ImageViewer from '../../ImageViewer';
-import { unifiedConversationThreads, sharedEventTimeline, isVisibleMemoryFact, isMemorySummary,
-  isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText, factEventLabel,
+import { cleanMemoryDisplayText, unifiedConversationThreads, sharedEventTimeline, isVisibleMemoryFact, isMemorySummary,
+  isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText,
+  isVisibleWorkRecord, workRecordOf, workRecordLabel, workRecordSearchText, factEventLabel,
   type Character, type MemoryRecord, type ConversationRecord } from './memoryPresentation';
 import './MemoryPage.css';
 import './ClaudeTheme.css';
@@ -42,7 +43,7 @@ const TABS = [
 ] as const;
 
 const layerOf = (item: MemoryRecord): Layer | null => {
-  return isVisibleMemoryFact(item) || isVisibleOngoingTask(item) ? 'facts' : null;
+  return isVisibleMemoryFact(item) || isVisibleOngoingTask(item) || isVisibleWorkRecord(item) ? 'facts' : null;
 };
 
 /* 事实层是「所有角色合并后的一张列表」（见 load() 的 flatMap），且群发消息会被
@@ -77,7 +78,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   const localize = (value: string) => { const key = recordKeyForText(value); return key ? t(`records.${key}`) : value; };
   const displaySpeaker = (value: string) => value === '用户' ? t('records.user') : value === '大家' ? t('records.everyone') : value;
   const dateText = (value: number, includeYear = false) =>
-    memoryDateText(value, i18n.resolvedLanguage ?? i18n.language, t('records.unknownTime', { defaultValue: '时间未知' }), includeYear);
+    memoryDateText(value, i18n.resolvedLanguage ?? i18n.language, t('records.memoryTimeUnknown', { defaultValue: '时间未知' }), includeYear);
   const character: Character = CHARACTER_IDS[0] ?? '';
   const [layer, setLayer] = useState<Layer>('facts');
   const [query, setQuery] = useState('');
@@ -202,18 +203,20 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   };
   const counts = useMemo(() => items.reduce((acc, item) => {
     const key = layerOf(item);
-    if (key && key !== 'recent' && item.content.trim()) acc[key]++;
+    if (key && key !== 'recent' && cleanMemoryDisplayText(item.content)) acc[key]++;
     return acc;
   }, { topics: topics.length, facts: 0, episodes: events.length, recent: recentThreads.length }), [items, character, recentThreads, events, topics]);
 
   const visible = useMemo(() => items
-    .filter((item) => layerOf(item) === layer && [item.content,
+    .filter((item) => layerOf(item) === layer && [cleanMemoryDisplayText(item.content),
       ongoingSearchText(item),
-      item.metadata?.title ?? '', item.metadata?.source_quote ?? '',
+      workRecordSearchText(item),
+      cleanMemoryDisplayText(typeof item.metadata?.title === 'string' ? item.metadata.title : ''),
+      cleanMemoryDisplayText(typeof item.metadata?.source_quote === 'string' ? item.metadata.source_quote : ''),
       ...(Array.isArray(item.metadata?.topics) ? item.metadata.topics : []),
-      ...(item.open_hooks ?? []).map((hook) => hook.condition)].join(' ').toLowerCase().includes(debouncedQuery.trim().toLowerCase()))
-    .sort((a, b) => Number(ongoingTaskOf(b)?.updated_at ?? b.metadata?.ended_at ?? b.created_at)
-      - Number(ongoingTaskOf(a)?.updated_at ?? a.metadata?.ended_at ?? a.created_at)), [items, layer, debouncedQuery, character]);
+      ...(item.open_hooks ?? []).map((hook) => cleanMemoryDisplayText(hook.condition))].join(' ').toLowerCase().includes(debouncedQuery.trim().toLowerCase()))
+    .sort((a, b) => Number(ongoingTaskOf(b)?.updated_at ?? workRecordOf(b)?.updated_at ?? b.metadata?.ended_at ?? b.created_at)
+      - Number(ongoingTaskOf(a)?.updated_at ?? workRecordOf(a)?.updated_at ?? a.metadata?.ended_at ?? a.created_at)), [items, layer, debouncedQuery, character]);
   const visibleThreads = useMemo(() => recentThreads.filter((thread) => thread.searchText.toLowerCase().includes(debouncedQuery.trim().toLowerCase())), [recentThreads, debouncedQuery]);
   const visibleEvents = useMemo(() => events.filter((event) => event.searchText.toLowerCase().includes(debouncedQuery.trim().toLowerCase())), [events, debouncedQuery]);
 
@@ -221,7 +224,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   const pagedThreads = useMemo(() => visibleThreads.slice(0, visibleLimit), [visibleThreads, visibleLimit]);
   const pagedEvents = useMemo(() => visibleEvents.slice(0, visibleLimit), [visibleEvents, visibleLimit]);
   const visibleTopics = topics.filter(topic =>
-    [topic.subject, topic.question, ownerName(topic.owner)].join(' ').toLowerCase().includes(debouncedQuery.trim().toLowerCase()));
+    [cleanMemoryDisplayText(topic.subject), cleanMemoryDisplayText(topic.question ?? ''), ownerName(topic.owner)].join(' ').toLowerCase().includes(debouncedQuery.trim().toLowerCase()));
   const activeTotalCount = layer === 'topics' ? visibleTopics.length : layer === 'recent' ? visibleThreads.length : layer === 'episodes' ? visibleEvents.length : visible.length;
   const hasMoreItems = activeTotalCount > visibleLimit;
 
@@ -276,25 +279,14 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
           } catch (e) { if (request === requestId.current) setError(String(e)); }
         }}>
         <summary className="memory-thread-header">
-          <span className="memory-thread-title"><SearchHighlightedText text={topic.subject} query={query} /></span>
-          <span className="memory-thread-count">{ownerName(topic.owner)} · {localize(topic.muted ? '不主动提及' :
-            ({ active: '进行中', waiting: '待跟进', paused: '已搁置', closed: '已结束' } as Record<string, string>)[topic.status])} · {t('records.topicTurns', { n: topic.turns })} · {dateText(topic.updated)}</span>
+          <span className="memory-thread-title"><SearchHighlightedText text={cleanMemoryDisplayText(topic.subject)} query={query} /></span>
+          <span className="memory-thread-count">{ownerName(topic.owner)} · {t('records.topicTurns', { n: topic.turns })} · {dateText(topic.updated)}</span>
         </summary>
-        {topic.question && <p><SearchHighlightedText text={topic.question} query={query} /></p>}
-        <button className="memory-evidence-link" type="button" onClick={async () => {
-          try {
-            const updated = await invoke<boolean>('set_topic_muted', {
-              characterId: topic.owner, topicId: topic.id, muted: !topic.muted,
-            });
-            if (!updated) { await load(); return; }
-            setTopics(previous => previous.map(item => item.id === topic.id && item.owner === topic.owner
-              ? { ...item, muted: !topic.muted } : item));
-          } catch (e) { setError(String(e)); }
-        }}>{t(topic.muted ? 'records.topicAllow' : 'records.topicMute')}</button>
+        {topic.question && <p><SearchHighlightedText text={cleanMemoryDisplayText(topic.question)} query={query} /></p>}
         {!topicItems[topic.id] && !error && <p>{t('records.memoryLoading')}</p>}
         {topicItems[topic.id]?.map(entry => <div key={entry.id} className="memory-topic-entry">
           {entry.created_at > 0 && <time>{dateText(entry.created_at, true)}</time>}
-          <div><DialogueHighlightedText text={entry.content} query={query} /></div>
+          <div><DialogueHighlightedText text={cleanMemoryDisplayText(entry.content)} query={query} /></div>
         </div>)}
         {topicItems[topic.id]?.length === 0 && <p>{t('records.topicNoMemory')}</p>}
       </details>)}
@@ -312,7 +304,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
       {pagedThreads.map((thread) => <article className={`memory-thread${focused === thread.id ? ' memory-thread-focused' : ''}`} id={`memory-conversation-${encodeURIComponent(thread.id)}`} key={thread.id}>
         <div className="memory-thread-header"><span className="memory-thread-title"><MessageCircle size={15} />{thread.title}</span><span className="memory-thread-count">{t('records.memoryMessages', { n: thread.turns.length })}</span><time>{dateText(thread.startedAt ?? thread.time)}{thread.startedAt !== thread.time && thread.startedAt ? ` — ${dateText(thread.time)}` : ''}</time></div>
         {thread.participants.length > 0 && <div className="memory-thread-count memory-thread-participants">{thread.participants.join(' · ')}</div>}
-        {cardViews.has(`${thread.owner}:thread:${thread.id}`) && summaries.get(thread.id)?.content ? <p className="memory-entry-content"><SearchHighlightedText text={summaries.get(thread.id)!.content} query={query} /></p> : <div className="memory-thread-turns">{(expanded.has(thread.id) || query.trim() ? thread.turns : thread.turns.slice(0, 6)).map((turn, index) => {
+        {cardViews.has(`${thread.owner}:thread:${thread.id}`) && summaries.get(thread.id)?.content ? <p className="memory-entry-content"><SearchHighlightedText text={cleanMemoryDisplayText(summaries.get(thread.id)!.content)} query={query} /></p> : <div className="memory-thread-turns">{(expanded.has(thread.id) || query.trim() ? thread.turns : thread.turns.slice(0, 6)).map((turn, index) => {
           const imagePath = turn.image?.path;
           return <div className={`memory-thread-turn${turn.speaker ? '' : ' memory-thread-turn-plain'}`} key={turn.id ?? `${thread.id}-${index}`}>
             {turn.speaker && <span className="memory-thread-speaker" title={turn.audience ? t('records.audience', { name: displaySpeaker(turn.audience) }) : undefined}>{displaySpeaker(turn.speaker)}</span>}
@@ -337,25 +329,33 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
       {pagedVisible.map((item, index) => {
         const owner = ownerOf(item);
         const ongoing = ongoingTaskOf(item);
-        const taskLabel = (value: string) => ongoingLabel(value, i18n.resolvedLanguage ?? i18n.language);
+        const work = workRecordOf(item);
+        const lang = i18n.resolvedLanguage ?? i18n.language;
+        const taskLabel = (value: string) => ongoingLabel(value, lang);
+        const workLabel = (value: string) => workRecordLabel(value, lang);
         const rawQuote = typeof item.metadata?.source_quote === 'string' ? item.metadata.source_quote : '';
-        const quote = rawQuote;
+        const quote = cleanMemoryDisplayText(rawQuote);
         const hooks = (item.open_hooks ?? []).filter((hook) => hook.closed_at == null);
-        const body = ongoing?.goal ?? item.content;
-        const eventLabel = !ongoing && factEventLabel(item);
-        const recordedAt = ongoing?.updated_at ?? (typeof item.metadata?.source_timestamp === 'number'
+        const body = cleanMemoryDisplayText(ongoing?.goal ?? (work ? (work.summary || work.objective || item.content) : item.content));
+        const eventLabel = !ongoing && !work && factEventLabel(item);
+        const recordedAt = ongoing?.updated_at ?? work?.updated_at ?? (typeof item.metadata?.source_timestamp === 'number'
           ? item.metadata.source_timestamp : typeof item.metadata?.started_at === 'number' ? item.metadata.started_at : item.created_at);
         const conversationId = String(item.metadata?.conversation_id ?? '');
         const hasOriginal = recentThreads.some((thread) => thread.sourceIds.includes(conversationId) && thread.canonical);
         const topics = Array.isArray(item.metadata?.topics) ? item.metadata.topics.filter((topic): topic is string => typeof topic === 'string').slice(0, 5) : [];
-        const evidence = Array.isArray(item.metadata?.evidence_sources) ? item.metadata.evidence_sources.filter((source): source is { quote: string; conversation_id?: string } =>
-          typeof source === 'object' && source !== null && typeof source.quote === 'string' && source.quote !== rawQuote) : [];
+        const evidence = Array.isArray(item.metadata?.evidence_sources) ? item.metadata.evidence_sources
+          .filter((source): source is { quote: string; conversation_id?: string } => typeof source === 'object' && source !== null && typeof source.quote === 'string')
+          .map((source) => ({ ...source, quote: cleanMemoryDisplayText(source.quote) }))
+          .filter((source) => !!source.quote && source.quote !== quote) : [];
+        const workDetailCount = work ? work.milestones.length + work.deliverables.length + work.remaining_work.length
+          + work.review_notes.length + work.lessons.length : 0;
         return <article key={item.id} className={`memory-entry memory-entry-${layer}${index === 0 ? ' memory-opening-panel' : ''}`}>
 
           <div className="memory-narration-body">
-          <div className="memory-entry-top"><span className="memory-entry-kind">{ongoing ? `${taskLabel('ongoing')} · ${taskLabel(ongoing.status)}` : localize(categoryName(item))}</span><span className={`memory-entry-owner is-${owner}`} style={characterVisuals(owner).accent ? ({ '--owner-accent': characterVisuals(owner).accent } as React.CSSProperties) : undefined}>{ownerName(owner)}</span><time>{dateText(recordedAt, true)}</time></div>
-          {ongoing && <h3 className="memory-session-title"><SearchHighlightedText text={ongoing.title} query={query} /></h3>}
-          {typeof item.metadata?.title === 'string' && <h3 className="memory-session-title">{item.metadata.title}</h3>}
+          <div className="memory-entry-top"><span className="memory-entry-kind">{ongoing ? `${taskLabel('ongoing')} · ${taskLabel(ongoing.status)}` : work ? `${workLabel('work_record')} · ${workLabel(work.status)}` : localize(categoryName(item))}</span><span className={`memory-entry-owner is-${owner}`} style={characterVisuals(owner).accent ? ({ '--owner-accent': characterVisuals(owner).accent } as React.CSSProperties) : undefined}>{ownerName(owner)}</span><time>{dateText(recordedAt, true)}</time></div>
+          {ongoing && <h3 className="memory-session-title"><SearchHighlightedText text={cleanMemoryDisplayText(ongoing.title)} query={query} /></h3>}
+          {work && <h3 className="memory-session-title"><SearchHighlightedText text={cleanMemoryDisplayText(work.title)} query={query} /></h3>}
+          {!ongoing && !work && typeof item.metadata?.title === 'string' && <h3 className="memory-session-title">{cleanMemoryDisplayText(item.metadata.title)}</h3>}
           {eventLabel && <span className={`memory-event-phase phase-${item.metadata?.event_state}`}>{t(eventLabel)}</span>}
           <p className="memory-entry-content"><SearchHighlightedText text={body} query={query} /></p>
           {ongoing && ongoing.entries.length > 0 && <details className="memory-entry-evidence memory-ongoing-collection" open={!!query.trim()}>
@@ -363,18 +363,39 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
             <ul>{ongoing.entries.map(entry => {
               const source = recentThreads.find(thread => thread.owner === owner && thread.turns.some(turn => turn.id === entry.evidence.source_id));
               return <li key={entry.key}><strong><SearchHighlightedText text={entry.label} query={query} /></strong> · {taskLabel(entry.state)}
-                {entry.detail && <p><SearchHighlightedText text={entry.detail} query={query} /></p>}
-                <p>「<SearchHighlightedText text={entry.evidence.quote} query={query} />」
+                {entry.detail && <p><SearchHighlightedText text={cleanMemoryDisplayText(entry.detail)} query={query} /></p>}
+                <p>「<SearchHighlightedText text={cleanMemoryDisplayText(entry.evidence.quote)} query={query} />」
                   {source && <button className="memory-evidence-link" type="button" onClick={() => showOriginal(source.id)}>{t('records.memoryView')}</button>}</p>
               </li>;
             })}</ul>
           </details>}
+          {work && (workDetailCount > 0 || (work.objective && cleanMemoryDisplayText(work.objective) !== body)) && <details className="memory-entry-evidence memory-ongoing-collection memory-work-record" open={!!query.trim()}>
+            <summary>{workLabel('process')}{workDetailCount > 0 ? ` · ${workDetailCount}` : ''}</summary>
+            {work.objective && cleanMemoryDisplayText(work.objective) !== body && <p><strong>{workLabel('objective')}</strong>：<SearchHighlightedText text={cleanMemoryDisplayText(work.objective)} query={query} /></p>}
+            {work.milestones.length > 0 && <>
+              <p><strong>{workLabel('milestones')}</strong></p>
+              <ul>{work.milestones.map((step, idx) => <li key={`m-${idx}`}><SearchHighlightedText text={cleanMemoryDisplayText(step)} query={query} /></li>)}</ul>
+            </>}
+            {(['review_notes', 'lessons'] as const).map(key => work[key].length > 0 && <div key={key}>
+              <p><strong>{workLabel(key)}</strong></p>
+              <ul>{work[key].map((entry, idx) => <li key={idx}><SearchHighlightedText text={cleanMemoryDisplayText(entry)} query={query} /></li>)}</ul>
+            </div>)}
+            {work.deliverables.length > 0 && <>
+              <p><strong>{workLabel('deliverables')}</strong></p>
+              <ul>{work.deliverables.map((file, idx) => <li key={`d-${idx}`}><SearchHighlightedText text={file} query={query} /></li>)}</ul>
+            </>}
+            {work.remaining_work.length > 0 && <>
+              <p><strong>{workLabel('remaining')}</strong></p>
+              <ul>{work.remaining_work.map((rem, idx) => <li key={`r-${idx}`}><SearchHighlightedText text={cleanMemoryDisplayText(rem)} query={query} /></li>)}</ul>
+            </>}
+          </details>}
           {topics.length > 0 && <div className="memory-topic-tags">{topics.map((topic) => <span key={topic}>{topicName(topic) === topic ? topic : localize(topicName(topic))}</span>)}</div>}
           {quote && quote !== body && <div className="memory-entry-evidence"><span>{t('records.memoryQuote')}</span>「<SearchHighlightedText text={quote} query={query} />」</div>}
-          {hooks.map((hook, index) => <div className="memory-entry-hook" key={index}><span>{t('records.memoryFollowUp')}</span><SearchHighlightedText text={hook.condition} query={query} /></div>)}
+          {hooks.map((hook, index) => <div className="memory-entry-hook" key={index}><span>{t('records.memoryFollowUp')}</span><SearchHighlightedText text={cleanMemoryDisplayText(hook.condition)} query={query} /></div>)}
           {evidence.length > 0 && <details className="memory-entry-evidence"><summary>{t('records.memoryMoreEvidence', { n: evidence.length })}</summary>{evidence.map((source, index) => <p key={index}>「<SearchHighlightedText text={source.quote} query={query} />」{recentThreads.some((thread) => !!source.conversation_id && thread.sourceIds.includes(source.conversation_id) && thread.canonical) && <button className="memory-evidence-link" type="button" onClick={() => showOriginal(source.conversation_id!)}>{t('records.memoryView')}</button>}</p>)}</details>}
           <div className="memory-session-actions">
             {hasOriginal ? <button type="button" onClick={() => showOriginal(conversationId)}>{t('records.memoryOriginal')}<ArrowUpRight size={13} /></button>
+              : work ? <span>{workLabel('work_record')}{typeof work.turns === 'number' && work.turns > 0 ? ` · ${work.turns}` : ''}{typeof work.verified_count === 'number' && work.verified_count > 0 ? ` · ${workLabel('verified')} ${work.verified_count}` : ''}</span>
               : <span>{quote ? t('records.memoryExtracted') : t('records.memoryNoEvidence')}</span>}
             {item.metadata?.summary_status === 'partial' && <span>{t('records.memoryPartialCount', { done: String(item.metadata.completed_parts), total: String(item.metadata.total_parts) })}</span>}
             {isMemorySummary(item) && Array.isArray(item.metadata?.source_message_ids) && <span>{t('records.memoryCoverage', { n: item.metadata.source_message_ids.length })}</span>}
@@ -387,7 +408,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     {hasMoreItems && (
       <div className="memory-load-more">
         <button type="button" onClick={() => setVisibleLimit((v) => v + MEMORY_PAGE_SIZE)}>
-          {t('records.loadMore', {
+          {t('common.load_more_remaining', {
             remaining: activeTotalCount - visibleLimit,
             defaultValue: `加载更多（剩余 ${activeTotalCount - visibleLimit} 条）`,
           })}

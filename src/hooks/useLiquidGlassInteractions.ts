@@ -6,7 +6,11 @@ const controlSelector = [
   '.phone-liquid-glass button',
 ].join(',');
 const surfaceSelector = '.phone-liquid-glass';
-const hoverSelector = [controlSelector, '.phone-notification-center-heading button'].join(',');
+const flatAppSelector = '.phone-app-page:not(.phone-gallery-page, .phone-clock-page)';
+const hoverSelector = [
+  controlSelector, '.phone-notification-center-heading button',
+  '.phone-gallery-select', '.phone-gallery-viewer-bar button', '.phone-gallery-arrow',
+].join(',');
 
 /** Hover and contact light, with gel-like flex independent of layout/entrance transforms. */
 export function useLiquidGlassInteractions(rootRef: RefObject<HTMLElement | null>) {
@@ -53,7 +57,7 @@ export function useLiquidGlassInteractions(rootRef: RefObject<HTMLElement | null
     function updateHover(target: EventTarget | null) {
       const control = target instanceof Element ? target.closest<HTMLElement>(hoverSelector) : null;
       // Dock app icons already provide hover feedback on their artwork.
-      const canHover = control && root!.contains(control) && !control.closest('.phone-app-page')
+      const canHover = control && root!.contains(control) && !control.closest(flatAppSelector)
         && control.matches('button:not(.phone-app, :disabled, [aria-disabled="true"])');
       setHovered(canHover ? control : null);
     }
@@ -80,7 +84,7 @@ export function useLiquidGlassInteractions(rootRef: RefObject<HTMLElement | null
     function press(target: EventTarget | null, pointer: number | null, key: string | null, x?: number, y?: number) {
       if (!(target instanceof Element)) return;
       const control = target.closest<HTMLElement>(controlSelector);
-      if (!control || !root!.contains(control) || control.closest('.phone-app-page') || control.matches(':disabled,[aria-disabled=true]')) return;
+      if (!control || !root!.contains(control) || control.closest(flatAppSelector) || control.matches(':disabled,[aria-disabled=true]')) return;
       release(true);
       const motion = control.querySelector<HTMLElement>('.phone-app-art') ?? control;
       const surface = control.closest<HTMLElement>(surfaceSelector) ?? control;

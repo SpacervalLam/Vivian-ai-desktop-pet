@@ -104,6 +104,7 @@ pub(super) fn ordered_dirs() -> (Vec<PathBuf>, Vec<String>) {
                 Ok((_, manifest)) => {
                     manifests.insert(key, (path, manifest));
                 }
+                Err((key, _)) if is_retired_plugin(&key) => continue,
                 Err((key, error)) => errors.push(format!("{key}: {error}")),
             }
         }

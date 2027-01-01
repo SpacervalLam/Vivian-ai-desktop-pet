@@ -134,14 +134,17 @@ async fn actual_orchestrator_overlaps_gather_and_preserves_owned_fields_until_as
     let gather = crate::context_gather::CompanionContextGather::new(
         Box::new(InputStage::Rewrite), Some(Box::new(InputStage::Semantic(gates.clone()))),
         MemoryRetrievalStep(gates.clone()), Box::new(InputStage::Web(gates.clone())),
-        PromptBuildingStep(gates));
+        PromptBuildingStep(gates)).with_tracking(|state| {
+            state.metadata["task_turn_revision"] = json!(1);
+        });
     let state = PipelineState { user_input:"ask Nana".into(), memory_text:"old memory snapshot".into(),
-        metadata:json!({"timings":[{"stage":"pre_processing","elapsed_ms":1,"success":true}]}),
+        metadata:json!({"track_user_turn":true,"timings":[{"stage":"pre_processing","elapsed_ms":1,"success":true}]}),
         ..Default::default() };
     let output = tokio::time::timeout(std::time::Duration::from_secs(1), gather.ainvoke(state.to_json(), None))
         .await.expect("independent context branches serialized or deadlocked").unwrap();
     let state = PipelineState::from_json(output);
     assert!(!state.prompt.is_empty());
+    assert_eq!(state.metadata["task_turn_revision"], 1);
     let timings = state.metadata["timings"].as_array().unwrap();
     for expected in ["pre_processing", "query_rewrite", "fast_semantic", "web_context", "memory_retrieval", "context_gather", "prompt_building"] {
         assert_eq!(timings.iter().filter(|t| t["stage"] == expected).count(), 1, "lost or duplicated {expected}");

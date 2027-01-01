@@ -1,7 +1,8 @@
 // Compile the production example_retriever (with its own unit tests) without the desktop runtime.
 // Verifies the offline lexical-fallback channel: paraphrase recovery, literal priority,
 // single-fallback cap, thin-input rejection, continuation threshold, score band.
-import { mkdir, readFile, writeFile, mkdtemp } from 'node:fs/promises';
+import { rustFunction } from './helpers/rust-fixtures.mjs';
+import { mkdir, writeFile, mkdtemp } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,22 +10,12 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const dir = path.join(root, 'tmp', 'example-retriever-tests');
 const persona = path.join(root, 'src-tauri', 'src', 'persona');
-const messageContext = path.join(root, 'src-tauri', 'src', 'pipeline', 'message_context.rs');
 await mkdir(path.join(dir, 'src'), { recursive: true });
 const rustPath = value => value.replaceAll('\\', '/');
 
-// is_short_followup is self-contained (no crate deps): extract it verbatim from production
-// so the continuation path exercises the real predicate, not a stub approximation.
-const source = (await readFile(messageContext, 'utf8')).replaceAll('\r\n', '\n');
-const start = source.indexOf('pub fn is_short_followup');
-const end = source.indexOf('\n}\n', start) + 3;
-if (start < 0 || end < 3) throw new Error('is_short_followup slice not found');
-const followup = source.slice(start, end);
-const promptSource = (await readFile(path.join(root, 'src-tauri/src/pipeline/prompt_modules.rs'), 'utf8')).replaceAll('\r\n', '\n');
-const normalizeStart = promptSource.indexOf('pub fn normalize_lang');
-const normalizeEnd = promptSource.indexOf('\n}\n', normalizeStart) + 3;
-if (normalizeStart < 0 || normalizeEnd < 3) throw new Error('normalize_lang slice not found');
-const normalize = promptSource.slice(normalizeStart, normalizeEnd);
+const followup = ['normalized_utterance', 'is_short_followup']
+  .map(name => rustFunction('pipeline/message_context', name)).join('\n');
+const normalize = rustFunction('utils/mod', 'normalize_lang');
 const isolatedData = await mkdtemp(path.join(dir, 'voice-corpus-'));
 
 
@@ -83,12 +74,12 @@ pub mod memory {
 pub mod error { pub type VivianResult<T> = Result<T, String>; }
 pub mod character_packages {
     pub struct Package { pub id: String }
-    pub static RAW: parking_lot::RwLock<&'static str> = parking_lot::RwLock::new("");
+    pub static RAW: parking_lot::RwLock<String> = parking_lot::RwLock::new(String::new());
     pub fn active() -> Vec<Package> {
         if RAW.read().is_empty() { vec![] } else { vec![Package { id: "hot-fixture".into() }] }
     }
-    pub fn text(id: &str, _: &str) -> &'static str {
-        if id == "hot-fixture" { *RAW.read() } else { "" }
+    pub fn text(id: &str, file: &str) -> std::sync::Arc<str> {
+        if id == "hot-fixture" && file == "voice_fragments.json" { RAW.read().as_str().into() } else { "".into() }
     }
 }
 // Compilation-only stubs for one pre-existing integration test
@@ -144,7 +135,7 @@ fn live_factory_corpus_replaces_cached_retrieval_and_can_roll_back() {
     fn publish(wording: &str) {
         let raw = serde_json::json!([{"id":"hot-greeting","scope":"general","cues":["greeting"],
             "situation":"greeting","user":"greeting","response":{"intent":"reply","text":wording}}]).to_string();
-        *character_packages::RAW.write() = Box::leak(raw.into_boxed_str());
+        *character_packages::RAW.write() = raw;
     }
     publish("Original package wording.");
     let retriever = example_retriever::ExampleRetriever::new("hot-fixture", Arc::new(memory::embedding::HashEmbedding));
@@ -156,7 +147,7 @@ fn live_factory_corpus_replaces_cached_retrieval_and_can_roll_back() {
     assert!(!updated.contains("Original package wording."));
     publish("Original package wording.");
     assert!(retriever.retrieve("greeting", &[], None, &[], "en").unwrap().contains("Original package wording."));
-    *character_packages::RAW.write() = "";
+    character_packages::RAW.write().clear();
 }
 `);
 

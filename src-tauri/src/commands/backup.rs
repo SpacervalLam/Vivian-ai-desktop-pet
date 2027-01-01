@@ -45,7 +45,7 @@ pub async fn backup_user_data(
     if !dest.is_dir() || is_path_inside(&dest, &root) {
         return Err("备份位置必须是数据目录外的文件夹".into());
     }
-    if let Some(agent) = once_cell::sync::Lazy::get(&crate::commands::coding_agent::CODING_AGENT) {
+    if let Some(agent) = once_cell::sync::Lazy::get(&crate::brain::coding_agent::CODING_AGENT) {
         if agent.busy_for_backup() {
             return Err("工作任务仍在运行，请结束后再备份".into());
         }
@@ -148,7 +148,7 @@ fn flush_managers(state: &AppState) -> Result<(), String> {
             .flush_for_backup()
             .map_err(|e| e.to_string())?;
     }
-    if let Some(agent) = once_cell::sync::Lazy::get(&crate::commands::coding_agent::CODING_AGENT) {
+    if let Some(agent) = once_cell::sync::Lazy::get(&crate::brain::coding_agent::CODING_AGENT) {
         agent.flush_for_backup()?;
     }
     #[cfg(windows)]

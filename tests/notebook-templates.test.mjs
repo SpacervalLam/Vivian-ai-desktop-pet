@@ -1,3 +1,4 @@
+import { emptyPackageCatalog, speakerModule } from './helpers/rust-fixtures.mjs';
 // Compile the production notebook types, renderer and storage without the desktop runtime.
 import { mkdir, readFile, writeFile, mkdtemp } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -65,6 +66,8 @@ pub mod memory {
         }
     }
 }
+pub mod character_packages { ${emptyPackageCatalog} }
+${speakerModule()}
 pub mod notebook;
 #[cfg(test)] #[path="${rustPath(path.join(root, 'tests', 'fixtures', 'notebook-templates.rs'))}"] mod regression;
 `);

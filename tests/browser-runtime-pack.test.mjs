@@ -1,3 +1,4 @@
+// @test-requires assets
 // Browser automation runtime is an on-demand pack: trimmed, hashed and shipped separately.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

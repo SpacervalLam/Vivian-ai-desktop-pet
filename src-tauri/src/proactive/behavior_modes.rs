@@ -164,11 +164,13 @@ impl BehaviorModeManager {
             state.current_app_category = app_category.to_string();
             state.app_category_start_time = now;
         }
-        // 判断是否在开会
-        let meeting_apps = ["meeting", "presentation", "zoom", "teams", "slack"];
-        state.is_meeting = meeting_apps
-            .iter()
-            .any(|m| state.current_app_category.contains(m));
+        // 判断是否在开会（兼容 9 分类枚举名、常见会议进程/窗口关键词与中文标识）
+        let lower = state.current_app_category.to_lowercase();
+        let meeting_cues = [
+            "meeting", "presentation", "zoom", "teams", "slack", "webex", "wemeet",
+            "腾讯会议", "飞书会议", "钉钉会议", "会议", "conference",
+        ];
+        state.is_meeting = meeting_cues.iter().any(|m| lower.contains(m));
     }
 
     fn evaluate_mode(state: &BehaviorModeState, now: f64, hour: u32) -> PetBehaviorMode {

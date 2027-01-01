@@ -44,7 +44,12 @@ Four changes in `window_state.rs` / `event_loop.rs` keep the frame gone:
   `WS_THICKFRAME` to an undecorated window.
 - The `VISIBLE` branch moved after the frame recalculation (`SWP_FRAMECHANGED`),
   matching upstream tao's later "flashing title bar on undecorated windows"
-  fix; the window is not shown while the old style still has a caption.
+  fix; the window is not shown while the old style still has a caption. It only
+  strips `WS_VISIBLE` and calls `ShowWindow` on a hidden-to-visible transition
+  (`!self.contains(VISIBLE) && new.contains(VISIBLE)`), so flag updates on an
+  already-visible window (such as toggling `set_ignore_cursor_events` when
+  pressing `Ctrl` for `Ctrl+V`) never steal foreground focus from Settings or
+  `InputDialog`.
 - `update_theme` only redraws the title bar when `MARKER_DECORATIONS` is set,
   so a settings/theme change cannot paint a caption into a borderless window.
 - `WM_NCACTIVATE` still updates the active/focused state and emits the same

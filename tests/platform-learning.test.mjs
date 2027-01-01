@@ -33,6 +33,15 @@ use parking_lot::Mutex;
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::default()));
 fn reset(logged_in:bool, readable:bool) { *STATE.lock()=State { logged_in,readable,..Default::default() }; }
 fn body() -> String { "这是一段实际读取的资料原文，学习知识与理解表达方式需要自己的判断。".repeat(4) }
+pub mod character_packages {
+  pub fn text(id: &str, file: &str) -> std::sync::Arc<str> {
+    match (id, file) {
+      ("nana", "platforms.json") => r#"[{"name":"xiaohongshu"}]"#.into(),
+      ("vivian", "platforms.json") => r#"[{"name":"bilibili"}]"#.into(),
+      _ => "".into(),
+    }
+  }
+}
 pub mod config { pub struct WebSearchConfig; }
 pub mod network {
   pub mod web {

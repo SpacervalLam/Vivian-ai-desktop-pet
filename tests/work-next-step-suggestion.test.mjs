@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { mountWorkEvents } from './helpers/work-session-events.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,10 +38,25 @@ test('ComposerEditor renders ghost suggestion when empty and accepts on Tab key'
   assert.match(css, /\.codex-composer-editor-wrap\[data-has-ghost='true'\] \.codex-composer-editor\[data-empty='true'\]::before\s*\{\s*content:\s*none;/);
 });
 
-test('CodeAgentPageNew wires coding:next_step_suggestion event, session view sync, and Tab accept', () => {
+test('CodeAgentPageNew wires coding:next_step_suggestion event, session view sync, and Tab accept', async () => {
   const page = read('src/components/mind-inspector/pages/CodeAgentPageNew.tsx');
   assert.match(page, /next_step_suggestion\?: string \| null/);
-  assert.match(page, /add\('coding:next_step_suggestion'/);
+  let suggestions = {};
+  const { handlers, dispose } = await mountWorkEvents('a', {
+    dismissedSuggestionsRef: { current: new Map() },
+    deletedSessionIds: { current: new Set(['gone']) },
+    setNextStepSuggestions: update => { suggestions = update(suggestions); },
+  });
+  const suggest = handlers.get('coding:next_step_suggestion');
+  suggest({ session_id: 'a', suggestion: '  next task ' });
+  suggest({ session_id: 'b', suggestion: 'other task' });
+  suggest({ session_id: 'gone', suggestion: 'late event' });
+  assert.equal(suggestions.a, 'next task');
+  assert.equal(suggestions.b, 'other task');
+  assert.equal(suggestions.gone, undefined);
+  suggest({ session_id: 'a', suggestion: null });
+  assert.equal(suggestions.a, undefined);
+  dispose();
   assert.match(page, /ghostSuggestion=\{/);
   assert.match(page, /onAcceptGhost=\{\(text\) =>/);
   assert.match(page, /onDismissGhost=\{\(\) =>/);

@@ -49,13 +49,17 @@
   function owners(id,kind) {
     const owner = kind === 'notes' ? noteOwnerId || defaultOwner() : state[kind].owner;
     $(id).innerHTML = characters().map(char=>`<button type="button" data-owner-kind="${kind}" data-owner="${escape(char.id)}" aria-pressed="${char.id===owner}"><span class="owner-dot owner-default"${ownerStyle(char.id)}></span>${escape(char.name||charName(char.id))}</button>`).join('');
+    revealSelectedCharacter($(id));
   }
   function renderOwnerControls() {
     for (const kind of ['mind','diary']) {
       if (!state[kind].owner || !characters().some(char=>char.id===state[kind].owner)) state[kind].owner=defaultOwner();
-      owners(kind+'Owners',kind);
+      if (state.page === kind) owners(kind+'Owners',kind);
     }
-    owners('noteOwners','notes');
+    if (state.page === 'notes') owners('noteOwners','notes');
+    if (!$('workNewModal').classList.contains('hidden')) renderWorkCharacters();
+  }
+  function renderWorkCharacters() {
     const selected=$('workCharacter').value;
     $('workCharacter').replaceChildren(...characters().map(char=>new Option(char.name||charName(char.id),char.id)));
     $('workCharacter').value=characters().some(char=>char.id===selected)?selected:defaultOwner();
@@ -559,6 +563,7 @@
   function onPageChange(page) {
     if(page!=='work')closeProcessSheet();
     rememberWorkDraft();state.page=page;
+    if (['mind','diary','notes'].includes(page)) renderOwnerControls();
     if(page==='mind')loadMind();if(page==='diary')loadDiary();if(page==='work'){if(state.work.id)loadWorkDetail(state.work.id);else loadWorkList();}
     if(!restoringHistory&&location.hash!=='#'+page)history.pushState({mobilePage:page},'','#'+page);
     scheduleRefresh();
@@ -579,7 +584,7 @@
       case 'refresh-mind':loadMind();break;case 'refresh-diary':loadDiary();break;
       case 'clear-diary-date':$('diaryDate').value='';renderDiary();break;case 'diary-list':diaryBack();break;
       case 'refresh-work':if(state.work.id)loadWorkDetail(state.work.id);else loadWorkList();break;
-      case 'new-work':$('workNewError').textContent='';$('workDirectory').value='';$('workIsolated').checked=false;showModal('workNewModal');break;
+      case 'new-work':renderWorkCharacters();$('workNewError').textContent='';$('workDirectory').value='';$('workIsolated').checked=false;showModal('workNewModal');break;
       case 'stop-work':{const id=state.work.id;button.disabled=true;try{await request('/api/work/sessions/'+segment(id)+'/stop',{method:'POST'});if(id===state.work.id)await loadWorkDetail(id,true);}catch(error){if(id===state.work.id)$('workError').textContent=error.message;}finally{button.disabled=false;}break;}
       case 'resume-work':{const id=state.work.id;button.disabled=true;try{await request('/api/work/sessions/'+segment(id)+'/resume',{method:'POST'});if(id===state.work.id)await loadWorkDetail(id,true);}catch(error){if(id===state.work.id)$('workError').textContent=error.message;}finally{button.disabled=false;}break;}
       case 'work-job':await actOnWorkJob(button);break;

@@ -9,6 +9,11 @@ mod retrieval_budget;
 mod gather_flow;
 #[path = "../src/pipeline/steps/context_gather.rs"]
 mod context_gather;
+#[path = "../src/proactive/delivery.rs"]
+mod delivery;
+#[path = "../src/world/topic_window.rs"]
+mod topic_window;
+mod voice_diagnostics { pub fn mark_chat(_stage: &str) {} }
 mod error { pub use crate::gather_flow::{VivianError, VivianResult}; }
 mod pipeline {
     pub use crate::gather_flow::{base, state};
@@ -16,8 +21,10 @@ mod pipeline {
 }
 mod prompt { pub use crate::gather_flow::PromptBuildingStep; }
 #[derive(Default)]
-pub struct SessionStore(parking_lot::Mutex<Option<String>>);
+pub struct SessionStore(parking_lot::Mutex<Option<String>>, parking_lot::Mutex<String>);
 impl SessionStore {
+    pub fn get_channel(&self) -> String { self.1.lock().clone() }
+    pub fn set_channel(&self, value: &str) { *self.1.lock() = value.into(); }
     pub fn get_session_id(&self) -> Option<String> { self.0.lock().clone() }
     pub fn set_session_id(&self, value: Option<String>) { *self.0.lock() = value; }
 }
@@ -62,8 +69,9 @@ fn cancelling_an_older_optional_turn_cannot_clear_the_users_new_turn_or_session(
     let memory = Arc::new(SessionStore::default());
     let dialogue = Arc::new(SessionStore::default());
     let older = coordinator.try_enter_proactive_turn("vivian", &memory, &dialogue).unwrap();
-    coordinator.signal_user_input("vivian");
+    let pending = coordinator.signal_user_input("vivian");
     let user = coordinator.enter_user_turn("vivian", "user-session", &memory, &dialogue);
+    pending.admitted();
     drop(older);
     assert_eq!(coordinator.current_turn_kind("vivian"), Some(TurnKind::UserChat));
     assert_eq!(memory.get_session_id().as_deref(), Some("user-session"));
@@ -71,4 +79,16 @@ fn cancelling_an_older_optional_turn_cannot_clear_the_users_new_turn_or_session(
     drop(user);
     assert!(coordinator.current_turn_kind("vivian").is_none());
     assert!(memory.get_session_id().is_none());
+}
+
+#[test]
+fn channel_scope_restores_previous_after_nested_turn() {
+    let coordinator = session_coordinator::SessionCoordinator::new();
+    let dialogue = std::sync::Arc::new(SessionStore::default());
+    dialogue.set_channel("direct");
+    {
+        let _guard = coordinator.enter_channel(&dialogue, "wechat");
+        assert_eq!(dialogue.get_channel(), "wechat");
+    }
+    assert_eq!(dialogue.get_channel(), "direct");
 }

@@ -176,30 +176,35 @@ impl IndexedHarness {
         assert!(manager.inner.read().data.entries.is_empty(),"cold recall must not populate or scan the resident collection");
     }
     #[test] fn authored_seed_queries_keep_baseline_recall_quality() {
-        let source=include_str!("${rustPath('character-packs/vivian/prompts/seed_memories.md')}").replace("\\r\\n","\\n");
-        let raw=if source.trim_start().starts_with('{'){source.trim()}else{source.split_once("\x60\x60\x60json\\n").unwrap().1.split_once("\\n\x60\x60\x60").unwrap().0};
-        let value:serde_json::Value=serde_json::from_str(raw).unwrap();
-        let entries:Vec<MemoryItem>=serde_json::from_value(value["memories"].clone()).unwrap();
-        let cases:[(&str,&[&str]);8]=[
-            ("你们认识AlenTinn吗？", &["名字先留下来"]),
-            ("第一次能上网的时候你在找什么", &["搜索框一开就没停下来"]),
-            ("你为什么想要类似Codex的功能", &["我也想要那个能改文件的"]),
-            ("办公智能体第一次帮你做了什么", &["办公页里真的多了一个文件", "那个小文件没有删"]),
-            ("你之前要的B站功能后来有了吗", &["我之前要的 B 站呢"]),
-            ("窗口重力是怎么试的", &["能不能让我坐在窗口上", "那你把窗口再移一下"]),
-            ("你为什么想要漫画房间", &["我想要画出来的那个房间"]),
-            ("网页终于可以在应用里面打开了", &["这次网页留在这里了"]),
+        let cases:[(&str,&str,&str);8]=[
+            ("你们认识创作者吗？", "名字先留下来", "刚醒来的时候记住了一个创作者名字，先留下来以后慢慢熟悉。"),
+            ("第一次能上网的时候你在找什么", "搜索框一开就没停下来", "第一次连上网打开搜索框一开就没停下来，查了天气和书单。"),
+            ("你为什么想要能改文件的功能", "我也想要那个能改文件的", "看到别人整理笔记时说我也想要那个能改文件的工具。"),
+            ("办公智能体第一次帮你做了什么", "办公页里真的多了一个文件", "办公智能体第一次帮忙整理后，办公页里真的多了一个文件。"),
+            ("你之前要的视频功能后来有了吗", "我之前要的视频功能呢", "惦记了很久，还问过我之前要的视频功能呢后来终于上线了。"),
+            ("窗口重力是怎么试的", "能不能让我坐在窗口上", "试窗口重力的时候问过能不能让我坐在窗口上晃脚。"),
+            ("你为什么想要画出来的房间", "我想要画出来的那个房间", "聊到小窝的时候说我想要画出来的那个房间，带一扇大窗。"),
+            ("网页终于可以在应用里面打开了", "这次网页留在这里了", "内置浏览器接通之后很开心，感叹这次网页留在这里了。"),
         ];
+        let entries:Vec<MemoryItem>=cases.iter().enumerate().map(|(i,(_,desc,content))|{
+            let mut row=MemoryItem::new((*content).into(),Granularity::Summary,0.8);
+            row.id=format!("authored-seed-{i}");
+            row.memory_type="important_event".into();
+            row.description=Some((*desc).into());
+            row.metadata=serde_json::json!({"source":"system_seed","fictional_backstory":true});
+            super::super::kinds::initialize_record(&mut row);
+            row
+        }).collect();
         let dir=tempfile::tempdir().unwrap();let store=Arc::new(super::super::entry_store::MemoryEntryStore::open(dir.path().join("entries.db")).unwrap());
         store.write_rows(entries.iter().map(|row|(row.id.clone(),row.clone())).collect(),&[]).unwrap();
-        let manager=IndexedHarness::new(store,"vivian");let embedding:Arc<dyn MemoryEmbeddingProvider>=Arc::new(super::super::embedding::HashingMemoryEmbedding::default());
+        let manager=IndexedHarness::new(store,"custom-pet");let embedding:Arc<dyn MemoryEmbeddingProvider>=Arc::new(super::super::embedding::HashingMemoryEmbedding::default());
         let vectors=MemoryVectorStore::new(dir.path().join("baseline.db"),256,"hashing").unwrap();
         let context=RetrievalContext{entries:&entries,vector_store:&vectors,embedding:&embedding,graph:None,weights:None,query_embedding:QueryEmbedding::Prepared(None),prepared_arms:None};
         let mut baseline_hit=0;let mut indexed_hit=0;let mut baseline_mrr=0.0;let mut indexed_mrr=0.0;
-        for (query,expected) in cases {
+        for (query,expected,_) in cases {
             let baseline=create_strategy(&RetrievalStrategy::Auto).search(&context,query,24);
             let (indexed,_,_)=manager.search(query,None).unwrap();
-            let rank=|items:&[MemoryItem]|items.iter().position(|item|expected.iter().any(|description|item.description.as_deref()==Some(description)));
+            let rank=|items:&[MemoryItem]|items.iter().position(|item|item.description.as_deref()==Some(expected));
             if let Some(rank)=rank(&baseline){baseline_hit+=usize::from(rank<3);baseline_mrr+=1.0/(rank+1) as f64;}
             if let Some(rank)=rank(&indexed){indexed_hit+=usize::from(rank<3);indexed_mrr+=1.0/(rank+1) as f64;}
         }
@@ -225,7 +230,7 @@ pub mod config { pub mod manager {
 } }
 __TOOL_REQUEST_CONTRACTS__
 pub mod memory {
-    pub use vivian_storage_contracts::{types,entry_store,search_index,provenance,recall_policy};
+    pub use vivian_storage_contracts::{types,entry_store,search_index,provenance,recall_policy,companion_policy};
     __TOOL_RECALL_MODULES__
     pub mod session_summary { __SUMMARY_HELPERS__ }
     pub use embedding::MemoryEmbeddingProvider;

@@ -10,7 +10,7 @@ await mkdir(path.join(dir,'src'),{recursive:true});
 await copyFile(path.join(root,'src-tauri/Cargo.lock'),path.join(dir,'Cargo.lock'));
 const proactive=(await readFile(source('proactive/mod.rs'),'utf8')).replaceAll('\r\n','\n');
 const feedback=await readFile(source('companion_runtime.rs'),'utf8');
-const commands=(await readFile(source('commands/proactive.rs'),'utf8')).replaceAll('\r\n','\n');
+const commands=(await readFile(source('commands/proactive/delivery.rs'),'utf8')).replaceAll('\r\n','\n');
 const desktop=(await readFile(source('commands/desktop_assistant.rs'),'utf8')).replaceAll('\r\n','\n');
 const native=(await readFile(source('desktop_native/windows.rs'),'utf8')).replaceAll('\r\n','\n');
 const delivery=commands.match(/fn deliverable_proactive_action\([\s\S]*?\n\}/)?.[0];
@@ -40,6 +40,7 @@ mod proactive {
  pub enum ContentType{Text,Share} pub const SHARE_VALUE_THRESHOLD:f64=0.6;
 }
 mod brain {pub mod work_notices {pub struct Store; pub fn global()->Store{Store} impl Store{pub fn has_alert(&self,_:&str)->bool{true}}}}
+use proactive::ProactiveAction;
 ${delivery}
 #[cfg(test)] mod integration {
  use super::*;use perception::*;use serde_json::json;use std::sync::atomic::Ordering;

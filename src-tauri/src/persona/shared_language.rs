@@ -318,6 +318,42 @@ impl SharedLanguageStore {
     pub fn render(&self, input: &str, recent_replies: &[String], lang: &str, stage: Option<u8>) -> String {
         self.inner.read().render(input,recent_replies,lang,stage)
     }
+    /// 列出已累积 >= CLARIFY_AFTER 次独立原话提及、尚无定义的待晋升默契词，供反思器结合历史语境归纳释义。
+    pub fn pending_clarification_for_reflection(&self, input: &str) -> Option<String> {
+        let guard = self.inner.read();
+        let mut candidates: Vec<&SharedWord> = guard
+            .words
+            .iter()
+            .filter(|w| w.definition.is_none() && w.sources.len() >= CLARIFY_AFTER)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        candidates.sort_by(|a, b| {
+            let a_hit = contains_term(input, &a.term);
+            let b_hit = contains_term(input, &b.term);
+            b_hit.cmp(&a_hit).then_with(|| last_seen(b).total_cmp(&last_seen(a)))
+        });
+        let items: Vec<serde_json::Value> = candidates
+            .into_iter()
+            .take(4)
+            .map(|w| {
+                let quotes: Vec<&str> = w
+                    .sources
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .map(|s| s.quote.as_str())
+                    .collect();
+                serde_json::json!({
+                    "term": w.term,
+                    "seen_count": w.sources.len(),
+                    "quotes": quotes,
+                })
+            })
+            .collect();
+        Some(serde_json::to_string(&items).unwrap_or_default())
+    }
     pub fn record_pair_reply(&self, reply: &str) {
         let mut guard = self.inner.write();
         let was_used = |word: &SharedWord| word.us_ism.is_some() && contains_term(reply, &word.term);

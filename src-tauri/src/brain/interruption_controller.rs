@@ -647,21 +647,24 @@ impl Default for InterruptionController {
 
 // ── 全局单例 ──
 
-use tokio::sync::OnceCell;
+static GLOBAL_CONTROLLER: std::sync::OnceLock<Arc<InterruptionController>> =
+    std::sync::OnceLock::new();
 
-static GLOBAL_CONTROLLER: OnceCell<Arc<InterruptionController>> = OnceCell::const_new();
-
-/// 获取全局 InterruptionController 单例。
-pub async fn get_interruption_controller() -> Arc<InterruptionController> {
+/// 同步获取（并在首次调用时惰性初始化）全局 InterruptionController 单例。
+pub fn global_interruption_controller() -> Arc<InterruptionController> {
     GLOBAL_CONTROLLER
-        .get_or_init(|| async { Arc::new(InterruptionController::new()) })
-        .await
+        .get_or_init(|| Arc::new(InterruptionController::new()))
         .clone()
 }
 
-/// 同步获取全局单例（若已初始化）。
+/// 获取全局 InterruptionController 单例（异步兼容包装）。
+pub async fn get_interruption_controller() -> Arc<InterruptionController> {
+    global_interruption_controller()
+}
+
+/// 同步获取全局单例（始终返回已初始化的实例）。
 pub fn try_get_interruption_controller() -> Option<Arc<InterruptionController>> {
-    GLOBAL_CONTROLLER.get().cloned()
+    Some(global_interruption_controller())
 }
 
 // ── 工具函数 ──

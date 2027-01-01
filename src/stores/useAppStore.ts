@@ -39,8 +39,6 @@ interface AppState {
    * 不要用 currentMood.primary_emotion 替代——那是 Vivian 自身的 mood，不是用户情绪。
    */
   lastUserEmotion: string;
-  /** 用户自定义头像 data URL（null 表示使用默认头像） */
-  userAvatarUrl: string | null;
 
   // 动作
   setTtsEnabled: (value: boolean) => void;
@@ -55,7 +53,6 @@ interface AppState {
   setPresenceState: (state: string | null) => void;
   setDockState: (state: 'Off' | 'Docking' | 'Docked') => void;
   setLastUserEmotion: (emotion: string) => void;
-  setUserAvatarUrl: (url: string | null) => void;
 }
 
 let bubbleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -78,7 +75,6 @@ export const useAppStore = create<AppState>((set) => ({
   presenceState: null,
   dockState: 'Off',
   lastUserEmotion: '',
-  userAvatarUrl: null,
 
   setTtsEnabled: (value) => set({ ttsEnabled: value }),
 
@@ -105,5 +101,4 @@ export const useAppStore = create<AppState>((set) => ({
   setPresenceState: (state) => set({ presenceState: state }),
   setDockState: (state) => set({ dockState: state }),
   setLastUserEmotion: (emotion) => set({ lastUserEmotion: emotion }),
-  setUserAvatarUrl: (url) => set({ userAvatarUrl: url }),
 }));

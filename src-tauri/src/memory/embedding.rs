@@ -134,6 +134,9 @@ pub trait MemoryEmbeddingProvider: Send + Sync {
         Ok(all)
     }
 
+    /// Successful uncached single-query latency, scoped to this provider.
+    fn recent_query_p90(&self) -> Option<Duration> { None }
+
     /// 是否为远程嵌入（用于日志区分）
     fn is_remote(&self) -> bool {
         false
@@ -273,8 +276,39 @@ pub(crate) fn can_retry_embedding_individually(error: &VivianError) -> bool {
     matches!(error, VivianError::ProviderHttp { status: 400 | 413 | 422, .. })
 }
 
+#[derive(Default)]
+struct QueryLatencies(Mutex<VecDeque<Duration>>);
+
+impl QueryLatencies {
+    fn record(&self, elapsed: Duration) {
+        let mut samples = self.0.lock();
+        if samples.len() == 24 { samples.pop_front(); }
+        samples.push_back(elapsed);
+    }
+
+    fn p90(&self) -> Option<Duration> {
+        let mut samples = self.0.lock().iter().copied().collect::<Vec<_>>();
+        if samples.len() < 8 { return None; }
+        samples.sort_unstable();
+        Some(samples[(samples.len() * 9).div_ceil(10) - 1])
+    }
+}
+
+#[test]
+fn query_latency_warms_up_and_forgets_old_spikes() {
+    let samples = QueryLatencies::default();
+    for _ in 0..7 { samples.record(Duration::from_millis(900)); }
+    assert_eq!(samples.p90(), None);
+    samples.record(Duration::from_millis(200));
+    assert_eq!(samples.p90(), Some(Duration::from_millis(900)));
+    for _ in 0..24 { samples.record(Duration::from_millis(210)); }
+    samples.record(Duration::from_millis(900));
+    assert_eq!(samples.p90(), Some(Duration::from_millis(210)));
+}
+
 /// OpenAI 兼容嵌入服务 - 通过 reqwest 调用 `/v1/embeddings`
 pub struct OpenAIEmbedding {
+    query_latencies: QueryLatencies,
     client: reqwest::Client,
     api_key: String,
     base_url: String,
@@ -324,6 +358,7 @@ impl OpenAIEmbedding {
         };
         Self {
             client,
+            query_latencies: QueryLatencies::default(),
             api_key,
             base_url,
             model: model.unwrap_or_else(|| "text-embedding-3-small".to_string()),
@@ -586,6 +621,7 @@ impl EmbeddingService for OpenAIEmbedding {
         let flight = query_flight(embedding_cache_key(text, self.cache_provider_id(), &self.model, self.dimension));
         let _query = flight.lock().await;
         if let Some(cached) = embedding_cache_get(text, self.cache_provider_id(), &self.model, self.dimension) { return Ok(cached); }
+        let started = std::time::Instant::now();
         let resp = self
             .post_embeddings(serde_json::Value::String(text.to_string()))
             .await?;
@@ -595,6 +631,7 @@ impl EmbeddingService for OpenAIEmbedding {
             &resp["data"][0]["embedding"]
         };
         let emb = self.parse_embedding(raw)?;
+        self.query_latencies.record(started.elapsed());
         embedding_cache_put(
             text,
             self.cache_provider_id(),
@@ -782,6 +819,10 @@ impl RemoteMemoryEmbedding {
 }
 
 impl MemoryEmbeddingProvider for RemoteMemoryEmbedding {
+    fn recent_query_p90(&self) -> Option<Duration> {
+        self.inner.query_latencies.p90()
+    }
+
     fn dimension(&self) -> usize {
         self.inner.dimension()
     }

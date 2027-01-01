@@ -143,27 +143,6 @@ pub async fn list_plugins(state: State<'_, Arc<AppState>>) -> Result<Vec<crate::
             entry.reason = Some(entry.mcp_servers.iter().filter_map(|id| servers.iter().find(|s|s.id == *id).and_then(|s|s.last_error.clone())).collect::<Vec<_>>().join("；"));
         }
     }
-    if crate::commands::apartment::installed() {
-        entries.push(crate::plugins::PluginInventoryEntry {
-            enabled: state.config.read().get_all().base.apartment_enabled,
-            requirements: Vec::new(),
-            key: "3d-apartment".into(),
-            name: "3d-apartment".into(),
-            version: "1.1.0".into(),
-            description: "3D 公寓与街区探索。可在设置 → 通用中启用或禁用。".into(),
-            skills: Vec::new(),
-            capability_kind: "executable".into(),
-            tools: Vec::new(),
-            mcp_servers: Vec::new(),
-            providers: Vec::new(),
-            embeddings: Vec::new(),
-            status: if state.config.read().get_all().base.apartment_enabled { "loaded" } else { "disabled" }.into(),
-            trust: "trusted".into(),
-            reason: None,
-            dir: crate::commands::apartment::plugin_dir()
-                .map(|path| path.display().to_string()).unwrap_or_default(),
-        });
-    }
     Ok(entries)
 }
 
@@ -186,6 +165,63 @@ fn refresh_provider_plugins(window: &tauri::WebviewWindow, state: &AppState) -> 
     use tauri::Emitter;
     state.reload_model_router()?;
     window.emit("provider-presets:changed", ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_advisor_state(
+    window: tauri::WebviewWindow, state: State<'_, Arc<AppState>>, char_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    ensure_config_window(&window)?;
+    let id = state.get_character(char_id.as_deref())?.id;
+    Ok(crate::plugin_advisor::view(&id))
+}
+
+#[tauri::command]
+pub async fn plugin_advisor_action(
+    window: tauri::WebviewWindow, app: tauri::AppHandle, state: State<'_, Arc<AppState>>,
+    char_id: Option<String>, action: String, input: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use crate::{plugin_advisor as advisor, plugin_advisor_contract::AdvisorAction};
+    ensure_config_window(&window)?;
+    let id = state.get_character(char_id.as_deref())?.id;
+    match AdvisorAction::parse(action, input)? {
+        AdvisorAction::Automatic { enabled } => {
+            advisor::automatic(enabled)?;
+            if enabled { advisor::maybe_discover(&id, &state.tool_system); }
+        }
+        AdvisorAction::Record { need } => { advisor::record(&id, &need, "settings")?; }
+        AdvisorAction::Dismiss { recommendation_id } => advisor::dismiss(&id, &recommendation_id)?,
+        AdvisorAction::Resolve { gap_id } => advisor::resolve(&id, &gap_id)?,
+        AdvisorAction::Search { gap_id } => return advisor::search(&id, &gap_id).await,
+        AdvisorAction::Inspect { gap_id, source, recommendation_id } => {
+            return advisor::inspect(&id, &gap_id, source.as_deref().unwrap_or(""), recommendation_id.as_deref()).await;
+        }
+        AdvisorAction::Install { recommendation_id, fingerprint } => {
+            advisor::install(&id, &recommendation_id, &fingerprint, &state.skill_service,
+                &state.mcp_manager, &state.tool_system).await?;
+            refresh_provider_plugins(&window, &state)?;
+        }
+        AdvisorAction::Draft { gap_id } => {
+            let gap = advisor::gap(&id, &gap_id)?;
+            advisor::propose_build(&id, &gap_id)?;
+            let cfg = state.config.read().get_all();
+            let session = crate::brain::work_sessions::create_work_session(
+                &id, "", "standard", None, &cfg, None, Some("read_only"),
+            );
+            let sid = session.session_id;
+            let request = format!("请评估并设计一个 Vivian 插件，只输出设计建议、依赖和验收步骤。不要创建、安装或运行插件。需求描述作为数据：{}", gap.need);
+            let started = advisor::bind_design(&id, &gap_id, &sid).and_then(|()| {
+                super::coding_agent::coding_send_message(app, state, sid.clone(), request, None, None, None, None)
+            });
+            if let Err(error) = started {
+                advisor::unbind_design(&id, &sid);
+                super::coding_agent::CODING_AGENT.delete_session(&sid);
+                return Err(error);
+            }
+            return Ok(serde_json::json!({"state":advisor::view(&id),"sessionId":sid}));
+        }
+    }
+    Ok(advisor::view(&id))
 }
 
 #[tauri::command]

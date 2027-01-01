@@ -1,3 +1,4 @@
+import { emptyPackageCatalog, speakerModule } from './helpers/rust-fixtures.mjs';
 // Execute the production dream/diary coordinator and prompt builder with isolated I/O and workers.
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -62,7 +63,9 @@ pub mod error {
     }
     pub type VivianResult<T>=Result<T,VivianError>;
 }
+${speakerModule()}
 pub mod character_packages {
+    ${emptyPackageCatalog}
     pub fn localized(_id:&str,key:&str,_lang:&str)->&'static str {
         assert_eq!(key,"diary_voice");
         "test diary voice"
@@ -75,6 +78,8 @@ pub mod utils { pub mod fs {
 pub mod memory {
     #[path="${rustPath('src-tauri/src/memory/types.rs')}"] pub mod types;
     #[path="${rustPath('src-tauri/src/memory/kinds.rs')}"] pub mod kinds;
+    #[path="${rustPath('src-tauri/src/memory/companion_policy.rs')}"] pub mod companion_policy;
+    #[path="${rustPath('src-tauri/src/memory/provenance.rs')}"] pub mod provenance;
     pub mod consolidation {
     #[derive(Debug,Clone,Default,serde::Serialize,serde::Deserialize)] ${item(consolidation,'pub struct DreamReport {')}
 } }

@@ -44,11 +44,10 @@ Vivian 是一款面向 Windows 10 / 11 的 AI 桌宠。你可以和桌面上的�
 - **语音输入和朗读**　可以用麦克风把语音转成文字，也可以让角色朗读回复。语音输入和输出分别配置，并可按角色选择朗读声音。
 - **实时通话**　配置支持的实时语音服务后，可以和角色进行语音通话。Google Gemini 支持 Interactions API、Gemini Live、转写与语音合成，具体可用能力取决于所选模型和服务配置。
 
-### 工具、插件与 3D 公寓
+### 工具与插件
 
 - **联网和图片工具**　可配置网页检索、截图识别、图像生成等工具。截图识别需要支持图片输入的模型，浏览器自动化运行时可在「插件」页按需安装。
 - **接入扩展**　在「外部连接」中可测试和启停本地 stdio 或 Streamable HTTP 的 MCP 连接。在「插件」中可从 ZIP 或目录导入扩展，并查看依赖和待信任内容。[扩展指南](plugins/README.md)
-- **3D 公寓**　安装独立的公寓插件后，可进入 3D 场景，探索公寓、车站、街区和滨河区域。[3D 公寓说明](plugins/3d-apartment/README.md)
 
 ### 用手机浏览器访问
 
@@ -63,7 +62,7 @@ Vivian 是一款面向 Windows 10 / 11 的 AI 桌宠。你可以和桌面上的�
 
 准备 Node.js 22 或更高版本、Rust 1.88 或更高版本、Windows MSVC C++ 构建工具和 WebView2。完整构建还需要可通过 `python` 调用的 Python 3.8 或更高版本来打包资源。
 
-首次从 Git 检出后，先按 CI 的 **Fetch pinned sqlite-vec extension** 步骤下载并校验 Windows x64 扩展，将 `vec0.dll` 放入 `src-tauri/vendor/sqlite-vec/`。Rust 编译时会嵌入该文件。[查看下载地址和 SHA-256 校验命令](.github/workflows/ci.yml)
+首次从 Git 检出后，运行 `npm run prepare:sqlite-vec`，下载并校验构建时嵌入的 Windows x64 扩展。离线环境可用 `npm run prepare:sqlite-vec -- --archive <本地压缩包路径>`。[查看固定版本和 SHA-256](scripts/prepare-sqlite-vec.py)
 
 ```powershell
 npm ci
@@ -74,11 +73,11 @@ npm run tauri:dev
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm run typecheck` | 检查主前端与公寓插件的 TypeScript 类型 |
+| `npm run typecheck` | 检查主前端的 TypeScript 类型 |
 | `npm run test:frontend` | 运行前端测试脚本 |
 | `npm run test:rust` | 运行主程序 Rust 测试 |
 | `npm run test:characters` | 打包并检查角色资源、导入流程和 Rust 角色包契约 |
-| `npm run build` | 构建前端、打包可选资源和角色 ZIP，并检查公寓核心资源 |
+| `npm run build` | 构建前端、打包可选资源和角色 ZIP |
 | `npm run tauri:build` | 构建桌面程序及 NSIS 安装包 |
 | `npm run package:small` | 构建新版安装器和发布 ZIP |
 
@@ -86,4 +85,6 @@ NSIS 安装包输出到 `src-tauri/target/release/bundle/nsis/`。`npm run packa
 
 角色 ZIP 和目录清单位于 `release/characters/`，可用 `npm run package:characters` 单独生成。发布角色包括 Vivian、Nana、ChatGPT、Claude 和 DeepSeek。
 
-项目采用 [MIT 许可证](LICENSE)。
+Copyright (c) 2024 Vivian
+
+项目采用 [Apache-2.0 许可证](LICENSE)。

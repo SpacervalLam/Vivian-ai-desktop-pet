@@ -53,12 +53,11 @@ impl InterestProfile {
             return;
         }
         let facts_path = crate::utils::path::get_companion_data_dir(char_id).join("user_facts.json");
+        // 文件尚未生成或解析失败时不置 seeded=true，待用户说出兴趣后再正常完成冷启动播种
         let Ok(raw) = std::fs::read_to_string(&facts_path) else {
-            self.seeded = true;
             return;
         };
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            self.seeded = true;
             return;
         };
 

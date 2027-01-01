@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { transform } from 'esbuild';
+import { build, transform } from 'esbuild';
 import vm from 'node:vm';
 
+const bundle = await build({ entryPoints: ['src/utils/chatStreamSettlement.ts'], bundle: true,
+  platform: 'node', format: 'esm', write: false });
+const { mergeChatHistory } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const source = (await readFile('src/components/ChatWindow.tsx', 'utf8')).replace(/\r\n/g, '\n');
 const extract = (name, next) => {
   const start = source.indexOf(`  const ${name} = useCallback(`);
@@ -24,7 +27,8 @@ const context = {
   historyMoreBusyRef: { current: false }, historyRefreshSeqRef: { current: 0 }, loadHistorySeqRef: { current: 0 },
   historyLoadedCountRef: { current: 0 }, listRef: { current: { scrollHeight: 1000, scrollTop: 20 } }, preserveScrollRef: { current: null },
   window: { setTimeout: () => 0, clearTimeout: () => {} }, performance: { now: () => 0 }, console: { log: () => {}, error: () => {} },
-  normalizeTimestamp: value => Number(value), toChatMessages: entry => [entry],
+  mergeChatHistory, pendingMessagesRef: { current: [] },
+  normalizeTimestamp: value => Number(value), toChatMessages: entry => [{ ...entry, historyId: entry.id }],
   setMessages: value => { visible = typeof value === 'function' ? value(visible) : value; },
   setHasMore: value => { more = value; }, setHistoryLoadedCount: value => { context.historyLoadedCountRef.current = value; },
   setLoadingMore: () => {}, setInitialLoading: () => {},

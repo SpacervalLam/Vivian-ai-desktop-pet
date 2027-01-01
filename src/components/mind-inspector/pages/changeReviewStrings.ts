@@ -95,4 +95,4 @@ const strings = {
     storageError: 'コメントをローカルに保存できません。入力欄に追加してコピーを残してください。', limit: 'コメントは最大100件までです',
   },
 };
-for (const [language, resource] of Object.entries(strings)) i18n.addResourceBundle(language, 'translation', { changeReview: resource }, true, true);
+for (const [language, resource] of Object.entries(strings)) i18n.addResourceBundle(language, 'workbench', { changeReview: resource }, true, true);

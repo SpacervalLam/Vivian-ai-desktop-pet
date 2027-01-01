@@ -154,7 +154,7 @@ pub struct Relation {
 /// 工作于：在...工作 / 就职于 / 是...的员工 / 加入...担任
 static WORKS_AT_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(?:在|就职于|加入|任职于|效力于)\s*([^，。！？;；\n]{1,30})\s*(?:工作|任职|就职|效力|担任|做|当)|(?:是|为)\s*([^，。！？;；\n]{1,30})\s*(?:的)?(?:员工|工程师|经理|总监|主管|负责人|合伙人|创始人|CTO|CEO|CFO|COO|VP)"
+        r"(?i)([^，。！？;；\n]{1,30})\s*(?:在|就职于|加入|任职于|效力于)\s*([^，。！？;；\n]{1,30})\s*(?:工作|任职|就职|效力|担任|做|当)|([^，。！？;；\n]{1,30})\s*(?:是|为)\s*([^，。！？;；\n]{1,30})\s*(?:的)?(?:员工|工程师|经理|总监|主管|负责人|合伙人|创始人|CTO|CEO|CFO|COO|VP)"
     ).unwrap()
 });
 
@@ -378,19 +378,27 @@ pub fn infer_relations(text: &str, entities: &[Entity]) -> Vec<Relation> {
         }
     }
 
-    // 13. Mentions 兜底：当没有明确关系匹配时，将所有实体两两连接
-    if relations.is_empty() {
-        for (i, e1) in entities.iter().enumerate() {
-            for (j, e2) in entities.iter().enumerate() {
-                if i != j {
-                    relations.push(Relation {
-                        subject: e1.name.clone(),
-                        object: e2.name.clone(),
-                        relation_type: RelationType::Mentions,
-                        context: text.to_string(),
-                        confidence: 0.3,
-                    });
-                }
+    // 13. Mentions 兜底：当没有明确关系匹配时，仅对高显著性前 6 个实体建有界无向共现边（最多 15 条），
+    // 防止长句产生 O(n^2) 普通名词团污染图谱。
+    if relations.is_empty() && entities.len() >= 2 {
+        let mut ranked: Vec<&Entity> = entities.iter().collect();
+        ranked.sort_by(|a, b| {
+            let a_named = !matches!(a.entity_type, EntityType::Other);
+            let b_named = !matches!(b.entity_type, EntityType::Other);
+            b_named
+                .cmp(&a_named)
+                .then_with(|| b.salience.partial_cmp(&a.salience).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        ranked.truncate(6);
+        for i in 0..ranked.len() {
+            for j in (i + 1)..ranked.len() {
+                relations.push(Relation {
+                    subject: ranked[i].name.clone(),
+                    object: ranked[j].name.clone(),
+                    relation_type: RelationType::Mentions,
+                    context: text.to_string(),
+                    confidence: 0.3,
+                });
             }
         }
     }
@@ -666,5 +674,22 @@ mod tests {
         let result = extract(text);
         // 应该提取到实体和关系
         assert!(result.entities.iter().all(|e| e.name.chars().count() >= 2));
+    }
+
+    #[test]
+    fn test_infer_relations_works_at_captures_subject_and_org() {
+        let entities = vec![
+            Entity { name: "张三".to_string(), entity_type: EntityType::Person, salience: 0.8 },
+            Entity { name: "腾讯".to_string(), entity_type: EntityType::Organization, salience: 0.8 },
+        ];
+        let relations = infer_relations("张三在腾讯工作", &entities);
+        assert!(
+            relations.iter().any(|r| {
+                r.relation_type == RelationType::WorksAt
+                    && r.subject == "张三"
+                    && r.object == "腾讯"
+            }),
+            "WORKS_AT_RE 应同时捕获主语与机构: {relations:?}"
+        );
     }
 }

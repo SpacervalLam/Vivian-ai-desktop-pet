@@ -79,7 +79,7 @@ impl ReminderContext {
             "zh"
         };
         let packaged = serde_json::from_str::<serde_json::Value>(
-            crate::character_packages::text(character, "reminder_wording.json"),
+            &crate::character_packages::text(character, "reminder_wording.json"),
         )
         .ok()
         .and_then(|v| {

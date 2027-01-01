@@ -70,7 +70,7 @@ mod tests {
     fn substitution_does_not_execute_placeholders_in_supplied_content() {
         let rendered = render("en", "voice_fragment", &[("id", "{text}"), ("text", "{id}")]);
         assert!(rendered.contains("Expression fragment {text}"));
-        assert!(rendered.contains("Wording and rhythm only: {id}"));
+        assert!(rendered.contains("This sounds like you: {id}"));
     }
     #[test]
     fn joined_post_history_selects_the_last_explicit_locale() {

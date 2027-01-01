@@ -128,7 +128,7 @@ impl Drop for SelectionGuard {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             if !win.is_visible().unwrap_or(false) && SESSION.lock().is_none() {
-                crate::commands::window::freeze_webview(&win);
+                crate::webview_lifecycle::freeze_webview(&win);
             }
         });
     }
@@ -314,7 +314,7 @@ pub async fn select_region(app: &AppHandle) -> Result<Option<SelectedCapture>, S
         }).await.map_err(|e| e.to_string())?
     };
     let (window, (frame, preview)) = tokio::try_join!(ensure_window(app), prepared)?;
-    crate::commands::window::thaw_webview(&window);
+    crate::webview_lifecycle::thaw_webview(&window);
     let id = uuid::Uuid::new_v4().simple().to_string();
     let (sender, receiver) = oneshot::channel();
     {

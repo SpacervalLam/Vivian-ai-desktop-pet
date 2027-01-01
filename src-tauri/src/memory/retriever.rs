@@ -607,7 +607,7 @@ fn rerank(
 }
 
 /// jieba 分词
-fn tokenize(text: &str) -> Vec<String> {
+pub(crate) fn tokenize(text: &str) -> Vec<String> {
     super::tokenize::tokenize(text)
         .into_iter()
         .filter(|s| s.chars().count() > 1)
@@ -906,7 +906,7 @@ impl PostGraphScore {
 
 /// 对单条候选记忆计算四维补位分数
 ///
-/// - novelty：与已命中结果的差异度（基于 content token 重叠）
+/// - novelty：与已命中结果的差异度（基于与最相似命中结果的最大 token 重叠率，避免复制任意单条命中）
 /// - complementarity：与已命中结果的语义互补（不同 tags/episode）
 /// - specificity：细节丰富度（content 长度 + metadata 字段数）
 /// - gap_fill：覆盖 query 中未被命中结果覆盖的词项
@@ -915,25 +915,47 @@ pub fn post_graph_score(
     query_tokens: &[String],
     hits: &[&MemoryItem],
 ) -> PostGraphScore {
+    let hit_tokens: Vec<std::collections::HashSet<String>> = hits
+        .iter()
+        .map(|h| tokenize(&h.content).into_iter().collect())
+        .collect();
+    let hit_tags: Vec<std::collections::HashSet<&String>> = hits
+        .iter()
+        .map(|h| h.tags.iter().collect())
+        .collect();
+    let covered_by_hits: std::collections::HashSet<String> = hit_tokens
+        .iter()
+        .flat_map(|set| set.iter().cloned())
+        .collect();
+    post_graph_score_prepared(candidate, query_tokens, hits, &hit_tokens, &hit_tags, &covered_by_hits)
+}
+
+fn post_graph_score_prepared(
+    candidate: &MemoryItem,
+    query_tokens: &[String],
+    hits: &[&MemoryItem],
+    hit_tokens: &[std::collections::HashSet<String>],
+    hit_tags: &[std::collections::HashSet<&String>],
+    covered_by_hits: &std::collections::HashSet<String>,
+) -> PostGraphScore {
     let cand_tokens: std::collections::HashSet<String> = tokenize(&candidate.content)
         .into_iter()
         .collect();
 
-    // novelty：与所有命中结果的最小 token 重叠率（越低越新颖）
+    // novelty：取与所有命中结果的最大 token 重叠率（越低越新颖；与任意一条命中高度重复即判定低新颖）
     let novelty = if hits.is_empty() {
         1.0
     } else {
-        let mut min_overlap = 1.0;
-        for h in hits {
-            let h_tokens: std::collections::HashSet<String> = tokenize(&h.content).into_iter().collect();
-            let inter = cand_tokens.intersection(&h_tokens).count();
-            let union = cand_tokens.union(&h_tokens).count().max(1);
+        let mut max_overlap: f64 = 0.0;
+        for h_tokens in hit_tokens {
+            let inter = cand_tokens.intersection(h_tokens).count();
+            let union = cand_tokens.union(h_tokens).count().max(1);
             let overlap = inter as f64 / union as f64;
-            if overlap < min_overlap {
-                min_overlap = overlap;
+            if overlap > max_overlap {
+                max_overlap = overlap;
             }
         }
-        1.0 - min_overlap
+        (1.0 - max_overlap).clamp(0.0, 1.0)
     };
 
     // complementarity：与命中结果 tags/episode 的差异度
@@ -942,10 +964,9 @@ pub fn post_graph_score(
         1.0
     } else {
         let mut diff_sum = 0.0;
-        for h in hits {
-            let h_tags: std::collections::HashSet<&String> = h.tags.iter().collect();
-            let common = cand_tags.intersection(&h_tags).count();
-            let total = cand_tags.union(&h_tags).count().max(1);
+        for (h, h_tags) in hits.iter().zip(hit_tags.iter()) {
+            let common = cand_tags.intersection(h_tags).count();
+            let total = cand_tags.union(h_tags).count().max(1);
             diff_sum += 1.0 - (common as f64 / total as f64);
             // episode 不同则加分
             if candidate.episode_id != h.episode_id {
@@ -969,10 +990,6 @@ pub fn post_graph_score(
     let gap_fill = if query_tokens.is_empty() {
         0.0
     } else {
-        let covered_by_hits: std::collections::HashSet<String> = hits
-            .iter()
-            .flat_map(|h| tokenize(&h.content))
-            .collect();
         let uncovered = query_tokens
             .iter()
             .filter(|t| !covered_by_hits.contains(*t) && cand_tokens.contains(*t))
@@ -1007,10 +1024,29 @@ pub fn post_graph_compensation(
         .into_iter()
         .filter(|t| t.len() > 1)
         .collect();
+    let hit_tokens: Vec<std::collections::HashSet<String>> = hits
+        .iter()
+        .map(|h| tokenize(&h.content).into_iter().collect())
+        .collect();
+    let hit_tags: Vec<std::collections::HashSet<&String>> = hits
+        .iter()
+        .map(|h| h.tags.iter().collect())
+        .collect();
+    let covered_by_hits: std::collections::HashSet<String> = hit_tokens
+        .iter()
+        .flat_map(|set| set.iter().cloned())
+        .collect();
     let mut scored: Vec<(MemoryItem, PostGraphScore)> = candidates
         .iter()
         .map(|c| {
-            let score = post_graph_score(c, &query_tokens, hits);
+            let score = post_graph_score_prepared(
+                c,
+                &query_tokens,
+                hits,
+                &hit_tokens,
+                &hit_tags,
+                &covered_by_hits,
+            );
             (c.clone(), score)
         })
         .filter(|(_, s)| s.total >= min_score)
@@ -1290,5 +1326,27 @@ mod tests {
         let result = vector_search(&store, &[1.0, 0.0], &eligible, 2);
         assert_eq!(result.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), vec!["wanted", "later"]);
         assert!(vector_search(&store, &[1.0, 0.0], &eligible, 0).is_empty());
+    }
+
+    #[test]
+    fn post_graph_novelty_penalizes_duplicate_of_any_hit() {
+        let hit1 = make_item("h1", "用户喜欢喝手冲咖啡", 0.8);
+        let hit2 = make_item("h2", "上周去了杭州西湖散步", 0.8);
+        let dup_of_h1 = make_item("c_dup", "用户喜欢喝手冲咖啡", 0.8);
+        let novel = make_item("c_novel", "用户打算年底学烘焙面包", 0.8);
+
+        let hits = vec![&hit1, &hit2];
+        let dup_score = post_graph_score(&dup_of_h1, &[], &hits);
+        let novel_score = post_graph_score(&novel, &[], &hits);
+        assert!(
+            dup_score.novelty < 0.05,
+            "与任意单条命中完全重复时 novelty 应趋近 0，实际 {}",
+            dup_score.novelty
+        );
+        assert!(
+            novel_score.novelty > 0.7,
+            "真正新颖的候选 novelty 应高，实际 {}",
+            novel_score.novelty
+        );
     }
 }

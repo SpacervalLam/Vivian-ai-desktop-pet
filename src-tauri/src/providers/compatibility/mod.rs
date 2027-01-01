@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use errors::{can_failover, classify, Rejection};
 use store::LOCAL;
 pub(crate) use store::{forget, set_overrides};
-pub(super) use wire::{apply, cache_tag, filter_declarations, probing, Attempt};
+pub(super) use wire::{
+    apply, cache_tag, filter_declarations, probing, user_structured_output_override, Attempt,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,6 +233,10 @@ impl Profile {
 
     pub(crate) fn allows(&self, feature: Feature) -> bool {
         self.features.get(&feature) != Some(&Support::Unsupported)
+    }
+
+    pub(crate) fn explicitly_supports(&self, feature: Feature) -> bool {
+        self.features.get(&feature) == Some(&Support::Supported) && self.pinned(feature)
     }
 
     pub(super) fn pinned(&self, feature: Feature) -> bool {

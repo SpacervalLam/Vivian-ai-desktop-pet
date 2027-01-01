@@ -9,6 +9,9 @@ const tests=source.slice(source.indexOf('    #[test]\n    fn literal_prefix'),so
 const metaSource=await readFile('src-tauri/src/messages.rs','utf8');
 const communication=metaSource.slice(metaSource.indexOf('#[derive',metaSource.indexOf('/// Trusted routing')),metaSource.indexOf('/// 消息元数据'));
 const promptTime=path.resolve('src-tauri/src/utils/prompt_time.rs').replaceAll('\\','/');
+const normalize=(await readFile('src-tauri/src/utils/mod.rs','utf8')).match(/pub fn normalize_lang\([\s\S]*?\n\}/)?.[0];
+const displayName=(await readFile('src-tauri/src/cross_character.rs','utf8')).match(/pub fn display_name\([\s\S]*?\n\}/)?.[0];
+assert.ok(normalize && displayName);
 const dir=await mkdtemp(path.join(tmpdir(),'vivian-communication-'));
 try{
  const input=path.join(dir,'prompt.rs');
@@ -16,10 +19,18 @@ try{
 use crate::types::response::ChatMessage;
 use chrono::{DateTime,Local};
 #[path=${JSON.stringify(promptTime)}] pub mod prompt_time;
-mod utils{pub use crate::prompt_time;}
+mod utils{pub use crate::prompt_time; ${normalize}}
 use utils::prompt_time::{format_duration,format_local_time,format_relative_age_at};
-mod pipeline{pub mod prompt_modules{pub fn normalize_lang(lang:&str)->&str{let l=lang.trim().to_ascii_lowercase();if l.starts_with("en"){"en"}else if l.starts_with("ja"){"ja"}else{"zh"}}}}
-use pipeline::prompt_modules::normalize_lang;
+use utils::normalize_lang;
+mod cross_character { ${displayName} }
+mod character_packages {
+    pub struct Package { pub id: String, pub name: String }
+    pub fn active() -> Vec<Package> {
+        [("nana", "Nana"), ("vivian", "Vivian")].into_iter()
+            .map(|(id,name)| Package { id:id.into(), name:name.into() }).collect()
+    }
+    pub fn contains(name: &str) -> bool { active().iter().any(|p| p.id == name) }
+}
 mod messages {use serde::{Serialize,Deserialize};${communication}}
 mod types{pub mod response{
 #[derive(Clone,Default)]pub struct Sticker{pub label:String,pub meaning:String}

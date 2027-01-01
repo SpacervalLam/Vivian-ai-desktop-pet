@@ -346,6 +346,7 @@ impl Tool for ManageProviderPresetTool {
                 "adapters":{"type":"array","description":"One per exact preset route. Preserve unverified mappings. Only use chatCompletions for a documented chat_completions wire change.","items":{"type":"object","required":["providerType","endpoint","source"],"properties":{
                     "providerType":{"type":"string"},"endpoint":{"type":"string"},"source":{"type":"string"},
                     "native":native,
+                    "structuredOutput":{"type":"boolean","description":"Set only when official docs confirm whether this exact (providerType, endpoint) supports native strict json_schema structured outputs; omit if unverified."},
                     "sampling":{"type":"object","description":"Canonical request JSON pointers, null when unsupported. Model-specific reasoningProfiles.sampling takes precedence.","required":["temperaturePath","maxTokensPath"],"properties":{"temperaturePath":{"type":["string","null"]},"maxTokensPath":{"type":["string","null"]}}},
                     "fields":{"type":"array","items":{"type":"object","required":["key","label"],"properties":{
                         "key":{"type":"string"},"label":{"type":"string"},
@@ -378,7 +379,7 @@ impl Tool for ManageProviderPresetTool {
         let action = effective_provider_preset_action(input);
         let kind = effective_provider_preset_kind(input);
         let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if let Err(error) = crate::commands::provider_presets::guard_write(ctx, &action, &kind, id) {
+        if let Err(error) = crate::provider_preset_service::guard_write(ctx, &action, &kind, id) {
             return ValidationResult::failure(&error, 2);
         }
         if !matches!(action.as_str(), "upsert" | "delete") || id.is_empty() {
@@ -407,7 +408,7 @@ impl Tool for ManageProviderPresetTool {
         let action = effective_provider_preset_action(&args);
         let kind = effective_provider_preset_kind(&args);
         let id = args.get("id").and_then(Value::as_str).unwrap_or("");
-        if let Err(error) = crate::commands::provider_presets::guard_write(ctx, &action, &kind, id) {
+        if let Err(error) = crate::provider_preset_service::guard_write(ctx, &action, &kind, id) {
             return ToolResult::standard_error(&error,None,None);
         }
         if action == "delete" {
@@ -421,7 +422,7 @@ impl Tool for ManageProviderPresetTool {
         }
         if kind == "llm" {
             let verified_source = args.get("verifiedSource").and_then(Value::as_str).map(str::to_string);
-            let result = crate::commands::provider_presets::upsert_scoped(ctx,&args).and_then(|scoped|match scoped {
+            let result = crate::provider_preset_service::upsert_scoped(ctx,&args).and_then(|scoped|match scoped {
                 Some(result) => Ok(result),
                 None => parse_preset(&args).and_then(|mut p| { p.verified_source = verified_source; crate::plugins::upsert_provider_preset(p) }),
             });

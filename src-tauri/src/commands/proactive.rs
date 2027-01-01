@@ -3,524 +3,25 @@
 use std::sync::Arc;
 
 use once_cell::sync::Lazy;
-use parking_lot::RwLock;
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager, State};
 
 use crate::cross_character::{build_speaker_prefix, generate_cross_stream_id, CrossCharacterRequest, CROSS_CHARACTER_BUS};
 use crate::messages::{MessageMeta, MessageSource};
-use crate::proactive::{OnlineCompanion, TickContext};
+use crate::proactive::arbitration::{
+    compute_speak_ratio, online_companions, should_log_behavior, CROSS_ROLE_COOLDOWN_SECS,
+    LAST_SPOKEN, SPEECH_COLLISION_WINDOW_SECS, SPEECH_RESERVATION, YIELD_SUPPRESSION,
+};
+use crate::proactive::focus::FOCUS;
+use crate::proactive::peer_delivery::deliver_cross_character_messages;
+use crate::proactive::TickContext;
 use crate::state::AppState;
 use crate::types::response::ChatMessage;
-use crate::tools::builtin::send_chat_message_tool::deliver_chat_message;
 
-fn retain_topic_channel(char_id: &str, presence: crate::presence::PresenceState, messages: &mut Vec<crate::proactive::ProactiveAction>) {
-    use crate::proactive::DeliveryChannel;
-    let brain = crate::character_registry::get_brain(char_id);
-    let public_speech_in_presence = presence.is_in_presence() && messages.iter().any(|action| action.is_room_speech());
-    // Presence overrides an existing direct topic, including messages queued before a transition.
-    if presence != crate::presence::PresenceState::Online && !public_speech_in_presence {
-        for action in messages.iter_mut().filter(|a| a.listener.as_deref().is_none_or(|listener| listener == "user")) {
-            action.delivery_channel = DeliveryChannel::ChatWindow;
-        }
-        crate::conversation::CONVERSATION_MANAGER.set_user_channel(char_id, "wechat");
-    }
-    let mut channel = crate::conversation::CONVERSATION_MANAGER.user_channel(char_id)
-        .map(|c| if c == "wechat" { DeliveryChannel::ChatWindow } else { DeliveryChannel::Bubble });
-    messages.retain(|a| {
-        if a.is_room_speech() && (!presence.is_in_presence() || channel == Some(DeliveryChannel::ChatWindow)) {
-            if let Some(brain) = &brain { brain.proactive.ack_outbox(a); }
-            return false;
-        }
-        if brain.as_ref().is_some_and(|brain|!brain.mind.personal.contact_allowed(&a.content)){return false;}
-        if a.wakeup_id.as_deref().is_some_and(|id| !crate::proactive::wakeup::get_scheduler(char_id).is_due(id, chrono::Utc::now().timestamp() as f64)) { return false; }
-        let expected = channel.get_or_insert(a.delivery_channel);
-        // A user may have changed channels while generation was in flight. Drop stale prose;
-        // never deliver it in a different medium or switch the user's current topic back.
-        *expected == a.delivery_channel
-    });
-}
-
-fn proactive_speech_metadata(
-    action: &crate::proactive::ProactiveAction, speaker: &str, session_id: &str, room: &[String],
-) -> Value {
-    let (channel, listener, source) = if action.is_room_speech() {
-        ("broadcast", "all", "broadcast")
-    } else if action.delivery_channel == crate::proactive::DeliveryChannel::ChatWindow {
-        ("wechat", "user", "direct")
-    } else {
-        ("proactive", "user", "direct")
-    };
-    let mut metadata = json!({
-        "channel": channel, "speaker": speaker, "listener": listener, "perspective": "speaker",
-        "knowledge_source": source, "session_id": session_id,
-    });
-    if action.is_room_speech() { crate::spoken_turn::set_room_audience(&mut metadata, room); }
-    metadata
-}
-
-fn remember_delivered_channel(char_id: &str, action: &crate::proactive::ProactiveAction) -> String {
-    let manager = &crate::conversation::CONVERSATION_MANAGER;
-    let session = manager.start_or_continue("user", char_id, &action.content)
-        .unwrap_or_else(|| manager.force_new_session("user", char_id, &action.content));
-    let channel = if action.delivery_channel == crate::proactive::DeliveryChannel::ChatWindow { "wechat" } else { "direct" };
-    manager.set_user_channel(char_id, channel);
-    session.id
-}
-
-fn deliverable_proactive_action(action: &crate::proactive::ProactiveAction) -> bool {
-    if action.trigger == "system_pressure" || action.trigger == "pressure" { return false; }
-    if action.work_notice_id.as_deref().is_some_and(|id| !crate::brain::work_notices::global().has_alert(id)) {
-        return false;
-    }
-
-    !action.content.trim().is_empty()
-        && (!matches!(action.content_type, crate::proactive::ContentType::Share)
-            || action.value_score.unwrap_or(0.0) >= crate::proactive::SHARE_VALUE_THRESHOLD)
-}
-
-/// 合并投递：同一渠道的多条待投递内容折叠为一条用户可见消息。
-///
-/// 队列里积压多条 pending（跨 tick 顺延、播放冲突回队等）时，逐条连发等于
-/// 一次打断连着一次打断；折叠成一条后，打扰计数、注意力预算与回应率分母
-/// 都按"一条消息"计——组内代表条目（第一条）`visible=true`，其余条目只做
-/// 队列与去重记账。记忆仍逐条按原文记录，会话归属取代表条目。
-///
-/// 返回与 `actions` 对齐的会话 ID 列表（供记忆写入配对）。
-fn deliver_user_messages_merged(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    brain: &crate::brain::Brain,
-    actions: &[crate::proactive::ProactiveAction],
-    spoken_at: f64,
-    room: &[String],
-) -> Result<Vec<String>, String> {
-    use crate::proactive::DeliveryChannel;
-    let char_id = brain.char_id.as_str();
-    // 按渠道分组，保持入队顺序；跨渠道不折叠。
-    let mut groups: Vec<((DeliveryChannel, bool), Vec<usize>)> = Vec::new();
-    for (i, action) in actions.iter().enumerate() {
-        let scope = (action.delivery_channel, action.is_room_speech());
-        match groups.iter_mut().find(|(key, _)| *key == scope) {
-            Some((_, idxs)) => idxs.push(i),
-            None => groups.push((scope, vec![i])),
-        }
-    }
-    let mut sessions: Vec<String> = vec![String::new(); actions.len()];
-    let mut visible: Vec<bool> = vec![false; actions.len()];
-    for ((channel, public), idxs) in &groups {
-        let first = idxs[0];
-        visible[first] = true;
-        let session_id = remember_delivered_channel(char_id, &actions[first]);
-        for &i in idxs {
-            sessions[i] = session_id.clone();
-        }
-        // 折叠内容：去空、去完全重复，空行分隔。
-        let mut parts: Vec<String> = Vec::new();
-        for &i in idxs {
-            let clean = crate::utils::strip_markdown_syntax(&actions[i].content);
-            let clean = clean.trim().to_string();
-            if !clean.is_empty() && !parts.contains(&clean) {
-                parts.push(clean);
-            }
-        }
-        if parts.is_empty() {
-            continue;
-        }
-        let content = parts.join("\n\n");
-        if *channel == DeliveryChannel::ChatWindow {
-            deliver_chat_message(app, char_id, &content)?;
-        } else {
-            let mut m = ChatMessage::assistant(&content);
-            m.timestamp = chrono::DateTime::from_timestamp_millis((spoken_at * 1000.0).round() as i64)
-                .map(|time| time.with_timezone(&chrono::Local));
-            m.meta = Some(MessageMeta::assistant().with_channel(if *public { "broadcast" } else { "proactive" }));
-            let mut metadata = proactive_speech_metadata(&actions[first], char_id, &session_id, room);
-            metadata["utterance_id"] = json!(uuid::Uuid::new_v4().to_string());
-            brain.dialogue.add_message_with_metadata(m.clone(), metadata.clone());
-            if *public {
-                metadata["perspective"] = json!("observer");
-                for id in room.iter().filter(|id| id.as_str() != char_id) {
-                    if let Ok(peer) = state.get_character(Some(id)) {
-                        peer.brain.dialogue.add_message_with_metadata(m.clone(), metadata.clone());
-                    }
-                }
-            }
-        }
-    }
-    // 逐条记账：送达回执（合并可见性）、机会投递、值守/唤醒确认。
-    for (i, action) in actions.iter().enumerate() {
-        brain.proactive.record_delivered(action, spoken_at, visible[i]);
-        if action.trigger == "spontaneous" {
-            brain.mind.record_opportunity_delivered(&action.content, spoken_at);
-        }
-        if let Some(notice_id) = &action.work_notice_id {
-            crate::brain::work_notices::global().acknowledge_alert(notice_id);
-        }
-        if let Some(wakeup_id) = &action.wakeup_id {
-            crate::proactive::wakeup::get_scheduler(char_id).acknowledge(wakeup_id);
-        }
-    }
-    Ok(sessions)
-}
-
-/// 跨角色发言协调：记录每个角色最近一次主动发言的时间戳。
-/// proactive_tick 触发前检查是否有其他角色在冷却窗口内发言过，
-/// 若有则跳过本次，避免两个角色同时发言。
-static LAST_SPOKEN: Lazy<RwLock<std::collections::HashMap<String, f64>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 查询某角色距上次发言已过多少秒（用于 Public State 暴露）
-///
-/// 返回 `Some(ago_secs)` 表示该角色曾经发言过；`None` 表示从未发言。
-pub fn last_spoken_ago(char_id: &str) -> Option<f64> {
-    let spoken = LAST_SPOKEN.read();
-    let ts = *spoken.get(char_id)?;
-    let now = chrono::Local::now().timestamp() as f64;
-    Some((now - ts).max(0.0))
-}
-
-pub(crate) fn online_companions(state: &AppState, char_id: &str, now: f64) -> Vec<OnlineCompanion> {
-    let characters = state.characters.read();
-    let last_spoken = LAST_SPOKEN.read();
-    let last_text = LAST_SPOKEN_TEXT.read();
-    let mut companions: Vec<_> = characters
-        .iter()
-        .filter(|(id, instance)| {
-            id.as_str() != char_id && *instance.online.read()
-                && instance.brain.presence.current() == crate::presence::PresenceState::Online
-        })
-        .map(|(id, instance)| OnlineCompanion {
-            id: id.clone(),
-            name: instance.name.clone(),
-            last_spoke_secs_ago: last_spoken.get(id).map(|ts| (now - ts).max(0.0)),
-            last_spoke_text: last_text.get(id).cloned(),
-        })
-        .collect();
-    companions.sort_by(|a, b| a.id.cmp(&b.id));
-    companions
-}
-
-/// 记录跨角色对话发言时间戳与文本快照。
-///
-/// 跨角色对话完成后调用，更新双方的 `LAST_SPOKEN` 和 `LAST_SPOKEN_TEXT`，
-/// 让 `CrossCharacterReply` 触发器能感知到室友最近和谁聊过天、聊了什么。
-/// 否则非 leader 角色（只发跨角色消息、不发用户消息）的 `LAST_SPOKEN` 永远为空，
-/// 导致 leader 切换后对方永远无法触发跨角色回复，形成死锁。
-pub fn record_cross_character_spoken(char_id: &str, text: &str) {
-    let now_ts = chrono::Local::now().timestamp() as f64;
-    {
-        let mut last_spoken = LAST_SPOKEN.write();
-        last_spoken.insert(char_id.to_string(), now_ts);
-    }
-    {
-        let mut last_spoken_text = LAST_SPOKEN_TEXT.write();
-        let truncated: String = text.chars().take(80).collect();
-        last_spoken_text.insert(char_id.to_string(), truncated);
-    }
-    record_speak_history(char_id);
-}
-
-/// 仅更新角色的 `LAST_SPOKEN` 时间戳，不覆盖 `LAST_SPOKEN_TEXT`。
-///
-/// 用于跨角色对话中目标角色非 speak 模式（NonVerbal/Internal/Ignore）：
-/// 角色参与了交流（应被 `CrossCharacterReply` 触发器感知），但没有说话（不应覆盖文本快照）。
-pub fn touch_last_spoken(char_id: &str) {
-    let now_ts = chrono::Local::now().timestamp() as f64;
-    let mut last_spoken = LAST_SPOKEN.write();
-    last_spoken.insert(char_id.to_string(), now_ts);
-    drop(last_spoken);
-    record_speak_history(char_id);
-}
-
-/// 跨角色发言文本记录：与 `LAST_SPOKEN` 同步写入，保留最近一次发言的文本快照。
-/// 供 `CrossCharacterReply` 触发器构造室友最近说了什么的上下文。
-static LAST_SPOKEN_TEXT: Lazy<RwLock<std::collections::HashMap<String, String>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 软频率调整值：每角色维护一个 [0.1, 5.0] 浮点乘数，作为发言概率的软调节。
-/// 刚发言后调低，随时间回升到基础值；情绪状态可联动调整。
-/// 相比硬冷却（CROSS_ROLE_COOLDOWN_SECS），软调整更平滑，避免"冷却一到突然又能说话"的突兀感。
-/// value = (调整值, 上次更新时间戳)
-static TALK_FREQUENCY_ADJUST: Lazy<RwLock<std::collections::HashMap<String, (f64, f64)>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 软频率调整值上下限
-const TALK_FREQ_MIN: f64 = 0.1;
-const TALK_FREQ_MAX: f64 = 5.0;
-
-/// 软频率调整值：发言后的即时回落数值
-const TALK_FREQ_AFTER_SPOKEN: f64 = 0.3;
-
-
-/// 设置角色的软频率调整值（立即生效，重置时间戳）
-pub fn set_talk_frequency_adjust(char_id: &str, value: f64) {
-    let now = chrono::Local::now().timestamp() as f64;
-    let clamped = value.clamp(TALK_FREQ_MIN, TALK_FREQ_MAX);
-    let mut map = TALK_FREQUENCY_ADJUST.write();
-    map.insert(char_id.to_string(), (clamped, now));
-}
-
-/// 标记角色刚发言：把软频率调整值压低到 TALK_FREQ_AFTER_SPOKEN
-pub fn mark_spoken_frequency(char_id: &str) {
-    set_talk_frequency_adjust(char_id, TALK_FREQ_AFTER_SPOKEN);
-}
-
-/// 近期发言历史：每角色保留最近 20 条发言时间戳，用于计算发言比例
-static RECENT_SPEAK_HISTORY: Lazy<RwLock<std::collections::HashMap<String, Vec<f64>>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 发言历史保留窗口（秒）：超过此时间的记录被清理
-const SPEAK_HISTORY_WINDOW_SECS: f64 = 600.0;
-/// 每角色保留的最大记录数
-const SPEAK_HISTORY_MAX_ENTRIES: usize = 20;
-
-/// 记录一次发言到历史（在 record_cross_character_spoken / touch_last_spoken 中调用）
-fn record_speak_history(char_id: &str) {
-    let now_ts = chrono::Local::now().timestamp() as f64;
-    let mut map = RECENT_SPEAK_HISTORY.write();
-    let entry = map.entry(char_id.to_string()).or_default();
-    entry.push(now_ts);
-    // 清理过期记录
-    entry.retain(|&ts| now_ts - ts <= SPEAK_HISTORY_WINDOW_SECS);
-    // 限制条数
-    if entry.len() > SPEAK_HISTORY_MAX_ENTRIES {
-        let drain_count = entry.len() - SPEAK_HISTORY_MAX_ENTRIES;
-        entry.drain(..drain_count);
-    }
-}
-
-/// 计算角色在近 SPEAK_HISTORY_WINDOW_SECS 内的发言占比 [0, 1]
-///
-/// 返回 0.5 表示双方发言次数均等；> 0.5 表示本角色说得更多。
-/// 用于动态调整 reluctance / yield_delay：说得多的一方更克制，说得少的一方更积极。
-pub fn compute_speak_ratio(char_id: &str) -> f64 {
-    let now_ts = chrono::Local::now().timestamp() as f64;
-    let map = RECENT_SPEAK_HISTORY.read();
-    let my_count = map
-        .get(char_id)
-        .map(|v| v.iter().filter(|&&ts| now_ts - ts <= SPEAK_HISTORY_WINDOW_SECS).count())
-        .unwrap_or(0);
-    let other_count: usize = map
-        .iter()
-        .filter(|(k, _)| *k != char_id)
-        .flat_map(|(_, v)| v.iter())
-        .filter(|&&ts| now_ts - ts <= SPEAK_HISTORY_WINDOW_SECS)
-        .count();
-    let total = my_count + other_count;
-    if total == 0 {
-        0.5
-    } else {
-        my_count as f64 / total as f64
-    }
-}
-
-/// 策略 D：发言优先级仲裁 —— 记录每个角色最近一次"成功产出主动消息"的时间戳。
-/// 当两个角色在极短窗口内（5s）同时产出消息时，低优先级角色（priority 数值大）
-/// 的消息被抑制，避免用户感知为"同时开口"。
-static SPEECH_RESERVATION: Lazy<RwLock<std::collections::HashMap<String, f64>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 策略 D：同时产出的判定窗口（秒）
-const SPEECH_COLLISION_WINDOW_SECS: f64 = 5.0;
-
-/// 策略 D：仲裁让步抑制表 —— 记录被仲裁抑制的角色及其抑制起始时间戳。
-/// 在 yield_delay_secs 到期前，该角色的所有主动发言请求被直接跳过。
-static YIELD_SUPPRESSION: Lazy<RwLock<std::collections::HashMap<String, f64>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 跨角色发言冷却（秒）：一个角色发言后，其他角色在此窗口内不主动发言
-const CROSS_ROLE_COOLDOWN_SECS: f64 = 15.0;
-
-/// 跨角色对向互发去重窗口（秒）：一方刚向室友发起跨角色交流后，对方在此窗口内
-/// 不再反向发起，避免两个角色的 tick 并行时互相说同一件事。
-const CROSS_MUTUAL_DEDUP_SECS: f64 = 180.0;
-
-/// 最近投递的跨角色发起：key = (发起方, 接收方)，value = 投递时间戳。
-static RECENT_CROSS_INITIATION: Lazy<RwLock<std::collections::HashMap<(String, String), f64>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 行为日志事件节流表：key = "{char_id}_{event_kind}"，value = 上次写入时间戳。
-/// 每类事件至少间隔 1 小时再写一次，避免记忆被反复刷屏。
-static LAST_BEHAVIOR_LOG: Lazy<RwLock<std::collections::HashMap<String, f64>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-/// 行为日志事件最小间隔（秒）：1 小时
-const BEHAVIOR_LOG_INTERVAL_SECS: f64 = 3600.0;
-
-/// 仲裁状态持久化文件名
-const ARBITRATION_STATE_FILE: &str = "arbitration_state.json";
-
-/// 仲裁状态有效窗口（秒）：超过此时间的记录视为过期，不恢复
-const ARBITRATION_STATE_TTL: f64 = 600.0;
-
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct ArbitrationState {
-    last_spoken: std::collections::HashMap<String, f64>,
-    last_spoken_text: std::collections::HashMap<String, String>,
-    yield_suppression: std::collections::HashMap<String, f64>,
-}
-
-fn arbitration_state_path() -> std::path::PathBuf {
-    crate::utils::path::get_shared_data_dir().join(ARBITRATION_STATE_FILE)
-}
-
-/// 从磁盘恢复仲裁状态。应用启动时调用，过期记录自动丢弃。
-pub fn load_arbitration_state() {
-    let path = arbitration_state_path();
-    let data = match std::fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    let state: ArbitrationState = match serde_json::from_str(&data) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("仲裁状态文件解析失败: {}", e);
-            return;
-        }
-    };
-    let now = chrono::Local::now().timestamp() as f64;
-    let mut last_spoken = LAST_SPOKEN.write();
-    for (id, ts) in &state.last_spoken {
-        if now - ts <= ARBITRATION_STATE_TTL {
-            last_spoken.insert(id.clone(), *ts);
-        }
-    }
-    drop(last_spoken);
-    let mut last_spoken_text = LAST_SPOKEN_TEXT.write();
-    for (id, text) in &state.last_spoken_text {
-        if state.last_spoken.get(id).map_or(false, |ts| now - ts <= ARBITRATION_STATE_TTL) {
-            last_spoken_text.insert(id.clone(), text.clone());
-        }
-    }
-    drop(last_spoken_text);
-    let mut yield_sup = YIELD_SUPPRESSION.write();
-    for (id, ts) in &state.yield_suppression {
-        if now - ts <= ARBITRATION_STATE_TTL {
-            yield_sup.insert(id.clone(), *ts);
-        }
-    }
-    tracing::info!("已恢复跨角色仲裁状态");
-}
-
-/// 将当前仲裁状态持久化到磁盘。应用关闭或周期性调用。
-pub fn persist_arbitration_state() {
-    let state = ArbitrationState {
-        last_spoken: LAST_SPOKEN.read().clone(),
-        last_spoken_text: LAST_SPOKEN_TEXT.read().clone(),
-        yield_suppression: YIELD_SUPPRESSION.read().clone(),
-    };
-    let path = arbitration_state_path();
-    match serde_json::to_string_pretty(&state) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(&path, json) {
-                tracing::warn!("仲裁状态持久化失败: {}", e);
-            }
-        }
-        Err(e) => tracing::warn!("仲裁状态序列化失败: {}", e),
-    }
-}
-
-// ============================================================================
-// 焦点租约（Focus Lease）：15s TTL + 检查机制
-// ============================================================================
-//
-// 焦点租约用于在角色正在生成回复 / 处理用户消息 / 跨角色对话期间，
-// 暂时屏蔽其他角色的主动打断（主动消息、旁观者插话）。
-//
-// 与 LAST_SPOKEN / SPEECH_RESERVATION 的区别：
-// - LAST_SPOKEN：记录"已说完"的时间戳，用于冷却窗口
-// - SPEECH_RESERVATION：声明"打算说"，5s 碰撞窗口
-// - FOCUS_LEASE：声明"正在处理 / 正在说"，15s 持有窗口，可主动释放或续期
-//
-// 三者关系：FOCUS_LEASE 是最外层保护，SPEECH_RESERVATION 是中层意图，
-// LAST_SPOKEN 是事后冷却。任一角色在持租约期间，其他角色跳过主动消息。
-
-/// 焦点租约默认 TTL（秒）
-const FOCUS_LEASE_TTL_SECS: f64 = 15.0;
-
-/// 焦点租约条目：holder_id → (获取时间戳, TTL)
-static FOCUS_LEASE: Lazy<RwLock<std::collections::HashMap<String, (f64, f64)>>> =
-    Lazy::new(|| RwLock::new(std::collections::HashMap::new()));
-
-
-/// 检查指定角色是否被其他角色的焦点租约阻塞。
-///
-/// 返回 `Some(other_id)` 表示被另一角色阻塞；
-/// `None` 表示无阻塞，可以发起主动消息 / 插话。
-pub fn focus_lease_blocked_by_other(char_id: &str) -> Option<String> {
-    let now = chrono::Local::now().timestamp() as f64;
-    let lease = FOCUS_LEASE.read();
-    for (id, &(acquired_at, ttl)) in lease.iter() {
-        if id != char_id && now - acquired_at < ttl {
-            return Some(id.clone());
-        }
-    }
-    None
-}
-
-/// 获取或续期焦点租约。
-///
-/// 调用时机：角色开始 think / 跨角色回复 / 流式生成开始。
-/// 续期场景：长响应（流式 chunk > TTL）周期性续期，避免被误判为释放。
-pub fn acquire_focus_lease(char_id: &str) {
-    let now = chrono::Local::now().timestamp() as f64;
-    FOCUS_LEASE
-        .write()
-        .insert(char_id.to_string(), (now, FOCUS_LEASE_TTL_SECS));
-}
-
-
-/// 主动释放焦点租约。
-///
-/// 调用时机：think 完成 / 流式结束 / 异常退出。
-/// 若未持有则无操作。
-pub fn release_focus_lease(char_id: &str) {
-    FOCUS_LEASE.write().remove(char_id);
-}
-
-
-/// 焦点租约守卫：RAII 模式，drop 时自动释放租约。
-pub struct FocusLeaseGuard {
-    char_id: Option<String>,
-}
-
-impl FocusLeaseGuard {
-    /// 获取焦点租约并返回守卫。drop 时自动释放。
-    pub fn acquire(char_id: impl Into<String>) -> Self {
-        let id = char_id.into();
-        acquire_focus_lease(&id);
-        Self { char_id: Some(id) }
-    }
-
-    /// 提前释放租约（等同于 drop，但语义更清晰）。
-    pub fn release(mut self) {
-        if let Some(id) = self.char_id.take() {
-            release_focus_lease(&id);
-        }
-    }
-}
-
-impl Drop for FocusLeaseGuard {
-    fn drop(&mut self) {
-        if let Some(id) = self.char_id.take() {
-            release_focus_lease(&id);
-        }
-    }
-}
-
-/// 检查某类事件是否应当写入（节流），命中则登记时间戳。
-fn should_log_behavior(char_id: &str, kind: &str, now: f64) -> bool {
-    let key = format!("{}_{}", char_id, kind);
-    let can_log = {
-        let m = LAST_BEHAVIOR_LOG.read();
-        !m.contains_key(&key) || now - m[&key] >= BEHAVIOR_LOG_INTERVAL_SECS
-    };
-    if can_log {
-        LAST_BEHAVIOR_LOG.write().insert(key, now);
-    }
-    can_log
-}
+mod delivery;
+use delivery::{deliver_user_messages_merged, prepare_user_delivery, proactive_speech_metadata};
+#[cfg(test)]
+use delivery::{presentation_turns, retain_topic_channel};
 
 /// 获取主动交互状态
 #[tauri::command]
@@ -623,14 +124,19 @@ async fn proactive_tick_inner(
     let instance = state.get_character(character_id.as_deref())?;
     let brain = instance.brain.clone();
     let state_arc = state.inner().clone();
-    let callback_due = crate::brain::work_notices::global().next_alert_for(&char_id)
+    let now_i64 = chrono::Utc::now().timestamp();
+    let supervisor = crate::brain::work_supervisor::global();
+    let callback_due = crate::brain::work_notices::global()
+        .next_relayable_alert_for(&char_id, |a| {
+            !supervisor.should_defer_relay(&char_id, &a.session_id, now_i64)
+        })
         .is_some_and(|notice| notice.required);
 
     // Renew liveness before cooldown/focus/other early exits. Speech eligibility is
     // evaluated later and must not determine whether a live window has a heartbeat.
     renew_proactive_heartbeat(&state, &char_id)?;
     if crate::companion_quiet::active() {
-        brain.proactive.drain_messages();
+        brain.proactive.discard_optional_messages();
         return Ok(json!({"produced":false,"messages":[],"skipped":true,"reason":"do_not_disturb"}));
     }
     if crate::companion_runtime::chat_input_active() {
@@ -638,6 +144,7 @@ async fn proactive_tick_inner(
     }
     if !callback_due {
         if let Some(reason) = crate::companion_runtime::quiet_reason(&state) {
+            brain.proactive.discard_optional_messages();
             return Ok(json!({"produced":false,"messages":[],"skipped":true,"reason":reason}));
         }
     }
@@ -650,7 +157,7 @@ async fn proactive_tick_inner(
             .unwrap_or(0.0)
     });
     let mut ctx = TickContext {
-        now: chrono::Local::now().timestamp() as f64,
+        now: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
         idle_seconds: system_idle_seconds,
         away_seconds: context
             .get("away_seconds")
@@ -699,8 +206,8 @@ async fn proactive_tick_inner(
         is_speaking_leader: false,
         // 心智观察器注意力：窗口层现算，页签/会话取自前端上报。
         // 保守缺省——查不到就当作"用户看不见"，宁可多提醒一次。
-        visible_work_session: crate::commands::inspector::visible_work_session(&app),
-        viewing_work_page: crate::commands::inspector::is_viewing_work_page(&app),
+        visible_work_session: crate::inspector_attention::visible_work_session(&app),
+        viewing_work_page: crate::inspector_attention::is_viewing_work_page(&app),
     };
 
     // ── World Entity State 桥接：把 idle_seconds 翻译为用户在场/离开信号 ──
@@ -724,6 +231,10 @@ async fn proactive_tick_inner(
         } else if idle > away_threshold {
             brain.world_state.mark_user_away();
         }
+        // 同步到 WorldStateProvider，确保不打开心智观察器时世界快照也有真实在场状态
+        brain
+            .world_provider
+            .set_user_presence(brain.world_state.user_entity_snapshot());
     }
 
     // 跨角色发言冷却（策略 D：按被阻塞角色的 reluctance 乘数差异化）：
@@ -789,7 +300,7 @@ async fn proactive_tick_inner(
 
     // 焦点租约检查：其他角色正在 think / 流式生成 / 跨角色对话期间，跳过主动消息。
     // 这是比 LAST_SPOKEN 更即时的保护层，覆盖"正在说"而非"已说完"。
-    if let Some(other_id) = focus_lease_blocked_by_other(&char_id) {
+    if let Some(other_id) = FOCUS.blocked_by_other(&char_id) {
         tracing::debug!(
             "[Proactive] {} 跳过：{} 正持有焦点租约",
             char_id,
@@ -842,37 +353,8 @@ async fn proactive_tick_inner(
         }
     }
 
-    // 普通会话超时后仍可评估新的话题。晚安和未回应继续抑制主动搭话。
-    if !callback_due && crate::conversation::CONVERSATION_MANAGER.is_user_session_closed(&char_id) {
-        let reason = crate::conversation::CONVERSATION_MANAGER
-            .user_session_close_reason(&char_id);
-        let skip = matches!(
-            reason,
-            Some(crate::conversation::CloseReason::GoodNight)
-                | Some(crate::conversation::CloseReason::NoResponse)
-        );
-        if skip {
-            tracing::debug!(
-                "[Proactive] {} 跳过主动搭话：User 会话已关闭（{:?}）",
-                char_id,
-                reason
-            );
-            ctx.user_contact_blocked = true;
-        }
-    }
-
-    // 注入流式推送回调：LLM 每产生一个 text 增量即 emit `proactive:chunk` 事件
-    // 前端订阅 proactive:chunk 即可实时流式显示气泡，无需等完整响应
-    let app_for_emitter = app.clone();
-    let cid_for_emitter = char_id.clone();
-    let proactive_for_emitter = Arc::downgrade(&brain.proactive);
-    let emitter: crate::pipeline::steps::generation::StreamEmitter = Arc::new(move |chunk: &str| {
-        if crate::companion_runtime::chat_input_active()
-            || proactive_for_emitter.upgrade().is_none_or(|proactive|
-                proactive.contact_window() != crate::world::attention::ContactWindow::Open) { return; }
-        let _ = app_for_emitter.emit("proactive:chunk", json!({ "text": chunk, "character_id": &cid_for_emitter }));
-    });
-    brain.proactive.set_stream_emitter(Some(emitter));
+    // 未回应由送达回执控制退避，不把一次没接话变成永久静音。
+    ctx.user_contact_blocked = !crate::conversation::CONVERSATION_MANAGER.allows_new_user_topic(&char_id);
 
     // ── 在场状态自动触发检查 ──
     // 自主出入由每个角色的常驻任务处理；这里仅处理后台工作完成后的延迟切换。
@@ -1149,20 +631,16 @@ async fn proactive_tick_inner(
     }
     let is_speaking_leader = ctx.is_speaking_leader;
 
-    // 非 leader：跳过发言预占与 turn 登记，直接执行状态维护 tick
-    // 但仍处理 CrossCharacterReply 产出的跨角色消息（发给室友，不发给用户）
-    if !is_speaking_leader && !callback_due {
+    // Only the author of a promise can deliver it. Normal speech still
+    // belongs to the leader, and all speakers share collision arbitration.
+    let promise_due = brain.proactive.has_due_promise(ctx.now);
+    let nomination_active = brain.proactive.has_active_nomination(ctx.now);
+    if !is_speaking_leader && !callback_due && !promise_due && !nomination_active {
         let _ = brain
             .proactive_tick(&ctx)
             .await
             .map_err(|e| e.to_string())?;
-        brain.proactive.set_stream_emitter(None);
-        let all_messages = brain.drain_proactive_messages();
-        // 分离跨角色消息（非 leader 也允许产出 CrossCharacterReply）
-        let cross_messages: Vec<_> = all_messages
-            .into_iter()
-            .filter(|m| m.trigger == "cross_character_reply")
-            .collect();
+        let cross_messages = brain.proactive.drain_peer_messages();
         if !cross_messages.is_empty() {
             let app_clone = app.clone();
             let char_id_clone = char_id.clone();
@@ -1223,14 +701,11 @@ async fn proactive_tick_inner(
         }
     };
 
-    let produced = if callback_due && brain.proactive.relay_work_notice(&ctx) {
+    let produced = if promise_due || (callback_due && brain.proactive.relay_work_notice(&ctx)) {
         true
     } else {
         brain.proactive_tick(&ctx).await.map_err(|e| e.to_string())?
     };
-
-    // 清理流式回调
-    brain.proactive.set_stream_emitter(None);
 
     // 工作侧素材转达（后台任务完成 / 卡在等用户拍板）。
     //
@@ -1242,15 +717,13 @@ async fn proactive_tick_inner(
     //
     // 生成的消息与 tick 产出的消息同路：一起走下面的 drain → 仲裁 → 投递，
     // 因此跨角色碰撞仲裁、发言预占、TTS 播放边界照常生效。
-    let produced = if produced {
-        produced
+    if !produced { brain.proactive.relay_work_notice(&ctx); }
+
+    let all_messages = if is_speaking_leader {
+        brain.drain_proactive_messages()
     } else {
-        brain.proactive.relay_work_notice(&ctx)
+        brain.proactive.drain_promises_and_peers()
     };
-
-    let all_messages = brain.drain_proactive_messages();
-    drop(_proactive_guard);
-
     // 分离跨角色消息（不发给用户，而是通过 CrossCharacterBus 发给室友）
     // 和普通主动消息（走原有路径：对话历史/记忆/LAST_SPOKEN）
     let trigger_name_cross = "cross_character_reply";
@@ -1266,8 +739,7 @@ async fn proactive_tick_inner(
 
     // 策略 D：优先级仲裁（后校验）—— 两角色在极短窗口内同时产出时，
     // 预占时间戳更晚且优先级更低的角色让位，并记录 yield 抑制。
-    let mut produced = produced;
-    if produced && !user_messages.is_empty() {
+    if !user_messages.is_empty() {
         let now_ts = chrono::Local::now().timestamp() as f64;
         let my_behavior = crate::character_behavior::get_behavior(&char_id);
         let reservation = SPEECH_RESERVATION.read();
@@ -1286,8 +758,7 @@ async fn proactive_tick_inner(
                     char_id,
                     other_id
                 );
-                user_messages.clear();
-                produced = false;
+                brain.proactive.requeue_messages(std::mem::take(&mut user_messages));
                 // 记录让步抑制时间戳，yield_delay_secs 内不再尝试
                 if my_behavior.arbitration.yield_delay_secs > 0.0 {
                     YIELD_SUPPRESSION.write().insert(char_id.clone(), now_ts);
@@ -1297,72 +768,15 @@ async fn proactive_tick_inner(
         drop(reservation);
     }
 
-    // 未产出消息：释放预占，避免无谓阻塞对方
-    if !produced || user_messages.is_empty() {
-        SPEECH_RESERVATION.write().remove(&char_id);
-    }
-
-    // 主动行为按 delivery_channel 派发到对应渠道
-    // - Bubble：房间发言写入 broadcast，定向搭话写入 proactive。
-    // - ChatWindow：写入 dialogue channel="wechat" + emit chat:assistant_message（前端 ChatWindow 立即追加气泡）
-    // Keep the planned medium unless the character has gone non-online.
-    // Share 类强制 value_score 门槛，未达标跳过发送（待分享池后续阶段实现）
-
-    user_messages.retain(deliverable_proactive_action);
-    retain_topic_channel(&char_id, brain.presence.current(), &mut user_messages);
-    if crate::companion_runtime::chat_input_active() {
-        brain.proactive.requeue_messages(std::mem::take(&mut user_messages));
-        SPEECH_RESERVATION.write().remove(&char_id);
-    }
-    // Non-online presence takes priority over a previously selected spoken topic.
-
-    // Text messages do not compete with speech playback. Defer only spoken bubbles.
-    if state.playback_gate.is_playing() {
-        let mut deferred = Vec::new();
-        user_messages.retain(|action| {
-            if action.delivery_channel == crate::proactive::DeliveryChannel::Bubble {
-                deferred.push(action.clone());
-                false
-            } else { true }
-        });
-        if !deferred.is_empty() { brain.proactive.requeue_messages(deferred); }
-    }
-    produced = !user_messages.is_empty() || !cross_messages.is_empty();
-    // 发言成功：更新跨角色发言时间戳，广播事件让其他角色感知
-    // 跨角色对话的 LAST_SPOKEN 更新在 CROSS_CHARACTER_BUS.send 成功后单独处理
-    if produced && !user_messages.is_empty() {
-        let now_ts = chrono::Local::now().timestamp() as f64;
-        {
-            let mut last_spoken = LAST_SPOKEN.write();
-            last_spoken.insert(char_id.clone(), now_ts);
-        }
-        {
-            let mut last_spoken_text = LAST_SPOKEN_TEXT.write();
-            let text: String = user_messages
-                .iter()
-                .map(|m| m.content.clone())
-                .collect::<Vec<_>>()
-                .join(" | ");
-            let truncated: String = text.chars().take(80).collect();
-            last_spoken_text.insert(char_id.clone(), truncated);
-        }
-        mark_spoken_frequency(&char_id);
-        // 记录今日主动发起次数 + 持久化（防打扰决策依据）
-        brain.self_state.record_proactive_initiative();
-        if let Err(e) = brain.self_state.persist() {
-            tracing::warn!("[SelfState:{}] 持久化失败: {}", char_id, e);
-        }
-        let _ = app.emit(
-            "proactive:spoken",
-            json!({ "character_id": &char_id, "timestamp": now_ts }),
-        );
-        persist_arbitration_state();
-    }
+    prepare_user_delivery(&state, &brain, &mut user_messages);
+    if user_messages.is_empty() { SPEECH_RESERVATION.write().remove(&char_id); }
+    let produced = !user_messages.is_empty() || !cross_messages.is_empty();
 
     // 投递：同渠道多条折叠为一条（合并投递），记账逐条。
     let spoken_at = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
     let room = super::chat::room_pets(&state);
-    let delivered_sessions = deliver_user_messages_merged(&app, &state, &brain, &user_messages, spoken_at, &room)?;
+    let (delivered_sessions, presented) = deliver_user_messages_merged(&app, &state, &brain, &user_messages, spoken_at, &room)?;
+    drop(_proactive_guard);
 
     // 主动消息存入记忆系统（fire-and-forget，不阻塞 tick 返回）
     // 让记忆系统对主动对话有感知，后续 RAG 检索可召回
@@ -1484,239 +898,10 @@ async fn proactive_tick_inner(
 
     Ok(json!({
         "produced": produced,
-        "messages": user_messages,
+        "messages": presented,
         "recommended_next_interval_ms": recommended_next_interval_ms,
         "effective_cross_cooldown_ms": effective_cross_cooldown_ms,
     }))
-}
-
-/// 投递跨角色消息给第一个在线室友
-///
-/// 从 `proactive_tick` 的 leader 和非 leader 路径抽取的公共逻辑。
-/// 跨角色消息通过 `CROSS_CHARACTER_BUS` 发送，不写入对话历史/记忆/LAST_SPOKEN。
-pub(crate) async fn deliver_cross_character_messages(
-    app: &tauri::AppHandle,
-    state: &Arc<AppState>,
-    char_id: &str,
-    cross_messages: Vec<crate::proactive::ProactiveAction>,
-) {
-    if cross_messages.is_empty() {
-        return;
-    }
-    let mut deferred = Vec::new();
-    for msg in &cross_messages {
-        if crate::companion_runtime::quiet_reason(state).is_some() { break; }
-        let Ok(source) = state.get_character(Some(char_id)) else { break; };
-        if !msg.peer_social_spark
-            && !source.brain.mind.peer_draft_is_current(&msg.content, chrono::Utc::now().timestamp())
-        {
-            continue;
-        }
-        let source_allowed = state.characters.read().get(char_id).is_some_and(|source|
-            *source.online.read() && source.brain.proactive.autonomous_contact_allowed()
-                && source.brain.presence.current() == crate::presence::PresenceState::Online);
-        if !source_allowed { break; }
-        let target = {
-            // Never redirect a composed message to another character if the original leaves.
-            // 指定了 listener 就只投给它；未指定时选关系最近的在线同伴，而不是随机第一个。
-            let characters = state.characters.read();
-            let eligible = |id: &str, inst: &crate::state::CharacterInstance| {
-                id != char_id
-                    && *inst.online.read()
-                    && inst.brain.presence.current() == crate::presence::PresenceState::Online
-            };
-            let selected = if let Some(listener) = msg.listener.as_deref() {
-                characters
-                    .iter()
-                    .find(|(id, inst)| eligible(id, inst) && id.as_str() == listener)
-                    .map(|(id, inst)| (id.clone(), inst.name.clone()))
-            } else {
-                let social = crate::psychology::social_state::social_state();
-                characters
-                    .iter()
-                    .filter(|(id, inst)| eligible(id, inst))
-                    .max_by(|(a, _), (b, _)| {
-                        let ia = social.get_pair(char_id, a).intimacy;
-                        let ib = social.get_pair(char_id, b).intimacy;
-                        ia.partial_cmp(&ib).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .map(|(id, inst)| (id.clone(), inst.name.clone()))
-            };
-            drop(characters);
-            selected
-        };
-        if let Some((target_id, _)) = target {
-            if state.is_factory_reset_in_progress() || state.is_rebuild_in_progress() {
-                deferred.push(msg.clone());
-                continue;
-            }
-            if msg.content.trim().is_empty() {
-                tracing::info!(
-                    "[Proactive:{}] 跨角色空文本消息，跳过发送: trigger={}",
-                    char_id,
-                    msg.trigger
-                );
-                continue;
-            }
-            // 对向互发去重：室友刚向本角色发起过跨角色交流时，本角色不再反向发起，
-            // 否则两边的 tick 会各自把同一件事当成新鲜事对着说一遍。
-            let claim_ts = chrono::Utc::now().timestamp() as f64;
-            let reverse_initiated = {
-                let mut recent = RECENT_CROSS_INITIATION.write();
-                recent.retain(|_, ts| claim_ts - *ts < CROSS_MUTUAL_DEDUP_SECS);
-                let reverse = recent
-                    .get(&(target_id.clone(), char_id.to_string()))
-                    .is_some();
-                if !reverse {
-                    recent.insert((char_id.to_string(), target_id.clone()), claim_ts);
-                }
-                reverse
-            };
-            if reverse_initiated {
-                source.brain.proactive.ack_outbox(msg);
-                tracing::info!(
-                    "[Proactive:{}] 跳过对向互发：{} 刚向本角色发起过跨角色交流",
-                    char_id,
-                    target_id
-                );
-                continue;
-            }
-            let stream_id = generate_cross_stream_id();
-            let req = CrossCharacterRequest {
-                source_id: char_id.to_string(),
-                target_id: target_id.clone(),
-                message: msg.content.clone(),
-                source_message_id: None,
-                stream_id,
-            };
-            match CROSS_CHARACTER_BUS.send_autonomous(app, state, req).await {
-                Ok(reply) => {
-                    if reply.message_id.is_some() {
-                        if let Ok(source) = state.get_character(Some(char_id)) {
-                            source.brain.mind.record_opportunity_delivered(&msg.content, chrono::Utc::now().timestamp() as f64);
-                            source.brain.proactive.ack_outbox(msg);
-                        }
-                    }
-                    tracing::info!(
-                        "[Proactive:{}] 跨角色对话 → {}: {:?} | 回复: {:?}",
-                        char_id,
-                        target_id,
-                        msg.content,
-                        reply
-                    );
-                    // Path B 续聊：由 PeerExchangePacer 控制有界多轮微对话（最多 2-3 拍）与拟人停顿。
-                    // 任何一拍前若用户切回聊天、进入安静模式或下一位社交电量不足，立即自然收束。
-                    let init_next_battery = state
-                        .get_character(Some(char_id))
-                        .map(|inst| inst.brain.mind.own_life.social_battery())
-                        .unwrap_or(0.75);
-                    let init_user_present = state
-                        .get_character(Some(char_id))
-                        .map(|inst| inst.brain.proactive.is_user_present_cached())
-                        .unwrap_or(true);
-                    if crate::proactive::PeerExchangePacer::should_continue_hop(
-                        1,
-                        reply.should_continue,
-                        &reply.response_mode,
-                        &reply.reply,
-                        init_next_battery,
-                        init_user_present,
-                    ) {
-                        let app_clone = app.clone();
-                        let state_clone = state.clone();
-                        let mut cur_source = target_id.clone();
-                        let mut cur_target = char_id.to_string();
-                        let mut cur_reply = reply;
-                        tokio::spawn(async move {
-                            let mut hop: u8 = 1;
-                            loop {
-                                let delay_ms = crate::proactive::PeerExchangePacer::pacing_delay_ms(
-                                    hop,
-                                    cur_reply.reply.chars().count(),
-                                );
-                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                                if crate::companion_runtime::quiet_reason(&state_clone).is_some()
-                                    || crate::companion_runtime::chat_input_active()
-                                    || !crate::world::environment_agent::allows_peer_contact(
-                                        &state_clone,
-                                        &cur_source,
-                                        &cur_target,
-                                    )
-                                {
-                                    break;
-                                }
-                                let followup_req = CrossCharacterRequest {
-                                    source_id: cur_source.clone(),
-                                    target_id: cur_target.clone(),
-                                    message: cur_reply.reply.clone(),
-                                    source_message_id: cur_reply.message_id.clone(),
-                                    stream_id: generate_cross_stream_id(),
-                                };
-                                match CROSS_CHARACTER_BUS
-                                    .send_autonomous(&app_clone, &state_clone, followup_req)
-                                    .await
-                                {
-                                    Ok(next_reply) => {
-                                        hop = hop.saturating_add(1);
-                                        std::mem::swap(&mut cur_source, &mut cur_target);
-                                        let next_battery = state_clone
-                                            .get_character(Some(&cur_target))
-                                            .map(|inst| inst.brain.mind.own_life.social_battery())
-                                            .unwrap_or(0.5);
-                                        let user_present = state_clone
-                                            .get_character(Some(&cur_target))
-                                            .map(|inst| inst.brain.proactive.is_user_present_cached())
-                                            .unwrap_or(true);
-                                        if !crate::proactive::PeerExchangePacer::should_continue_hop(
-                                            hop,
-                                            next_reply.should_continue,
-                                            &next_reply.response_mode,
-                                            &next_reply.reply,
-                                            next_battery,
-                                            user_present,
-                                        ) {
-                                            break;
-                                        }
-                                        cur_reply = next_reply;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                        });
-                    }
-                }
-                Err(e) => {
-                    // Autonomous send now only accepts into durable mail. An error
-                    // means it was not accepted; keep the same draft and identity.
-                    // 同时撤销互发占位：本次未送达，不该压制对方的反向发起。
-                    let mut recent = RECENT_CROSS_INITIATION.write();
-                    if recent
-                        .get(&(char_id.to_string(), target_id.clone()))
-                        .is_some_and(|ts| (*ts - claim_ts).abs() < f64::EPSILON)
-                    {
-                        recent.remove(&(char_id.to_string(), target_id.clone()));
-                    }
-                    drop(recent);
-                    deferred.push(msg.clone());
-                    tracing::warn!(
-                        "[Proactive:{}] 跨角色对话失败 → {}: {}",
-                        char_id,
-                        target_id,
-                        e
-                    );
-                }
-            }
-        } else {
-            deferred.push(msg.clone());
-            tracing::debug!(character = char_id, listener = ?msg.listener,
-                "跨角色消息原定对象不在线，暂缓并保留原对象");
-        }
-    }
-    if !deferred.is_empty() {
-        if let Ok(source) = state.get_character(Some(char_id)) {
-            source.brain.proactive.requeue_messages(deferred);
-        }
-    }
 }
 
 /// 消费所有待发送的主动行为
@@ -1728,28 +913,21 @@ pub async fn drain_proactive_messages(
 ) -> Result<Value, String> {
     let brain = state.get_character(character_id.as_deref())?.brain;
     if crate::companion_quiet::active() {
-        brain.drain_proactive_messages();
+        brain.proactive.discard_optional_messages();
         return Ok(json!({"messages":[],"produced":false,"reason":"do_not_disturb"}));
     }
     if crate::companion_runtime::chat_input_active() {
         return Ok(json!({"messages":[],"produced":false,"reason":"chat_input"}));
     }
-    let mut messages = brain.drain_proactive_messages();
-    messages.retain(deliverable_proactive_action);
-    let cross_messages: Vec<_> = messages.iter()
-        .filter(|message| message.trigger == "cross_character_reply").cloned().collect();
-    messages.retain(|message| message.trigger != "cross_character_reply");
+    let (cross_messages, mut messages): (Vec<_>, Vec<_>) = brain.drain_proactive_messages()
+        .into_iter().partition(|message| message.trigger == "cross_character_reply");
     deliver_cross_character_messages(&app, &state, &brain.char_id, cross_messages).await;
-    if crate::companion_runtime::chat_input_active() {
-        brain.proactive.requeue_messages(messages);
-        return Ok(json!({"messages":[],"produced":false,"reason":"chat_input"}));
-    }
-    retain_topic_channel(&brain.char_id, brain.presence.current(), &mut messages);
+    prepare_user_delivery(&state, &brain, &mut messages);
     // Alternate drain must have exactly the same realtime/private-history delivery contract:
     // 投递：与 proactive_tick 同一份合并投递与记账契约。
     let spoken_at = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
     let room = super::chat::room_pets(&state);
-    let delivered_sessions = deliver_user_messages_merged(&app, &state, &brain, &messages, spoken_at, &room)?;
+    let (delivered_sessions, presented) = deliver_user_messages_merged(&app, &state, &brain, &messages, spoken_at, &room)?;
 
     // 主动消息存入记忆系统
     if !messages.is_empty() {
@@ -1778,7 +956,7 @@ pub async fn drain_proactive_messages(
         }
     }
 
-    Ok(json!({ "messages": messages }))
+    Ok(json!({ "messages": presented }))
 }
 
 /// 标记本次主动消息被忽略
@@ -1880,8 +1058,18 @@ pub async fn peer_proximity_event(
         instance.brain.mind.request_thought_refresh();
     }
     let sentiment = if bump { 0.15 } else { 0.35 };
-    me.brain.psychology.apply_relationship_update(sentiment, 0.2);
-    peer.brain.psychology.apply_relationship_update(sentiment, 0.2);
+    // 桌宠之间偶遇/碰撞只更新跨角色社交关系与同伴互动内分泌，不得误改角色对用户的关系值
+    let peer_delta = crate::psychology::social_state::deltas_from_cross_character_sentiment(sentiment);
+    if let Err(err) = crate::psychology::social_state().apply_delta(&character_id, &peer_id, &peer_delta) {
+        tracing::debug!("[peer_proximity] 更新同伴社交关系失败: {err}");
+    }
+    let peer_stimulus = crate::psychology::EndocrineStimulus::ConversationTurn {
+        valence: sentiment,
+        intensity: 0.2,
+        is_peer: true,
+    };
+    me.brain.psychology.apply_endocrine_stimulus(peer_stimulus.clone());
+    peer.brain.psychology.apply_endocrine_stimulus(peer_stimulus);
 
     if bump || !me.brain.proactive.autonomous_contact_allowed() {
         // 撞到只记这一次（去抖）；相遇但此刻不方便开口则不占用冷却，
@@ -2113,6 +1301,35 @@ pub fn export_proactive_admission(
 mod topic_transport_tests {
     use super::*;
     use crate::proactive::{DeliveryChannel, ProactiveAction, ProactiveTrigger};
+
+    #[test]
+    fn presentation_merges_duplicate_reminders_without_mixing_audiences() {
+        let mut first = ProactiveAction::from_trigger(ProactiveTrigger::WorkNotice, "**报告好了**".into(), 10.0);
+        first.work_notice_id = Some("report-a".into());
+        first.expression = "happy".into();
+        let mut second = first.clone();
+        second.work_notice_id = Some("report-b".into());
+        second.content = "报告好了".into();
+        let mut reminder = ProactiveAction::from_trigger(ProactiveTrigger::Spontaneous, "还要取快递".into(), 12.0);
+        reminder.wakeup_id = Some("pickup".into());
+        let mut public = ProactiveAction::from_trigger(ProactiveTrigger::Spontaneous, "大家早".into(), 13.0);
+        public.listener = Some("all".into());
+        let mut private = ProactiveAction::from_trigger(ProactiveTrigger::WorkNotice, "私聊内容".into(), 14.0);
+        private.delivery_channel = DeliveryChannel::ChatWindow;
+        let actions = [first, public, second, reminder, private];
+        let turns = presentation_turns(&actions, 20.0);
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].1, vec![0, 2, 3]);
+        assert_eq!(turns[0].0.content, "报告好了\n\n还要取快递");
+        assert_eq!(turns[0].0.expression, "happy");
+        assert_eq!(turns[0].0.timestamp, 20.0);
+        assert_eq!(turns[1].0.content, "大家早");
+        assert!(turns[1].0.is_room_speech());
+        assert_eq!(turns[2].0.content, "私聊内容");
+        assert_eq!(turns[2].0.delivery_channel, DeliveryChannel::ChatWindow);
+        assert_eq!(actions[0].timestamp, 10.0);
+    }
+
     #[test]
     fn proactive_command_future_fits_ui_stack() {
         // Infer the returned future type without constructing application state

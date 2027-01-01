@@ -65,7 +65,7 @@ pub fn record(char_id: &str, need: &str, evidence: &str) -> Result<String, Strin
     }
     change(|data| data.record(char_id, need, evidence, now()))
 }
-fn gap(char_id: &str, id: &str) -> Result<Gap, String> {
+pub(crate) fn gap(char_id: &str, id: &str) -> Result<Gap, String> {
     store()
         .lock()
         .gaps
@@ -611,6 +611,26 @@ pub async fn install(
     })?;
     result
 }
+pub(crate) fn bind_design(char_id: &str, gap_id: &str, session_id: &str) -> Result<(), String> {
+    change(|data| {
+        let item = data.suggestions.iter_mut().find(|s| {
+            s.char_id == char_id && s.gap_id == gap_id && s.status == Status::Build
+        }).ok_or("设计建议已关闭或建议列表已满")?;
+        if item.session_id.is_some() { return Err("已交给工作侧设计，请在工作页查看".into()); }
+        item.session_id = Some(session_id.into());
+        Ok(())
+    })
+}
+
+pub(crate) fn unbind_design(char_id: &str, session_id: &str) {
+    let _ = change(|data| {
+        if let Some(item) = data.suggestions.iter_mut().find(|s| {
+            s.char_id == char_id && s.session_id.as_deref() == Some(session_id)
+        }) { item.session_id = None; }
+        Ok(())
+    });
+}
+
 pub fn created(char_id: &str, session_id: &str, name: &str) {
     let _ = change(|data| {
         if let Some(item) = data.suggestions.iter_mut().find(|s| {

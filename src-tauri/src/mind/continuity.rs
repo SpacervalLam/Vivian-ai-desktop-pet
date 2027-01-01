@@ -478,10 +478,10 @@ impl Continuity {
             .as_ref()
             .filter(|w| matches!(w.stage, Stage::Running | Stage::Reviewing));
         let feeling = self.feeling(now);
-        let focus = if s.resting || kind == Intention::RestAndRecover {
-            Focus::Rest
-        } else if s.chatting {
+        let focus = if s.chatting {
             Focus::Listening
+        } else if s.resting || kind == Intention::RestAndRecover {
+            Focus::Rest
         } else if s.busy {
             Focus::Busy
         } else if let Some(w) = work {

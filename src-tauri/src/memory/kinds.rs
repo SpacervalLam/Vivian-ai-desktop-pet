@@ -27,6 +27,8 @@ pub enum RecordKind {
     Diary,
     /// 持续事项有自己的目标、授权和状态，不参与用户事实合并。
     OngoingTask,
+    /// 工作侧执行过程与产出记录：永久可召回，不参与用户事实合并，也不受 12h 对话窗淘汰。
+    WorkRecord,
     Internal,
 }
 
@@ -88,14 +90,17 @@ pub fn initialize_record(item: &mut MemoryItem) {
             RecordKind::SelfState => "ephemeral",
             // 采集资料按自身 TTL/expires_at 过期，不因类别被提前淘汰。
             RecordKind::Reference | RecordKind::Fact | RecordKind::SessionSummary
-            | RecordKind::Diary | RecordKind::OngoingTask => "durable",
+            | RecordKind::Diary | RecordKind::OngoingTask | RecordKind::WorkRecord => "durable",
         })
     });
     let evidence = if record_kind == RecordKind::Subjective {
         "inferred"
     } else if matches!(
         record_kind,
-        RecordKind::SessionSummary | RecordKind::Reference | RecordKind::Diary
+        RecordKind::SessionSummary
+            | RecordKind::Reference
+            | RecordKind::Diary
+            | RecordKind::WorkRecord
     ) {
         // 采集资料与日记都是整理后的成文内容，不是谁的原话。
         "derived"
@@ -153,6 +158,7 @@ pub fn recallable(item: &MemoryItem) -> bool {
                 // 日记同样可召回：她要能想起自己写过的那一天。
                 | RecordKind::Diary
                 | RecordKind::OngoingTask
+                | RecordKind::WorkRecord
         )
 }
 
@@ -315,5 +321,40 @@ mod tests {
 
         // 用户口述的资料性事实仍属事实层，不受采集资料拆分影响。
         assert_eq!(kind(&item("reference")), RecordKind::Fact);
+    }
+
+    #[test]
+    fn work_record_is_durable_recallable_and_not_user_fact() {
+        let mut work = MemoryItem::new(
+            "[工作记录] 新闻简报 PPT（状态：已完成）\n产物：G:/work/news.pptx".into(),
+            Granularity::Summary,
+            0.78,
+        );
+        work.memory_type = "project".into();
+        work.tags = vec!["work_record".into(), "work".into(), "coding_session".into()];
+        work.metadata = serde_json::json!({
+            "record_kind": "work_record",
+            "source": "work_session",
+            "session_id": "code-durable-1",
+        });
+        initialize_record(&mut work);
+        assert_eq!(kind(&work), RecordKind::WorkRecord);
+        assert_ne!(kind(&work), RecordKind::Fact);
+        assert!(recallable(&work));
+        assert_eq!(work.metadata["retention"], serde_json::json!("durable"));
+        assert_eq!(work.metadata["evidence_kind"], serde_json::json!("derived"));
+
+        // Must survive dialogue window retirement and >12h companion_policy cutoff.
+        let mut entries = vec![work.clone(), item("short_term")];
+        retire_dialogue_window(&mut entries, &item("short_term"), 1);
+        assert!(recallable(&entries[0]));
+        assert!(!recallable(&entries[1]));
+
+        let now = work.timestamp + 48.0 * 3600.0;
+        assert!(super::super::companion_policy::is_recallable(&work, now));
+        assert_eq!(
+            super::super::provenance::recall_label(&work.metadata),
+            "工作侧执行记录（含过程、产物与验证）；非用户逐字原话"
+        );
     }
 }

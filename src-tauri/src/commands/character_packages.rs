@@ -39,6 +39,7 @@ pub fn character_package_status(
     let mut status = character_packages::character_package_status();
     status["initialized"] =
         serde_json::json!(state.characters.read().keys().cloned().collect::<Vec<_>>());
+    status["pending_cleanup"] = serde_json::json!(PENDING_PURGES.lock().values().cloned().collect::<Vec<_>>());
     status["initializing"] = (!state.is_initialized()).into();
     status
 }
@@ -75,13 +76,81 @@ pub async fn import_character_packages(
     Ok(results)
 }
 
+// Retry authorizations only exist for this running instance and this uninstall.
+// Invalidate them on every import while holding the same lifecycle lock.
+#[derive(Clone, Serialize)]
+struct PendingPurge {
+    id: String,
+    ticket: String,
+    error: String,
+}
+
+static PENDING_PURGES: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::BTreeMap<String, PendingPurge>>> =
+    once_cell::sync::Lazy::new(Default::default);
+
+async fn purge_data(app: &AppHandle, id: String) -> Result<(), String> {
+    use md5::{Digest, Md5};
+    let user_data_dir = crate::utils::path::get_user_data_dir();
+    let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let dialog_file = format!("realtime_dialog_{:x}.txt", Md5::digest(id.as_bytes()));
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut failures = Vec::new();
+        if let Err(error) = crate::character_residency::remove_resident(&character_packages::root(), &id) {
+            failures.push(error);
+        }
+        if let Err(error) = character_packages::remove_character_personal_data(
+            &user_data_dir, Some(&app_data_dir), &id, &[&dialog_file],
+        ) {
+            failures.push(error);
+        }
+        if failures.is_empty() { Ok(()) } else { Err(failures.join("、")) }
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn retry_character_cleanup(
+    id: String, ticket: String, app: AppHandle, state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let _lifecycle = state.reinitialize_lock.lock().await;
+    if !state.is_initialized() || state.is_factory_reset_in_progress() || state.is_rebuild_in_progress()
+        || !PENDING_PURGES.lock().get(&id).is_some_and(|p| p.ticket == ticket)
+        || state.characters.read().contains_key(&id) || character_packages::contains(&id)
+        || character_packages::root().join(&id).try_exists().map_err(|e| e.to_string())?
+    {
+        return Err("清理请求已失效或角色已重新安装".into());
+    }
+    purge_data(&app, id.clone()).await?;
+    PENDING_PURGES.lock().remove(&id);
+    let _ = app.emit("character-package:changed", serde_json::json!({"id":id,"phase":"cleaned"}));
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct RemovalResult {
+    warning: Option<String>,
+    cleanup_pending: bool,
+}
+
+async fn lock_for_uninstall(
+    lock: Arc<tokio::sync::Mutex<()>>,
+    timeout: Duration,
+    busy: impl FnOnce() -> bool,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    let idle = tokio::time::timeout(timeout, lock.lock_owned()).await
+        .map_err(|_| "角色正在对话，请稍后再卸载".to_string())?;
+    if busy() {
+        return Err("角色正在执行任务，请稍后再卸载".into());
+    }
+    Ok(idle)
+}
+
 #[tauri::command]
 pub async fn uninstall_character_package(
     id: String,
     keep_data: bool,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<RemovalResult, String> {
     if !state.is_initialized() {
         return Err("应用仍在初始化，请稍后再试".into());
     }
@@ -89,7 +158,7 @@ pub async fn uninstall_character_package(
         return Err("正在维护数据，请稍后再试".into());
     }
     let _lifecycle = state.reinitialize_lock.lock().await;
-    if state.is_factory_reset_in_progress() || state.is_rebuild_in_progress() {
+    if !state.is_initialized() || state.is_factory_reset_in_progress() || state.is_rebuild_in_progress() {
         return Err("正在维护数据，请稍后再试".into());
     }
 
@@ -99,30 +168,37 @@ pub async fn uninstall_character_package(
         .await
         .map_err(|e| e.to_string())??;
 
-    // 2. Gracefully tear down live runtime state for this character.
-    state.set_generation_cancel(&id, true);
+    // Hold the actual instance lock through removal. A failed disk operation
+    // must leave the runtime (including cancellation and windows) untouched.
     let existing = state.characters.read().get(&id).cloned();
+    let _idle = if let Some(instance) = &existing {
+        Some(lock_for_uninstall(instance.think_lock.clone(), Duration::from_secs(3), || {
+            instance.brain.presence.is_task_in_progress() || state.task_service.running_count(&id) > 0
+        }).await?)
+    } else { None };
+    let remove_id = id.clone();
+    let dialogue = existing.as_ref().map(|instance| instance.brain.dialogue.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let remove = || character_packages::remove_character_package(remove_id);
+        match dialogue {
+            Some(history) => history.retire_on_uninstall(keep_data, remove),
+            None => remove(),
+        }
+    }).await.map_err(|e| e.to_string())??;
+
+    state.characters.write().remove(&id);
     if let Some(instance) = existing {
         *instance.online.write() = false;
         instance.pet_controller.stop();
         instance.brain.stop_proactive();
         instance.realtime_voice.stop_call();
         instance.brain.presence.clear_task_spawners();
-        // Wait briefly for any in-flight generation turn to observe cancellation and exit.
-        let _ = tokio::time::timeout(Duration::from_secs(3), instance.think_lock.lock()).await;
-        state.characters.write().remove(&id);
-        crate::character_registry::unregister_character(&id);
-        state.world_provider.remove_foreground_listener(&id);
-        crate::speech::get_planner().await.unregister(&id).await;
-        crate::brain::resident::ensure_started(&app, state.inner());
-        state.generation_cancel.write().remove(&id);
-        drop(instance);
-    } else {
-        crate::character_registry::unregister_character(&id);
-        state.world_provider.remove_foreground_listener(&id);
-        crate::speech::get_planner().await.unregister(&id).await;
-        state.generation_cancel.write().remove(&id);
     }
+    crate::character_registry::unregister_character(&id);
+    state.world_provider.remove_foreground_listener(&id);
+    crate::speech::get_planner().await.unregister(&id).await;
+    crate::brain::resident::ensure_started(&app, state.inner());
+    state.generations.remove(&id);
 
     // 3. Close desktop pet & per-character auxiliary windows.
     for label in [
@@ -135,14 +211,6 @@ pub async fn uninstall_character_package(
             let _ = win.destroy();
         }
     }
-
-    // 4. Remove the installed package from disk and ACTIVE snapshot.
-    let remove_id = id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        character_packages::remove_character_package(remove_id)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
 
     // 5. Switch active_character_id if the uninstalled character was active.
     let switched_active = {
@@ -163,7 +231,7 @@ pub async fn uninstall_character_package(
             None
         }
     };
-    if let Some(next_id) = switched_active {
+    if let Some(next_id) = &switched_active {
         let _ = app.emit(
             "character:active_changed",
             serde_json::json!({ "character_id": next_id }),
@@ -172,41 +240,31 @@ pub async fn uninstall_character_package(
 
     // 6. Sync config (prunes characters.list & updates active_id), model router, TTS & residency.
     let config_manager = state.config.read().clone();
-    let mut cfg = config_manager.get_all();
-    if !keep_data {
-        cfg.routing_matrix.remove(&format!("companion_{id}"));
+    // The directory move committed. Finish reconciling the UI even if a
+    // downstream operation fails, and distinguish that from an uninstall error.
+    let mut warnings = Vec::new();
+    if let Err(error) = config_manager.sync_character_packages(
+        switched_active.as_deref(), (!keep_data).then_some(id.as_str()),
+    ) {
+        warnings.push(format!("配置更新失败，请重启应用 ({error})"));
     }
-    config_manager
-        .replace_all(cfg)
-        .map_err(|e| e.to_string())?;
-    state.reload_model_router()?;
+    if let Err(error) = state.reload_model_router() {
+        warnings.push(format!("模型路由更新失败，请重启应用 ({error})"));
+    }
     if let Some(router) = state.model_router.read().as_ref() {
         router.set_app_handle(app.clone());
     }
     state.sync_tts_managers().await;
+    let mut cleanup_pending = false;
     if !keep_data {
-        let _ = crate::character_residency::remove_resident(&character_packages::root(), &id);
+        if let Err(error) = purge_data(&app, id.clone()).await {
+            cleanup_pending = true;
+            PENDING_PURGES.lock().insert(id.clone(), PendingPurge {
+                id: id.clone(), ticket: uuid::Uuid::new_v4().to_string(), error,
+            });
+        }
     }
     state.notify_residency();
-
-    // 7. Optionally remove personal chat & memory data after all DB handles have dropped.
-    if !keep_data {
-        use md5::{Digest, Md5};
-        let user_data_dir = crate::utils::path::get_user_data_dir();
-        let app_data_dir = app.path().app_data_dir().ok();
-        let dialog_file = format!("realtime_dialog_{:x}.txt", Md5::digest(id.as_bytes()));
-        let data_id = id.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            character_packages::remove_character_personal_data(
-                &user_data_dir,
-                app_data_dir.as_deref(),
-                &data_id,
-                &[dialog_file.as_str()],
-            )
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-    }
 
     let _ = app.emit(
         "character:online_changed",
@@ -221,7 +279,10 @@ pub async fn uninstall_character_package(
         id,
         keep_data
     );
-    Ok(())
+    Ok(RemovalResult {
+        warning: (!warnings.is_empty()).then(|| warnings.join("、")),
+        cleanup_pending,
+    })
 }
 
 pub(super) async fn stage_and_activate(
@@ -233,6 +294,7 @@ pub(super) async fn stage_and_activate(
     let manifest = tauri::async_runtime::spawn_blocking(stage)
         .await
         .map_err(|e| e.to_string())??;
+    PENDING_PURGES.lock().remove(&manifest.id);
     drop(lifecycle);
     let id = manifest.id.clone();
     let state = state.clone();
@@ -286,7 +348,7 @@ async fn load_live(
     let result: Result<(), String> = async {
         let config_manager = state.config.read().clone();
         config_manager
-            .replace_all(config_manager.get_all())
+            .sync_character_packages(None, None)
             .map_err(|e| e.to_string())?;
         state.reload_model_router()?;
         if let Some(router) = state.model_router.read().as_ref() {
@@ -341,7 +403,9 @@ async fn load_live(
         character_packages::restore_active(id, previous)
             .map_err(|rollback| format!("{error}；恢复角色包失败: {rollback}"))?;
         let manager = state.config.read().clone();
-        let _ = manager.replace_all(manager.get_all());
+        if let Err(error) = manager.sync_character_packages(None, None) {
+            character_packages::report_error(format!("回滚角色 {id} 配置失败: {error}"));
+        }
         let _ = state.reload_model_router();
         if let Some(router) = state.model_router.read().as_ref() {
             router.set_app_handle(app.clone());
@@ -352,4 +416,27 @@ async fn load_live(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn uninstall_stops_before_commit_when_busy_and_keeps_the_idle_guard() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let running = lock.lock().await;
+        let error = lock_for_uninstall(lock.clone(), Duration::from_millis(5),
+            || panic!("task preflight requires the idle lock")).await.unwrap_err();
+        assert!(error.contains("正在对话"));
+        drop(running);
+        let error = lock_for_uninstall(lock.clone(), Duration::from_secs(1), || true)
+            .await.unwrap_err();
+        assert!(error.contains("正在执行任务"));
+        let idle = lock_for_uninstall(lock.clone(), Duration::from_secs(1), || false)
+            .await.unwrap();
+        assert!(lock.try_lock().is_err());
+        drop(idle);
+        assert!(lock.try_lock().is_ok());
+    }
 }

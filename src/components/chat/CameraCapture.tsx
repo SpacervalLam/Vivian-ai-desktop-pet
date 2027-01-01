@@ -14,59 +14,63 @@ export interface CameraCaptureProps {
  */
 const CameraCapture: React.FC<CameraCaptureProps> = ({ open, onClose, onCaptured }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [capturedDataUrl, setCapturedDataUrl] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
   const { t } = useTranslation();
 
-  const startCamera = useCallback(async (mode: 'user' | 'environment') => {
-    setError(null);
-    setReady(false);
-    setCapturedDataUrl(null);
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((tr) => tr.stop());
-      streamRef.current = null;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError(t('chat.camera_no_device', { defaultValue: '未检测到摄像头设备' }));
+  useEffect(() => {
+    if (!open) {
+      setCapturedDataUrl(null);
       return;
     }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: mode, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-        setReady(true);
-      }
-    } catch (e) {
-      const errName = (e as DOMException)?.name ?? '';
-      if (errName === 'NotAllowedError' || errName === 'SecurityError') {
-        setError(t('chat.camera_denied', { defaultValue: '无法访问摄像头，请检查系统权限设置' }));
-      } else if (errName === 'NotFoundError' || errName === 'OverconstrainedError') {
-        setError(t('chat.camera_no_device', { defaultValue: '未检测到摄像头设备' }));
-      } else {
-        setError(t('chat.camera_failed', { error: String(e), defaultValue: '摄像头错误：{{error}}' }));
-      }
-    }
-  }, [t]);
+    if (capturedDataUrl) return;
 
-  useEffect(() => {
-    if (open) {
-      void startCamera(facingMode);
-    }
-    return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((tr) => tr.stop());
-        streamRef.current = null;
-      }
+    let disposed = false;
+    let active: MediaStream | undefined;
+    let video: HTMLVideoElement | null = null;
+    const release = () => {
+      active?.getTracks().forEach(track => track.stop());
+      if (video && video.srcObject === active) video.srcObject = null;
+      active = undefined;
     };
-  }, [open, facingMode, startCamera]);
+    setError(null);
+    setReady(false);
+    void (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError(t('chat.camera_no_device', { defaultValue: '未检测到摄像头设备' }));
+        return;
+      }
+      try {
+        active = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false,
+        });
+        // A late grant belongs only to the request that opened this preview.
+        if (disposed || !videoRef.current) { release(); return; }
+        video = videoRef.current;
+        video.srcObject = active;
+        await video.play();
+        if (!disposed) setReady(true);
+      } catch (e) {
+        release();
+        if (disposed) return;
+        const errName = (e as DOMException)?.name ?? '';
+        if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+          setError(t('chat.camera_denied', { defaultValue: '无法访问摄像头，请检查系统权限设置' }));
+        } else if (errName === 'NotFoundError' || errName === 'OverconstrainedError') {
+          setError(t('chat.camera_no_device', { defaultValue: '未检测到摄像头设备' }));
+        } else {
+          setError(t('chat.camera_failed', { error: String(e), defaultValue: '摄像头错误：{{error}}' }));
+        }
+      }
+    })();
+    return () => {
+      disposed = true;
+      release();
+    };
+  }, [open, facingMode, capturedDataUrl, t]);
 
   useEffect(() => {
     if (!open) return;

@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 // Only compare the bound window. Owned dialogs have independent coordinates and IDs.
 pub(super) fn fingerprint(images: &[Pixels], id: &str) -> Option<u64> {
     let image = images.first().filter(|p| p.name == id)?;
-    Some(digest(&image.png))
+    Some(digest(&image.bytes))
 }
 
 fn digest(value: impl Hash) -> u64 {
@@ -74,7 +74,7 @@ impl Evidence {
                     images
                         .iter()
                         .filter(|p| p.name != id)
-                        .map(|p| digest(&p.png))
+                        .map(|p| digest(&p.bytes))
                         .collect::<Vec<_>>(),
                 ))
             }),
@@ -206,7 +206,52 @@ pub(super) fn sample<T>(
     }
 }
 
+/// A failed wait, missing tree or popup needs visual context. Explicit choices always win.
+pub(super) fn capture_pixels(requested: Option<bool>, data: &Value, passed: bool, popup: bool) -> bool {
+    requested.unwrap_or_else(|| {
+        !passed || popup || data["accessibility"]["truncated"] == true
+            || data["accessibility"]["tree"].as_str().is_none_or(|s| s.trim().is_empty())
+            || !data["accessibility_error"].is_null()
+    })
+}
+
 pub(crate) fn next_step(data: &Value) -> &'static str {
+    if data.get("plan_completed").is_some() {
+        if data["pressed_risky"] == true {
+            return "A pressed control mutated to a risky label mid-plan and execution stopped immediately. Inspect the latest state and ask the user before proceeding.";
+        }
+        if data["pressed_changed"] == true {
+            return "A pressed control's label changed unexpectedly mid-plan and execution stopped. Inspect the latest state before any further input.";
+        }
+        if data["repeat_blocked"] == true {
+            return "First step repeated a failed click on an unchanged screen. Inspect controls and choose a different target or approach.";
+        }
+        if data["plan_completed"] == true && data["goal_verified"] == true {
+            return "Plan completed and the final check verified the outcome. Report the verified result to the user.";
+        }
+        if data["input_echo_warning"].is_string() {
+            return "The final match may only echo the input. Check an independent result before reporting completion.";
+        }
+        if data["plan_completed"] == true && data["observation"]["data"]["final_check"]["passed"] == false {
+            return "The final observation no longer proves the requested condition. Inspect the latest state or wait with until_control. Do not repeat the input.";
+        }
+        if data["plan_completed"] == true {
+            return "Plan completed. Inspect the fresh observation and accessibility_diff before declaring the goal finished or submitting another plan.";
+        }
+        return "Plan stopped early at a failed check. Inspect step_results, seen_instead, and the fresh observation before planning the next step; do not blindly replay the failed step.";
+    }
+    let receipt = data.get("action_result").unwrap_or(data);
+    match receipt["delivery"].as_str() {
+        Some("virtual_pointer") => return "Only Vivian's virtual pointer was positioned. No input was sent. Locate again before any click.",
+        Some("window_message") if receipt["region_changed"] != true =>
+            return "Window messages were dispatched once but no local change was confirmed. The app may require raw input. Stop without retry or foreground fallback.",
+        Some("window_message") =>
+            return "Local pixels changed after one background action. Check independent evidence before claiming success. Do not automatically repeat.",
+        _ => {}
+    }
+    if data["action_result"]["input_sent"] == false || data["input_sent"] == false {
+        return "The checkbox already had the requested state. No toggle was sent. Check the latest evidence before continuing.";
+    }
     if data.get("observation").is_none() {
         "Input ran once. Observation was disabled. Use computer_state to check the outcome before further input."
     } else if data["observation"]["success"] != true {
@@ -238,6 +283,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::{atomic::AtomicBool, Arc};
+
+    #[test]
+    fn automatic_capture_only_skips_pixels_for_usable_verified_state() {
+        let good = json!({"accessibility":{"tree":"check box","truncated":false}});
+        assert!(!capture_pixels(None, &good, true, false));
+        assert!(capture_pixels(None, &good, true, true));
+        assert!(capture_pixels(None, &good, false, false));
+        assert!(capture_pixels(None, &Value::Null, true, false));
+        assert!(capture_pixels(Some(true), &good, true, false));
+        assert!(!capture_pixels(Some(false), &Value::Null, false, true));
+        let truncated = json!({"accessibility":{"tree":"partial","truncated":true}});
+        assert!(capture_pixels(None, &truncated, true, false));
+    }
 
     fn deadline(ms: u64) -> Deadline {
         Deadline {
@@ -300,10 +358,7 @@ mod tests {
         let state = |label: &str, popups: &[i64]| {
             State::default().refresh(Evidence::capture(
                 &json!({"accessibility":{"elements":[{"name":label}]}}),
-                &[Pixels {
-                    name: "main".into(),
-                    png: vec![42],
-                }],
+                &[Pixels::png("main".into(), vec![42])],
                 "main",
                 Some(popups),
             ))
@@ -416,10 +471,7 @@ mod tests {
 
     #[test]
     fn missing_capture_and_popup_are_not_window_evidence() {
-        let pixels = |name: &str, byte| Pixels {
-            name: name.into(),
-            png: vec![byte],
-        };
+        let pixels = |name: &str, byte| Pixels::png(name.into(), vec![byte]);
         assert_eq!(fingerprint(&[], "a"), None);
         assert_eq!(fingerprint(&[pixels("a-popup-1", 1)], "a"), None);
         let before = fingerprint(&[pixels("a", 1)], "a");

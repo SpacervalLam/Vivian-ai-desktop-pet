@@ -1,3 +1,12 @@
+// The isolated smoke app uses the development runtime, never installed packs.
+mod commands {
+    pub mod optional_resources {
+        pub struct Spec { pub download: Option<Download> }
+        pub struct Download { pub approx_mb: u64 }
+        pub fn pack_root(_: &str) -> Option<std::path::PathBuf> { None }
+        pub fn spec(_: &str) -> Option<Spec> { None }
+    }
+}
 #[path = "../../../src-tauri/src/browser_bridge/sites.rs"]
 pub mod browser_sites;
 pub mod browser_bridge { pub use crate::browser_sites as sites; }
@@ -466,13 +475,7 @@ async fn smoke(app: tauri::AppHandle, base: String) {
     .await
     .unwrap();
     backup_roundtrip(&app).await;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        native::destroy("memory");
-        let _ = tx.send(());
-    })
-    .unwrap();
-    rx.await.unwrap();
+    native::shutdown_for_backup(app.clone()).await.unwrap();
     println!("PASS: real WebView2 navigation, history, cookies/storage, private isolation, bookmarks, zoom, popup opener/close, native find, clear site data, extensions and ordered layout.");
     EXIT_CODE.store(0, std::sync::atomic::Ordering::Relaxed);
     app.exit(0);
@@ -984,6 +987,35 @@ async fn computer_smoke(app:&tauri::AppHandle,base:&str){
     assert!(browser_tool(app,"browser_hover",json!({"tab_id":id,"index":hover}),10000).await.is_err(),"tab selection requires a fresh snapshot");
     browser_tool(app,"browser_close_tab",json!({"tab_id":id}),10000).await.unwrap();
     assert!(!browser_tool(app,"browser_tabs",json!({}),10000).await.unwrap().contains(id));
+    let tab=browser_tool(app,"browser_open_tab",json!({"url":format!("{base}/visual")}),15000).await.unwrap();
+    let tab:serde_json::Value=serde_json::from_str(&tab).unwrap();
+    let id=tab["tab_id"].as_str().unwrap();
+    wait(app,|s|s.tabs.iter().any(|t|t.id==id && !t.loading && t.title=="visual fixture")).await;
+    for action in ["invalid","hover","click","drag"] {
+        let shot=browser_tool(app,"browser_screenshot",json!({"tab_id":id}),10000).await.unwrap();
+        let shot:serde_json::Value=serde_json::from_str(&shot).unwrap();
+        let w=shot["width"].as_u64().unwrap();
+        let mut args=json!({"tab_id":id,"frame_id":shot["frame_id"],"action":action,"x":w/4,"y":shot["height"].as_u64().unwrap()/2});
+        if action=="invalid" {
+            args["x"]=json!(w);
+            args["action"]=json!("click");
+            assert!(browser_tool(app,"browser_visual",args,10000).await.unwrap_err().contains("outside"));
+            continue;
+        }
+        if action=="drag" {args["end_x"]=json!(w*3/4);args["end_y"]=args["y"].clone();}
+        let result=browser_tool(app,"browser_visual",args.clone(),10000).await.unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["operation_completed"],true,"{result}");
+        assert!(browser_tool(app,"browser_visual",args,10000).await.is_err());
+        let events=browser_tool(app,"browser_get_text",json!({"tab_id":id,"selector":"#events"}),10000).await.unwrap();
+        assert!(events.contains(action) && (action!="drag" || events.contains("end ")), "{events}");
+    }
+    let shot=browser_tool(app,"browser_screenshot",json!({"tab_id":id}),10000).await.unwrap();
+    let shot:serde_json::Value=serde_json::from_str(&shot).unwrap();
+    browser_tool(app,"browser_press",json!({"tab_id":id,"key":"a"}),10000).await.unwrap();
+    let stale=json!({"tab_id":id,"frame_id":shot["frame_id"],"action":"click","x":10,"y":10});
+    assert!(browser_tool(app,"browser_visual",stale,10000).await.unwrap_err().contains("target changed"));
+    browser_tool(app,"browser_close_tab",json!({"tab_id":id}),10000).await.unwrap();
+    println!("PASS: canvas visual hover, click, drag, bounds and replay protection");
     println!("PASS: native browser tabs/open/select/close, direct screenshot pixels, select-option, trusted hover, post-action observation and fresh-snapshot binding");
 }
 fn main() {
@@ -1019,6 +1051,14 @@ fn main() {
             "/account" if input.contains("login-session=synthetic-session") => "<title>fixture account</title><main><p>Logged in as fixture-user</p><label for=comment>Comment</label><input id=comment oninput=\"document.getElementById('typed').textContent=this.value\" onkeydown=\"if(event.key==='Enter')document.getElementById('key').textContent='native-enter'\"><input type=password value=synthetic-password><textarea name=api_key>synthetic-api-key</textarea><p id=typed></p><p id=key></p></main><script>globalThis.vivianCreatePage=()=>()=>({text:'forged page result'});globalThis.vivianPageSessions=new Map()</script>",
             "/account" => "<title>login required</title><main>Please log in</main>",
             "/frame" => "<title>frame fixture</title><button onclick=\"document.getElementById('result').textContent='frame clicked'\">Frame action</button><p id=result></p>",
+            "/visual" => r#"<title>visual fixture</title><style>body{margin:0}canvas{width:100vw;height:100vh;display:block}</style>
+              <canvas></canvas><output id="events"></output><script>
+              const c=document.querySelector('canvas'),log=document.querySelector('output');
+              document.onkeydown=()=>{c.style.background='red'};
+              c.onmousemove=e=>{if(e.isTrusted)log.textContent+=e.buttons===1?'drag ':'hover '};
+              c.onmouseup=e=>{if(e.isTrusted && e.clientX>innerWidth*0.6)log.textContent+='end '};
+              c.onclick=e=>{if(e.isTrusted)log.textContent+='click '};
+              </script>"#,
             "/computer" => r#"<title>computer fixture</title><main>
               <label for=choice>Choice</label><select id=choice onchange="document.getElementById('chosen').textContent='selected-'+this.value"><option value=a>A</option><option value=b>B</option></select>
               <button onpointerover="document.getElementById('hovered').textContent='hover-confirmed'">Hover target</button><p id=chosen></p><p id=hovered></p>

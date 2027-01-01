@@ -212,6 +212,26 @@ impl MemoryFilter {
         final_weight.clamp(0.0, 1.0)
     }
 
+    /// 融合检索相关性分数与时效权重的综合排序分。
+    ///
+    /// 当记忆带有检索管线写入的相关性分（`temporal_adjusted_score` / `fused_score` /
+    /// `combined_score`）时，以相关性为主导、时效权重仅作温和调制 `score * (0.45 + 0.55 * w)`，
+    /// 避免纯时间权重推翻混合检索与五因子重排的排序结果；无检索分时退回纯 `calculate_memory_weight`。
+    pub fn calculate_retrieval_rank(memory: &MemoryItem) -> f64 {
+        let time_weight = Self::calculate_memory_weight(memory);
+        let retrieval_score = memory
+            .metadata
+            .get("temporal_adjusted_score")
+            .or_else(|| memory.metadata.get("fused_score"))
+            .or_else(|| memory.metadata.get("combined_score"))
+            .and_then(|v| v.as_f64())
+            .filter(|s| s.is_finite() && *s > 0.0);
+        match retrieval_score {
+            Some(score) => score * (0.45 + 0.55 * time_weight),
+            None => time_weight,
+        }
+    }
+
     /// 新会话时仅保留偏好/身份类且重要性 ≥ 0.7 的记忆。
     ///
     /// 例外：作者亲写的自我肌理不适用 0.7 门槛。该门槛是为「关于用户的事实」
@@ -278,17 +298,18 @@ impl MemoryFilter {
             return Self::relaxed_strict_filter(&memories, k);
         }
 
-        let mut scored: Vec<(MemoryItem, f64)> = memories
+        let mut scored: Vec<(MemoryItem, f64, f64)> = memories
             .into_iter()
             .map(|m| {
                 let w = Self::calculate_memory_weight(&m);
-                (m, w)
+                let rank = Self::calculate_retrieval_rank(&m);
+                (m, w, rank)
             })
-            .filter(|(_, w)| *w > MIN_MEMORY_WEIGHT)
+            .filter(|(_, w, _)| *w > MIN_MEMORY_WEIGHT)
             .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(k);
-        scored
+        scored.into_iter().map(|(m, w, _)| (m, w)).collect()
     }
 
     /// 放松阶梯各阶谓词（累积：stage N 允许 stage N-1 的全部 + 本阶新放宽条件）。
@@ -425,5 +446,25 @@ mod tests {
     fn short_term_dialogue_not_promoted_by_type() {
         let dialogue = seed_item("short_term", vec!["short_term", "user", "dialogue_turn"], 0.3);
         assert!(!MemoryFilter::is_tagged_long_term(&dialogue));
+    }
+
+    #[test]
+    fn retrieval_rank_preserves_high_relevance_over_fresh_noise() {
+        let now = current_timestamp();
+        let mut relevant_old = seed_item("preference", vec!["preference"], 0.8);
+        relevant_old.id = "relevant_old".into();
+        relevant_old.timestamp = now - 30.0 * 86400.0;
+        relevant_old.metadata = serde_json::json!({"fused_score": 0.92});
+
+        let mut fresh_weak = seed_item("preference", vec!["preference"], 0.8);
+        fresh_weak.id = "fresh_weak".into();
+        fresh_weak.timestamp = now;
+        fresh_weak.metadata = serde_json::json!({"fused_score": 0.25});
+
+        assert!(
+            MemoryFilter::calculate_retrieval_rank(&relevant_old)
+                > MemoryFilter::calculate_retrieval_rank(&fresh_weak),
+            "高相关性旧记忆不应被低相关性新记忆挤掉"
+        );
     }
 }

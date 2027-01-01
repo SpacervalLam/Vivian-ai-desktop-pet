@@ -9,6 +9,7 @@ use serde_json::json;
 use tauri::{Emitter, Manager, State};
 
 use crate::commands::chat_stream_policy as stream_policy;
+use crate::utils::text_file::{classify_file_extension, read_text_with_encoding_detection};
 use crate::error::VivianResult;
 use crate::memory::types::MemoryType;
 use crate::resilience::classify_llm_error_from_str;
@@ -46,14 +47,7 @@ impl From<&crate::resilience::LlmErrorKind> for stream_policy::ErrorKind {
     }
 }
 
-pub(crate) fn emit_channel_activity(app: &tauri::AppHandle, character_id: &str, channel: &str) {
-    if matches!(channel, "wechat" | "direct" | "broadcast") {
-        let _ = app.emit(
-            "chat:channel_activity",
-            json!({ "character_id": character_id, "channel": channel }),
-        );
-    }
-}
+use crate::chat_delivery::emit_channel_activity;
 
 /// 记录一条 chat 链路的旁观记忆，元数据骨架见 [`crate::memory::observer`]。
 async fn record_bystander_turn(
@@ -84,6 +78,8 @@ async fn record_bystander_turn(
     .await;
 }
 
+use crate::brain::user_turn::{begin, cancel_close, finish_conversation_round, ingest_user_content};
+
 /// 等待角色 `think_lock` 的上限。
 ///
 /// 正常排队只需要等待「前一个请求的 think 时长」（典型 3–30s，含工具调用可能更久）。
@@ -91,89 +87,6 @@ async fn record_bystander_turn(
 /// 并回一个终态事件**：无超时的 `lock().await` 会让本次请求永久挂起，既不回包也不报错，
 /// 前端会一直停在「思考中」，而且之后所有消息都会被静默吞掉。
 const THINK_LOCK_WAIT: Duration = Duration::from_secs(90);
-
-/// 会话关闭时触发 Episode 封包，让经历边界对齐会话边界
-///
-/// 从 Conversation 提取 topic/timestamps/memory_ids，调 EpisodeStore::seal_episode。
-/// 若 EpisodeStore 未初始化或会话无记忆，静默跳过。
-fn seal_episode_on_close(
-    brain: &crate::brain::Brain,
-    conv: &crate::conversation::Conversation,
-) {
-    let Some(ep_store) = brain.memory.episode_store() else {
-        return;
-    };
-    let memory_ids = crate::conversation::CONVERSATION_MANAGER.get_session_memory_ids(&conv.id);
-    if memory_ids.is_empty() && conv.rounds == 0 {
-        return;
-    }
-    // timestamps 至少包含会话起止时间，importances 用默认值
-    let timestamps = vec![conv.created_at, conv.last_active_at];
-    let importances = vec![0.5];
-    let topic = if conv.topic.is_empty()
-        || conv.topic == "(无话题)"
-        || conv.topic == crate::conversation::manager::TOPIC_PENDING
-    {
-        None
-    } else {
-        Some(conv.topic.clone())
-    };
-    let episode = ep_store.seal_episode(
-        memory_ids,
-        &timestamps,
-        &importances,
-        topic,
-        None,
-        &[],
-    );
-    tracing::debug!(
-        "[Episode] 会话 {} 封包为 Episode {}",
-        conv.id,
-        episode.episode_id
-    );
-
-    // 会话关闭时清空工作记忆：本会话的临时想法已封包为 Episode，
-    // 不应残留到下一会话的 prompt 中污染上下文。
-    brain.mind.clear_working_memory();
-}
-
-// At most one optional close judgment per character; new input cancels the old one.
-static CLOSE_JOBS: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>> =
-    once_cell::sync::Lazy::new(Default::default);
-fn cancel_close(character: &str) {
-    if let Some(job) = CLOSE_JOBS.lock().remove(character) { job.abort(); }
-}
-fn schedule_close(state: &AppState, brain: crate::brain::Brain, lock: Arc<tokio::sync::Mutex<()>>,
-    character: &str, message: &str, reply: &str) {
-    let Some(conv) = crate::conversation::CONVERSATION_MANAGER.get("user", character).filter(|c| c.is_alive()) else { return; };
-    let router = state.model_router.read().as_ref().map(|router| Arc::new(router.clone()));
-    let history: Vec<String> = brain.dialogue.get_history().iter().rev().take(6)
-        .map(|m| m.content.clone()).collect::<Vec<_>>().into_iter().rev().collect();
-    let message = message.to_owned(); let reply = reply.to_owned();
-    let priority = state.session_coordinator.background_priority();
-    let input_revision = priority.revision();
-    let mut jobs = CLOSE_JOBS.lock();
-    if let Some(old) = jobs.remove(character) { old.abort(); }
-    let job = tokio::spawn(async move {
-        let judge = crate::dialogue::intent_judge::IntentJudge::new(router);
-        let reason = if let Some(reason) = judge.judge_close_reason(&message, &history).await { Some(reason) }
-            else { judge.judge_close_reason(&reply, &history).await };
-        let Some(reason) = reason else { return; };
-        // The generation lock protects presence and working-memory side effects too.
-        let closed = {
-            let Ok(_guard) = lock.try_lock() else { return; };
-            if priority.revision() != input_revision { return; }
-            let Some(closed) = crate::conversation::CONVERSATION_MANAGER.close_if_current(&conv.id, conv.user_turn_revision, reason) else { return; };
-            seal_episode_on_close(&brain, &closed);
-            if matches!(reason, crate::conversation::CloseReason::Interrupted | crate::conversation::CloseReason::GoodBye) {
-                let _ = brain.presence.transition(crate::presence::PresenceState::Busy, crate::presence::PresenceChangeReason::UserLeft);
-            }
-            closed
-        };
-        maybe_mark_open_loop(&closed, &brain).await;
-    });
-    jobs.insert(character.into(), job);
-}
 
 /// 校验主 LLM API 是否已配置
 ///
@@ -252,48 +165,26 @@ pub async fn send_message(
             return Err("THINK_LOCK_TIMEOUT".to_string());
         }
     };
+    state.ensure_current_character(&instance)?;
     state.reset_generation_cancel(&char_id);
 
     let _route_fallback_guard = state.enter_route_fallback_scope(&char_id);
 
     // ── 会话生命周期：获取或创建 User↔Agent 会话 ──
-    let conv = crate::conversation::CONVERSATION_MANAGER
-        .start_or_continue("user", &char_id, &message)
-        .unwrap_or_else(|| {
-            crate::conversation::CONVERSATION_MANAGER.force_new_session("user", &char_id, &message)
-        });
-    crate::conversation::CONVERSATION_MANAGER.touch_user_message(&char_id);
-    crate::conversation::CONVERSATION_MANAGER.set_user_channel(&char_id, "wechat");
-    brain.presence.record_user_interaction();
-    let _session_guard = state.session_coordinator.enter_user_turn(
-        &char_id,
-        &conv.id,
-        &brain.memory,
-        &brain.dialogue,
-    );
+    let channel_guard = state.session_coordinator.enter_channel(&brain.dialogue, "wechat");
+    let (conv, _session_guard) = begin(&state, &brain, &char_id, "wechat", &message);
     pending_input.admitted();
 
     // ── World Model：从用户消息抽取预期回归时间 ──
     brain.world_state.ingest_dialogue(&message);
     // 获取焦点租约：think 期间屏蔽其他角色的主动打断
-    let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&char_id);
+    let _focus_lease = crate::proactive::focus::FOCUS.acquire(&char_id);
     let result: VivianResult<AiResponse> = brain.think(&message, false).await;
     drop(_focus_lease);
     drop(_route_fallback_guard);
 
-    // ── 会话生命周期：think 完成后更新会话状态 + 意图判断 close 检测 ──
-    {
-        let response_mode = result.as_ref().ok().map(|r| r.response_mode.clone()).unwrap_or_else(|| "speak".to_string());
-        let reply_text = result.as_ref().ok().map(|r| r.text.clone()).unwrap_or_default();
-        let mode = crate::conversation::ResponseMode::from_str(&response_mode);
-        let _ = crate::conversation::CONVERSATION_MANAGER.update_after_round(
-            &conv.id,
-            mode,
-            if mode.needs_speech() { Some(&reply_text) } else { None },
-            &message,
-        );
-        schedule_close(&state, brain.clone(), instance.think_lock.clone(), &char_id, &message, &reply_text);
-    }
+    finish_conversation_round(&state, &brain, instance.think_lock.clone(), &char_id, &conv.id, &message, &result);
+    drop(channel_guard);
     drop(_session_guard);
 
     drop(_brain_guard);
@@ -389,10 +280,10 @@ pub async fn send_message_stream(
         }
     }
     crate::voice_diagnostics::scope_chat(stream_id.clone(),
-        send_message_stream_impl(state.inner(), message, stream_id, character_id, channel, whisper, file_metadata, app, None)).await.map(|_| ())
+        send_message_stream_impl(state.inner(), message, stream_id, character_id, channel, whisper, file_metadata, app, None, None)).await.map(|_| ())
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct SpokenReply {
     pub character_id: String,
     pub reply: String,
@@ -432,12 +323,72 @@ fn present_listeners(state: &AppState) -> Vec<String> {
     ids
 }
 
-async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str, visual_evidence: Option<&str>, utterance_id: &str, plain_text: bool) -> crate::spoken_turn::Plan {
+use crate::pipeline::steps::fast_semantic_step::{SpokenAnalysis, SpeakerQuery};
+use crate::emotion::FastSemanticAnalyzer;
+
+struct PreviousDiscussion {
+    analyzer: std::sync::Weak<FastSemanticAnalyzer>,
+    speakers: Vec<String>,
+    questioner: Option<usize>,
+    ready: tokio::sync::oneshot::Receiver<Vec<Vec<f32>>>,
+    created: std::time::Instant,
+}
+
+// One public room, one subsequent turn. Never retain reply text here. The
+// revision also prevents an interrupted response from replacing a newer one.
+static LAST_DISCUSSION: parking_lot::Mutex<(u64, Option<PreviousDiscussion>)> =
+    parking_lot::Mutex::new((0, None));
+
+pub(crate) fn clear_spoken_turn_state() {
+    let mut slot = LAST_DISCUSSION.lock();
+    slot.0 = slot.0.wrapping_add(1);
+    slot.1 = None;
+    crate::spoken_turn::clear_desktop_speech();
+}
+
+impl PreviousDiscussion {
+    fn prepare(replies: &[SpokenReply], analyzer: &Arc<FastSemanticAnalyzer>) -> Self {
+        let speakers = replies.iter().map(|r| r.character_id.clone()).collect();
+        let mut asking = replies.iter().enumerate().filter(|(_, r)| r.reply.trim_end().ends_with(['?', '？']));
+        let questioner = asking.next().map(|(i, _)| i).filter(|_| asking.next().is_none());
+        let texts: Vec<String> = replies.iter().map(|r| r.reply.chars().take(512).collect()).collect();
+        let (send, ready) = tokio::sync::oneshot::channel();
+        let worker = analyzer.clone();
+        tokio::task::spawn_blocking(move || {
+            if !send.is_closed() {
+                if let Some(vectors) = worker.embed_public_replies(&texts) { let _ = send.send(vectors); }
+            }
+        });
+        Self { analyzer: Arc::downgrade(analyzer), speakers, questioner, ready, created: std::time::Instant::now() }
+    }
+
+    async fn select(self, message: &str, query: SpeakerQuery) -> Option<String> {
+        if crate::spoken_turn::short_answer(message) {
+            return self.questioner.map(|i| self.speakers[i].clone());
+        }
+        // Count room preparation against the same deadline. Timing out only
+        // drops the vector receiver, never the shared perception job.
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout_at(query.started + query.budget,
+            async { tokio::try_join!(self.ready, query.vector) }).await;
+        tracing::info!(budget_ms = query.budget.as_millis() as u64,
+            wait_ms = started.elapsed().as_millis() as u64, timeout = outcome.is_err(),
+            ready = matches!(&outcome, Ok(Ok(_))), "[SpokenTurn] follow-up vectors");
+        let (vectors, input) = outcome.ok()?.ok()?;
+        let scores = vectors.iter().map(|v| crate::memory::cosine_similarity(v, &input)).collect::<Vec<_>>();
+        let index = crate::spoken_turn::topic_winner(&scores)?;
+        tracing::info!(speaker = %self.speakers[index], score = scores[index], "[SpokenTurn] semantic follow-up");
+        Some(self.speakers[index].clone())
+    }
+}
+
+async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str, visual_evidence: Option<&str>, utterance_id: &str,
+    previous: Option<PreviousDiscussion>, query: Option<SpeakerQuery>) -> crate::spoken_turn::Plan {
     use crate::providers::base::{LLMRequest, ProviderCallOptions, RequestBudget};
     use crate::spoken_turn::Plan;
     use crate::types::response::ChatMessage;
 
-    let (roster, room): (Vec<_>, Vec<_>) = {
+    let (mut roster, room): (Vec<_>, Vec<_>) = {
         let characters = state.characters.read();
         let mut roster = Vec::new();
         let mut room = Vec::new();
@@ -448,25 +399,81 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
         }
         (roster, room)
     };
-    if plain_text {
-        if let Some(plan) = Plan::joint_greeting(message, listeners).or_else(|| Plan::direct_chat(message, &roster)) {
-            tracing::info!(utterance_id, ?listeners, "[SpokenTurn] direct chat");
+    let latest = room.iter().filter_map(|brain| {
+        brain.dialogue.last_public_speaker().map(|(time, speaker)| (time, speaker, brain))
+    }).max_by_key(|(time, _, _)| *time);
+    let now_ms = chrono::Local::now().timestamp_millis();
+    let desktop_latest = crate::spoken_turn::latest_desktop_speech(
+        listeners, now_ms, crate::spoken_turn::DESKTOP_SPEECH_FRESHNESS_MS,
+    );
+    let (previous_speaker_owned, previous_ts_ms, recent_bubble) =
+        crate::spoken_turn::latest_room_speaker(
+            latest.as_ref().map(|(time, speaker, _)| (*time, speaker.clone())),
+            desktop_latest,
+        );
+    let previous_speaker = previous_speaker_owned.as_deref();
+    let has_active_host_task = room.iter().any(|brain| {
+        brain.chat_chain.as_ref().and_then(|chain| chain.public_task_summary()).is_some()
+    });
+    let fresh_previous = crate::spoken_turn::fresh_followup_speaker(
+        previous_speaker, previous_ts_ms, now_ms, has_active_host_task,
+    );
+    use crate::spoken_turn::LocalRoute;
+    let (is_divide, prefer_other_on_fallback) = match Plan::local_route(message, &roster, listeners, fresh_previous) {
+        LocalRoute::Fixed(plan) => {
+            tracing::info!(utterance_id, ?fresh_previous, "[SpokenTurn] local fixed");
             return plan;
         }
-    }
-    let Some(router) = state.model_router.read().clone() else {
-        tracing::warn!(utterance_id, ?listeners, reason = "no_router", "[SpokenTurn] assignment fallback");
-        return Plan::fallback(listeners, None);
+        LocalRoute::FollowUp => {
+            let matched = match (previous, query) {
+                (Some(turn), Some(job))
+                    if recent_bubble.is_none()
+                        && fresh_previous.is_some_and(|id| turn.speakers.iter().any(|s| s == id)) =>
+                    turn.select(message, job).await,
+                _ => None,
+            };
+            let target = matched.as_deref().or(fresh_previous);
+            tracing::info!(
+                utterance_id,
+                ?target,
+                bubble_speaker = recent_bubble.as_ref().map(|b| b.character_id.as_str()),
+                "[SpokenTurn] local follow-up"
+            );
+            return Plan::fallback(listeners, target);
+        }
+        LocalRoute::ResolveSpeaker { prefer_other_on_fallback } => (false, prefer_other_on_fallback),
+        LocalRoute::Divide => (true, false),
     };
-    let history = room.iter().map(|brain| {
-        brain.dialogue.get_history_filtered_by_channel(Some("broadcast"))
-    }).max_by_key(|history| history.iter().rev()
-        .find(|entry| entry.role == "assistant" && entry.tool_calls.is_none())
-        .and_then(|entry| entry.timestamp.as_ref().map(|time| time.timestamp_millis())))
-        .unwrap_or_default();
+    let remote_fallback = || {
+        if is_divide {
+            Plan::clarify(listeners, previous_speaker)
+        } else if prefer_other_on_fallback {
+            Plan::fallback_other(listeners, previous_speaker)
+        } else {
+            Plan::fallback(listeners, fresh_previous)
+        }
+    };
+    let Some(router) = state.model_router.read().clone() else {
+        tracing::warn!(utterance_id, ?listeners, is_divide, reason = "no_router", "[SpokenTurn] assignment fallback");
+        return remote_fallback();
+    };
+    {
+        let characters = state.characters.read();
+        for entry in &mut roster {
+            let Some(id) = entry["id"].as_str() else { continue; };
+            let Some(pet) = characters.get(id) else { continue; };
+            if let Ok(appearance) = pet.brain.persona.get_section_definition("appearance") {
+                let compact = crate::utils::truncate_chars(appearance.trim(), 120);
+                if !compact.is_empty() {
+                    entry["appearance"] = json!(compact);
+                }
+            }
+        }
+    }
+    let history = latest.as_ref().map(|(_, _, brain)| *brain).or_else(|| room.first())
+        .map(|brain| brain.dialogue.get_history_filtered_by_channel(Some("broadcast"))).unwrap_or_default();
     let speaker = |entry: &ChatMessage| entry.meta.as_ref().and_then(|meta| meta.communication.as_ref())
         .and_then(|meta| meta.speaker.clone());
-    let previous_speaker = history.iter().rev().find(|entry| entry.role == "assistant" && entry.tool_calls.is_none()).and_then(speaker);
     let mut history: Vec<_> = history.iter().rev()
         .filter(|entry| matches!(entry.role.as_str(), "user" | "assistant") && entry.tool_calls.is_none())
         .take(6).map(|entry| json!({
@@ -475,6 +482,14 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
             "text":crate::utils::truncate_chars(&entry.content, 480),
         })).collect();
     history.reverse();
+    if let Some(bubble) = &recent_bubble {
+        history.push(json!({
+            "role": "assistant",
+            "speaker": bubble.character_id,
+            "text": bubble.text,
+            "source": "desktop_bubble",
+        }));
+    }
     let host_tasks: Vec<_> = room.iter().filter_map(|brain| {
         let chain = brain.chat_chain.as_ref()?;
         Some(json!({"actor":brain.char_id,"task":chain.public_task_summary()?}))
@@ -506,18 +521,18 @@ async fn plan_spoken_turn(state: &AppState, listeners: &[String], message: &str,
         .and_then(|response| response.map_err(|_| "provider_error"))
         .and_then(|text| crate::brain::json_parser::JsonParser::parse_single(&text).map_err(|_| "invalid_json"))
         .and_then(|value| {
-            let plan = Plan::from_judgment(&value, listeners, previous_speaker.as_deref())
+            let plan = Plan::from_judgment(&value, listeners, previous_speaker)
                 .ok_or("invalid_plan")?;
             // Keep task text and conversation content out of routing diagnostics.
             let actors: Vec<_> = value["assignments"].as_array().into_iter().flatten()
                 .map(|assignment| assignment["actor"].as_str()).collect();
-            tracing::info!(utterance_id, ?listeners, ?previous_speaker, mode = %value["mode"],
+            tracing::info!(utterance_id, ?listeners, ?previous_speaker, is_divide, mode = %value["mode"],
                 speakers = %value["speakers"], ?actors, "[SpokenTurn] model judgment");
             Ok(plan)
         });
     plan.unwrap_or_else(|reason| {
-        tracing::warn!(utterance_id, ?listeners, ?previous_speaker, reason, "[SpokenTurn] assignment fallback");
-        Plan::fallback(listeners, previous_speaker.as_deref())
+        tracing::warn!(utterance_id, ?listeners, ?previous_speaker, is_divide, reason, "[SpokenTurn] assignment fallback");
+        remote_fallback()
     })
 }
 
@@ -551,6 +566,22 @@ pub(crate) async fn send_spoken_turn(
     let received_ms = crate::voice_diagnostics::now_ms();
     let listeners = present_listeners(state);
     if listeners.is_empty() { return Err("当前没有在场角色，可以通过微信留言".into()); }
+    use crate::pipeline::steps::fast_semantic_step::SPOKEN_ANALYSIS;
+    let started = std::time::Instant::now();
+    let plain_text = file_metadata.is_none() && visual_evidence.is_none();
+    // Never speculate across different embedding configurations or send to extra providers.
+    let shared = (plain_text || listeners.len() > 1).then(|| {
+        let characters = state.characters.read();
+        let shared = characters.get(&listeners[0])?.brain.fast_semantic.clone()?;
+        for id in &listeners[1..] {
+            if !Arc::ptr_eq(&shared, characters.get(id)?.brain.fast_semantic.as_ref()?) {
+                return None;
+            }
+        }
+        Some(shared)
+    }).flatten();
+    let (analysis, query) = shared.as_ref().filter(|_| plain_text)
+        .and_then(|a| SpokenAnalysis::start(a.clone(), &message)).unzip();
     if visual_evidence.is_none() {
         for id in &listeners {
             emit_channel_activity(app, id, "broadcast");
@@ -563,22 +594,24 @@ pub(crate) async fn send_spoken_turn(
     for id in &listeners {
         let _ = app.emit("chat:user_message", json!({"content":message,"timestamp":timestamp_text,"character_id":id,"channel":"broadcast"}));
     }
-    use crate::pipeline::steps::fast_semantic_step::{SpokenAnalysis, SPOKEN_ANALYSIS};
-    let started = std::time::Instant::now();
-    let plain_text = file_metadata.is_none() && visual_evidence.is_none();
-    // Never speculate across different embedding configurations or send to extra providers.
-    let analysis = plain_text.then(|| {
-        let characters = state.characters.read();
-        let shared = characters.get(&listeners[0])?.brain.fast_semantic.clone()?;
-        for id in &listeners[1..] {
-            if !Arc::ptr_eq(&shared, characters.get(id)?.brain.fast_semantic.as_ref()?) {
-                return None;
-            }
-        }
-        Some(shared)
-    }).flatten().and_then(|shared| SpokenAnalysis::start(shared, &message));
+    let (revision, previous) = {
+        let mut slot = LAST_DISCUSSION.lock();
+        slot.0 = slot.0.wrapping_add(1);
+        (slot.0, slot.1.take())
+    };
+    let previous = previous.filter(|p| p.created.elapsed() < Duration::from_secs(300)
+        && p.speakers.iter().all(|id| listeners.contains(id))
+        && shared.as_ref().is_some_and(|a| p.analyzer.ptr_eq(&Arc::downgrade(a))));
     crate::desktop_guide::dismiss(app, None);
-    let plan = plan_spoken_turn(state, &listeners, &message, visual_evidence, &user_id, plain_text).await;
+    let plan = plan_spoken_turn(state, &listeners, &message, visual_evidence, &user_id, previous, query).await;
+    let is_clarify_or_guide = matches!(
+        &plan,
+        crate::spoken_turn::Plan::Assigned(items)
+            if items.iter().any(|(_, role)| matches!(
+                role,
+                crate::spoken_turn::Role::Clarify { .. } | crate::spoken_turn::Role::Guide { .. }
+            ))
+    );
     tracing::info!(utterance_id = user_id, responders = ?listeners.iter().filter(|id| plan.responds(id)).collect::<Vec<_>>(),
         assignment_ms = started.elapsed().as_millis() as u64, semantic_started = analysis.is_some(),
         conversation = matches!(plan, crate::spoken_turn::Plan::Conversation { .. }), "[SpokenTurn] dispatched");
@@ -600,11 +633,15 @@ pub(crate) async fn send_spoken_turn(
         async move {
             let sid = context.reply_id.clone();
             let user_id = context.user_id.clone();
+            let generation = match state.generations.queue(&id, &sid) {
+                Ok(generation) => generation,
+                Err(error) => return (sid, Err(error)),
+            };
             let _ = app.emit("chat:start", json!({"message":message,"stream_id":sid,"character_id":id,"channel":"broadcast","source":"spoken"}));
             tracing::info!(utterance_id = %user_id, stream_id = %sid, character = %id, "[SpokenTurn] response started");
             let response = crate::spoken_turn::CURRENT.scope(context,
                 crate::voice_diagnostics::scope_chat_since(sid.clone(), received_ms, Box::pin(send_message_stream_impl(
-                    state, message.clone(), sid.clone(), Some(id.clone()), Some("broadcast".into()), None, metadata.clone(), app.clone(), visual_evidence)))
+                    state, message.clone(), sid.clone(), Some(id.clone()), Some("broadcast".into()), None, metadata.clone(), app.clone(), visual_evidence, Some(generation))))
             );
             let result = if guiding {
                 crate::desktop_native::GUIDE_TURN.scope((), response).await
@@ -642,7 +679,7 @@ pub(crate) async fn send_spoken_turn(
                                 .map(|time| time.with_timezone(&chrono::Local));
                             heard.meta = Some(crate::messages::MessageMeta::assistant().with_channel("broadcast"));
                             let mut metadata = json!({
-                                "utterance_id":source.id,"channel":"broadcast","speaker":speaker,"listener":"all",
+                                "utterance_id":source.id,"channel":"broadcast","venue":"broadcast","speaker":speaker,"listener":"all",
                                 "perspective":"observer","knowledge_source":"broadcast",
                             });
                             if let Some(sticker) = source.metadata.get("sticker") { metadata["sticker"] = sticker.clone(); }
@@ -658,7 +695,491 @@ pub(crate) async fn send_spoken_turn(
         }
     }
     if replies.is_empty() { return Err(last_error.unwrap_or_else(|| "本轮未能生成回复，请重试".into())); }
+
+    // 沉默在场同伴持续收听：把刚听到的公开回合同步进其工作记忆并温和触发内心想法更新，
+    // 即使本轮不插嘴，大脑也实时掌握房间里刚刚聊过什么。
+    let silent_listeners: Vec<String> = listeners
+        .iter()
+        .filter(|id| !replies.iter().any(|r| &r.character_id == *id))
+        .cloned()
+        .collect();
+    if !silent_listeners.is_empty() {
+        let display_names = character_display_names(state);
+        let user_snippet = crate::utils::truncate_chars(message.trim(), 24);
+        for listener_id in &silent_listeners {
+            if let Ok(character) = state.get_character(Some(listener_id)) {
+                for reply in &replies {
+                    let speaker_name = display_names
+                        .get(&reply.character_id)
+                        .map(String::as_str)
+                        .unwrap_or(&reply.character_id);
+                    let reply_snippet = crate::utils::truncate_chars(reply.reply.trim(), 28);
+                    let note = format!(
+                        "用户→{speaker_name}: {user_snippet} / {speaker_name}: {reply_snippet}"
+                    );
+                    character.brain.mind.push_working_memory(
+                        note,
+                        crate::mind::WorkingMemorySource::PeerMessage,
+                    );
+                    let _ = app.emit(
+                        "presence:overheard",
+                        json!({
+                            "speaker_id": &reply.character_id,
+                            "listener_id": listener_id,
+                        }),
+                    );
+                }
+                character.brain.mind.queue_routine_thought(false);
+            }
+        }
+    }
+
+    if let Some(analyzer) = shared.as_ref().filter(|_| replies.len() > 1) {
+        let discussion = PreviousDiscussion::prepare(&replies, analyzer);
+        let mut slot = LAST_DISCUSSION.lock();
+        if slot.0 == revision { slot.1 = Some(discussion); }
+    }
+
+    let is_closing_turn = crate::conversation::evaluator::has_clear_closing_cue(&message)
+        || replies
+            .iter()
+            .any(|r| crate::conversation::evaluator::has_clear_closing_cue(&r.reply));
+    // 先释放前景优先权，再启动后台旁观评估任务，防止 spawned 任务在当前帧尚未退出前被误判为前景抢占。
+    drop(_foreground);
+    if stream_policy::room_interjection_eligible(
+        replies.len(),
+        silent_listeners.len(),
+        is_clarify_or_guide,
+        is_closing_turn,
+    ) {
+        spawn_room_bystander_interjection(
+            state.clone(),
+            app.clone(),
+            listeners.clone(),
+            silent_listeners,
+            replies[0].clone(),
+            message.trim().to_string(),
+            revision,
+            shared.clone(),
+        );
+    }
     Ok(replies)
+}
+
+fn spoken_revision_matches(expected: u64) -> bool {
+    LAST_DISCUSSION.lock().0 == expected
+}
+
+fn character_display_names(state: &AppState) -> std::collections::HashMap<String, String> {
+    state
+        .characters
+        .read()
+        .iter()
+        .map(|(id, inst)| (id.clone(), inst.name.clone()))
+        .collect()
+}
+
+fn format_recent_room_dialogue(
+    dialogue: &crate::dialogue::DialogueManager,
+    names: &std::collections::HashMap<String, String>,
+    skip_tail_pair: bool,
+) -> String {
+    let mut entries: Vec<_> = dialogue
+        .get_history_filtered_by_channel(Some("broadcast"))
+        .into_iter()
+        .filter(|entry| {
+            matches!(entry.role.as_str(), "user" | "assistant")
+                && entry.tool_calls.is_none()
+                && !entry.content.trim().is_empty()
+        })
+        .collect();
+    if skip_tail_pair {
+        if entries.last().is_some_and(|e| e.role == "assistant") {
+            entries.pop();
+        }
+        if entries.last().is_some_and(|e| e.role == "user") {
+            entries.pop();
+        }
+    }
+    let start = entries.len().saturating_sub(6);
+    entries[start..]
+        .iter()
+        .map(|entry| {
+            let speaker = if entry.role == "user" {
+                "User".to_string()
+            } else {
+                let raw = entry
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.communication.as_ref())
+                    .and_then(|comm| comm.speaker.as_deref())
+                    .unwrap_or("Assistant");
+                names
+                    .get(raw)
+                    .cloned()
+                    .unwrap_or_else(|| raw.to_string())
+            };
+            format!(
+                "[{}]: {}",
+                speaker,
+                crate::utils::truncate_chars(entry.content.trim(), 160)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 公开桌面房间旁观自主插话：
+/// 主回复者 A 说完后，对本轮沉默在场的其他桌宠（最多 3 位）并行评估是否值得插嘴，
+/// 经 `select_winner` 最多选出 1 位最高分胜者，等 A 的气泡/语音播完后再由胜者的大脑生成
+/// 并原子提交回房间对话流（同步镜像给所有在场桌宠并更新 `LAST_DISCUSSION` / `record_desktop_speech`）。
+#[allow(clippy::too_many_arguments)]
+fn spawn_room_bystander_interjection(
+    state: Arc<AppState>,
+    app: tauri::AppHandle,
+    room: Vec<String>,
+    silent_listeners: Vec<String>,
+    primary_reply: SpokenReply,
+    user_message: String,
+    expected_revision: u64,
+    shared_analyzer: Option<Arc<FastSemanticAnalyzer>>,
+) {
+    tokio::spawn(async move {
+        if !spoken_revision_matches(expected_revision) {
+            return;
+        }
+        let names = character_display_names(&state);
+        let speaker_name = names
+            .get(&primary_reply.character_id)
+            .cloned()
+            .unwrap_or_else(|| primary_reply.character_id.clone());
+        let candidates: Vec<_> = {
+            let chars = state.characters.read();
+            silent_listeners
+                .iter()
+                .take(3)
+                .filter_map(|id| {
+                    let inst = chars.get(id)?;
+                    Some((
+                        id.clone(),
+                        inst.name.clone(),
+                        inst.brain.clone(),
+                        inst.think_lock.clone(),
+                    ))
+                })
+                .collect()
+        };
+        let eligible: Vec<_> = candidates
+            .into_iter()
+            .filter(|(id, _, _, _)| crate::world::environment_agent::allows_interjection(&state, id))
+            .collect();
+        if eligible.is_empty() {
+            return;
+        }
+
+        // 并行评估所有候选旁观者，避免 3+ 角色串行等待。
+        let eval_futs = eligible.into_iter().map(|(id, name, brain, think_lock)| {
+            let user_msg = user_message.clone();
+            let agent_reply = primary_reply.reply.clone();
+            let speaker_name = speaker_name.clone();
+            let names = names.clone();
+            async move {
+                let mood = brain.psychology.compute_mood();
+                let battery = brain.mind.own_life.social_battery();
+                let mood_hint = format!(
+                    "主导情绪：{}，疲劳度：{:.0}，社交电量：{:.0}%",
+                    mood.primary_emotion.as_str(),
+                    mood.fatigue,
+                    battery * 100.0
+                );
+                let intimacy = brain.psychology.relationship().intimacy;
+                let hour = chrono::Local::now().hour();
+                let lang = brain.persona.get_language();
+                let system_prompt = brain.persona.build_style_prompt_ex(
+                    intimacy,
+                    hour,
+                    Some(mood.primary_emotion.as_str().to_string()),
+                    None,
+                );
+                let dialogue_history = format_recent_room_dialogue(&brain.dialogue, &names, true);
+                let pending = brain
+                    .proactive
+                    .evaluate_active_bystander_interjection(
+                        &user_msg,
+                        &agent_reply,
+                        &speaker_name,
+                        &mood_hint,
+                        &dialogue_history,
+                        &system_prompt,
+                        intimacy,
+                        &lang,
+                    )
+                    .await?;
+                let score = pending.score;
+                Some((id, score, (name, brain, think_lock, pending)))
+            }
+        });
+        let scored: Vec<_> = futures::future::join_all(eval_futs)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        if !spoken_revision_matches(expected_revision) {
+            return;
+        }
+        let Some((winner_id, _winner_score, (winner_name, winner_brain, winner_think_lock, mut pending))) =
+            crate::proactive::interjection::select_winner(scored)
+        else {
+            return;
+        };
+
+        // 基础延迟 2.5s（每 250ms 检查用户是否发了新消息或开始输入），让 A 的气泡先落稳。
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !spoken_revision_matches(expected_revision)
+                || !crate::world::environment_agent::allows_interjection(&state, &winner_id)
+            {
+                return;
+            }
+        }
+        // 等待主说话者 A 的 TTS 播完（最多再等 12 秒），避免重叠发声。
+        for _ in 0..48 {
+            if !state.playback_gate.is_playing() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !spoken_revision_matches(expected_revision)
+                || !crate::world::environment_agent::allows_interjection(&state, &winner_id)
+            {
+                return;
+            }
+        }
+
+        // 只在角色大脑空闲时生成，绝不抢占用户后续发言。
+        let Ok(_brain_guard) = winner_think_lock.try_lock() else {
+            return;
+        };
+        if !spoken_revision_matches(expected_revision)
+            || !crate::world::environment_agent::allows_interjection(&state, &winner_id)
+        {
+            return;
+        }
+        let Some(_interjection_turn) = state.session_coordinator.try_enter_proactive_turn(
+            &winner_id,
+            &winner_brain.memory,
+            &winner_brain.dialogue,
+        ) else {
+            return;
+        };
+
+        // 以 broadcast 渠道生成公开房间插话：保持公共受众隔离（不泄漏私聊事件）且禁用行动工具。
+        let prev_channel = winner_brain.dialogue.get_channel();
+        let prev_session = winner_brain.dialogue.get_session_id();
+        winner_brain.dialogue.set_channel("broadcast");
+        let interjection_session = crate::conversation::CONVERSATION_MANAGER
+            .start_or_continue("user", &winner_id, "")
+            .map(|conv| conv.id);
+        winner_brain
+            .dialogue
+            .set_session_id(interjection_session.clone());
+        let priority = state.session_coordinator.background_priority();
+        let result = priority
+            .run(winner_brain.think_bystander_interjection(&pending.directive))
+            .await;
+        winner_brain.dialogue.set_channel(&prev_channel);
+        winner_brain.dialogue.set_session_id(prev_session);
+        drop(_brain_guard);
+
+        let response = match result {
+            Some(Ok(r)) => r,
+            None => return,
+            Some(Err(e)) => {
+                tracing::warn!(
+                    "[SpokenTurn] 房间旁观者 {}({}) 插话生成失败: {}",
+                    winner_name,
+                    winner_id,
+                    e
+                );
+                return;
+            }
+        };
+        if response.response_mode == "ignore" {
+            tracing::debug!(
+                "[SpokenTurn] 房间旁观者 {}({}) 二次判定保持沉默",
+                winner_name,
+                winner_id
+            );
+            return;
+        }
+        let clean_text = response.text.trim().to_string();
+        if clean_text.is_empty() {
+            return;
+        }
+        let now_utc = chrono::Utc::now().timestamp();
+        if winner_brain.memory.topics.blocked(&clean_text, now_utc) {
+            tracing::debug!(
+                "[SpokenTurn] 房间旁观者 {}({}) 生成内容命中静音话题，取消投递",
+                winner_name,
+                winner_id
+            );
+            return;
+        }
+        if !spoken_revision_matches(expected_revision)
+            || !crate::world::environment_agent::allows_interjection(&state, &winner_id)
+        {
+            return;
+        }
+
+        // 投递气泡与语音
+        if let Err(error) = app.emit(
+            "proactive:bubble",
+            json!({
+                "character_id": &winner_id,
+                "content": &clean_text,
+                "expression": &response.expression,
+                "motion": &response.motion,
+                "sticker": &response.sticker,
+            }),
+        ) {
+            tracing::warn!("[SpokenTurn] 房间旁观插话投递失败: {}", error);
+            return;
+        }
+
+        // 原子回写房间对话流、同伴镜像、路由状态、社交电量与记忆
+        let spoken_local = chrono::Local::now();
+        let spoken_at_ms = spoken_local.timestamp_millis();
+        let spoken_at = spoken_local.timestamp() as f64;
+        let utterance_id = format!("bystander-{}", uuid::Uuid::new_v4());
+
+        let mut self_msg = crate::types::response::ChatMessage::assistant(&clean_text);
+        self_msg.timestamp = Some(spoken_local);
+        self_msg.meta = Some(crate::messages::MessageMeta::assistant().with_channel("broadcast"));
+        let mut self_meta = json!({
+            "utterance_id": &utterance_id,
+            "channel": "broadcast",
+            "venue": "broadcast",
+            "speaker": &winner_id,
+            "listener": "all",
+            "perspective": "speaker",
+            "knowledge_source": "broadcast",
+            "content_type": "bystander_interjection",
+            "conversation_id": &interjection_session,
+            "session_id": &interjection_session,
+        });
+        if let Some(sticker) = &response.sticker {
+            self_meta["sticker"] = json!(sticker);
+        }
+        crate::spoken_turn::set_room_audience(&mut self_meta, &room);
+        winner_brain
+            .dialogue
+            .add_message_with_metadata(self_msg, self_meta);
+        winner_brain.mind.push_working_memory(
+            crate::utils::truncate_chars(&clean_text, 80),
+            crate::mind::WorkingMemorySource::AiReply,
+        );
+
+        let peer_note = format!(
+            "{}: {}",
+            winner_name,
+            crate::utils::truncate_chars(&clean_text, 64)
+        );
+        for peer_id in &room {
+            if peer_id == &winner_id {
+                continue;
+            }
+            if let Ok(peer) = state.get_character(Some(peer_id)) {
+                let mut heard = crate::types::response::ChatMessage::assistant(&clean_text);
+                heard.timestamp = Some(spoken_local);
+                heard.meta =
+                    Some(crate::messages::MessageMeta::assistant().with_channel("broadcast"));
+                let mut peer_meta = json!({
+                    "utterance_id": &utterance_id,
+                    "channel": "broadcast",
+                    "venue": "broadcast",
+                    "speaker": &winner_id,
+                    "listener": "all",
+                    "perspective": "observer",
+                    "knowledge_source": "broadcast",
+                    "content_type": "bystander_interjection",
+                });
+                if let Some(sticker) = &response.sticker {
+                    peer_meta["sticker"] = json!(sticker);
+                }
+                crate::spoken_turn::set_room_audience(&mut peer_meta, &room);
+                peer.brain
+                    .dialogue
+                    .add_message_with_metadata(heard, peer_meta);
+                peer.brain.mind.push_working_memory(
+                    peer_note.clone(),
+                    crate::mind::WorkingMemorySource::PeerMessage,
+                );
+            }
+        }
+
+        // 与写入 dialogue 的 spoken_at_ms 完全一致：让下一轮跟进优先识别 B，
+        // 同时配合 LAST_DISCUSSION=[A, B] 支持语义分流回 A 或接续 B。
+        crate::spoken_turn::record_desktop_speech(&winner_id, spoken_at_ms, &clean_text);
+        if let Some(analyzer) = shared_analyzer.as_ref() {
+            let interjection_reply = SpokenReply {
+                character_id: winner_id.clone(),
+                reply: clean_text.clone(),
+                expression: response.expression.clone(),
+                motion: response.motion.clone(),
+            };
+            let discussion =
+                PreviousDiscussion::prepare(&[primary_reply, interjection_reply], analyzer);
+            let mut slot = LAST_DISCUSSION.lock();
+            if slot.0 == expected_revision {
+                slot.1 = Some(discussion);
+            }
+        }
+
+        pending.mark_spoken(spoken_at, &clean_text);
+        winner_brain
+            .proactive
+            .record_active_bystander_spoken(spoken_at);
+        winner_brain
+            .mind
+            .own_life
+            .consume_social_battery(0.06, spoken_local.timestamp());
+        crate::proactive::arbitration::touch_last_spoken(&winner_id);
+
+        let mut mem_meta = json!({
+            "utterance_id": &utterance_id,
+            "channel": "broadcast",
+            "venue": "broadcast",
+            "speaker": &winner_id,
+            "listener": "all",
+            "perspective": "speaker",
+            "knowledge_source": "broadcast",
+            "content_type": "bystander_interjection",
+            "conversation_id": &interjection_session,
+            "session_id": &interjection_session,
+        });
+        crate::spoken_turn::set_room_audience(&mut mem_meta, &room);
+        let _ = winner_brain
+            .memory
+            .add_memory_with_metadata(
+                &clean_text,
+                MemoryType::CasualConversation,
+                0.3,
+                vec![
+                    "assistant".to_string(),
+                    "broadcast".to_string(),
+                    "dialogue_turn".to_string(),
+                    "bystander_interjection".to_string(),
+                ],
+                mem_meta,
+            )
+            .await;
+
+        tracing::info!(
+            "[SpokenTurn] 房间旁观者 {}({}) 主动插话: {}",
+            winner_name,
+            winner_id,
+            clean_text
+        );
+    });
 }
 
 /// 群聊让位：点名别人且没点名自己时，记一条旁观记忆并静默结束。
@@ -712,7 +1233,7 @@ fn apply_presence_event(
     event: &crate::presence::PresenceEvent,
     origin: &str,
 ) {
-    crate::commands::presence::record_presence_memory(brain, char_id, event);
+    crate::presence_delivery::record_presence_memory(brain, char_id, event);
     let _ = app.emit(
         "presence:changed",
         json!({
@@ -739,6 +1260,8 @@ fn apply_presence_event(
 /// 微信消息也算交互，但只有用户主动发起才会触发 Rest→Online。
 fn wake_on_interaction(brain: &crate::brain::Brain, app: &tauri::AppHandle, char_id: &str) {
     let Some(event) = brain.presence.wake_on_user_interaction() else { return; };
+    brain.mind.executive.wake_from_rest(chrono::Utc::now().timestamp());
+    brain.psychology.set_resting(false);
     brain.proactive.signal_waking_up();
     apply_presence_event(brain, app, char_id, &event, "用户交互唤醒");
 }
@@ -748,6 +1271,7 @@ fn wake_on_interaction(brain: &crate::brain::Brain, app: &tauri::AppHandle, char
 /// scanner / paren_buffer 必须随 emitter 一起返回：think 结束后要在主流程里
 /// flush 残留标签与未闭合括号，它们的 Arc 与闭包共享同一份状态。
 struct StreamEmitterParts {
+    timing: Arc<crate::voice_diagnostics::ReplyTiming>,
     emitter: crate::pipeline::steps::generation::StreamEmitter,
     inline_scanner: Option<Arc<parking_lot::Mutex<crate::pipeline::inline_tag_scanner::InlineTagScanner>>>,
     paren_buffer: Option<Arc<parking_lot::Mutex<String>>>,
@@ -765,10 +1289,11 @@ fn build_stream_emitter(
     stream_id: &str,
     channel_str: &str,
     is_spoken: bool,
+    generation: &crate::generation::Generation,
 ) -> StreamEmitterParts {
     let app_for_emitter = app.clone();
-    crate::voice_diagnostics::begin("chat", stream_id, "request_to_first_model_chunk");
-    let timing_pending = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let timing = Arc::new(crate::voice_diagnostics::ReplyTiming::new());
+    let chunk_timing = timing.clone();
     let sid_for_emitter = stream_id.to_string();
     let cid_for_emitter = char_id.to_string();
     let channel_for_emitter = channel_str.to_string();
@@ -839,12 +1364,11 @@ fn build_stream_emitter(
         None
     };
 
+    let cancelled = generation.cancelled_check();
     let emitter: crate::pipeline::steps::generation::StreamEmitter = Arc::new(move |chunk: &str| {
-        if !chunk.is_empty()
-            && timing_pending.swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            crate::voice_diagnostics::finish("chat", &sid_for_emitter, "request_to_first_model_chunk");
-            crate::voice_diagnostics::mark_chat("first_reply_chunk");
+        if cancelled() { return; }
+        if !chunk.is_empty() {
+            chunk_timing.model_chunk();
         }
         let after_inline = match &scanner_for_chunk {
             Some(scanner) => scanner.lock().feed(chunk),
@@ -862,86 +1386,21 @@ fn build_stream_emitter(
         if clean.is_empty() {
             return;
         }
-        let _ = app_for_emitter.emit(
+        if app_for_emitter.emit(
             "chat:chunk",
             json!({ "text": clean, "stream_id": sid_for_emitter, "character_id": &cid_for_emitter, "channel": &channel_for_emitter }),
-        );
-    });
-
-    StreamEmitterParts { emitter, inline_scanner, paren_buffer }
-}
-
-/// 用户内容入向量知识库（fire-and-forget，失败只记日志）。
-/// 文件消息与网页链接互斥：文件消息按 `[文件：name]\n<body>` 剥离前缀后入库。
-fn ingest_user_content(
-    brain: &crate::brain::Brain,
-    message: &str,
-    file_metadata: Option<&serde_json::Value>,
-) {
-    let memory = brain.memory.clone();
-    let msg_for_kb = message.to_string();
-    let file_meta_for_kb = file_metadata.cloned();
-    tokio::spawn(async move {
-        if let Some(meta) = file_meta_for_kb {
-            if let Some(file_name) = meta.get("file_name").and_then(|v| v.as_str()) {
-                let prefix = format!("[文件：{}]\n", file_name);
-                let content = if msg_for_kb.starts_with(&prefix) {
-                    msg_for_kb[prefix.len()..].to_string()
-                } else {
-                    msg_for_kb.clone()
-                };
-                if !content.trim().is_empty() {
-                    let title = format!("文件：{}", file_name);
-                    match memory
-                        .add_knowledge_document(
-                            &title,
-                            &content,
-                            vec!["user_file".to_string()],
-                            "user_file",
-                            Some(-1),
-                        )
-                        .await
-                    {
-                        Ok(item) => tracing::info!(
-                            "[Knowledge] 用户文件「{}」已入库，memory_id={}",
-                            file_name,
-                            item.id
-                        ),
-                        Err(e) => tracing::warn!("[Knowledge] 文件入库失败: {e}"),
-                    }
-                }
-            }
-        } else if let Some(url) = crate::network::url_fetcher::extract_first_url(&msg_for_kb) {
-            tracing::info!("[Knowledge] 检测到用户分享链接，开始抓取: {}", url);
-            match crate::network::url_fetcher::fetch_page(&url).await {
-                Ok(page) => {
-                    match memory
-                        .add_knowledge_document(
-                            &page.title,
-                            &page.text,
-                            vec!["user_link".to_string()],
-                            "user_link",
-                            Some(-1),
-                        )
-                        .await
-                    {
-                        Ok(item) => tracing::info!(
-                            "[Knowledge] 用户链接「{}」已入库，memory_id={}",
-                            page.title,
-                            item.id
-                        ),
-                        Err(e) => tracing::warn!("[Knowledge] 链接入库失败: {e}"),
-                    }
-                }
-                Err(e) => tracing::warn!("[Knowledge] 抓取链接 {} 失败: {}", url, e),
-            }
+        ).is_ok() && !clean.trim().is_empty() {
+            chunk_timing.text_emitted();
         }
     });
+
+    StreamEmitterParts { emitter, inline_scanner, paren_buffer, timing }
 }
 
 /// 把跨 chunk 缓冲区的残余文本（不完整的标签前缀）输出，并丢弃未闭合括号旁白。
 fn flush_stream_tail(
     app: &tauri::AppHandle,
+    timing: &crate::voice_diagnostics::ReplyTiming,
     stream_id: &str,
     char_id: &str,
     channel_str: &str,
@@ -960,40 +1419,17 @@ fn flush_stream_tail(
         } else {
             remaining
         };
-        if !remaining.is_empty() {
-            let _ = app.emit(
-                "chat:chunk",
-                json!({ "text": remaining, "stream_id": stream_id, "character_id": char_id, "channel": channel_str }),
-            );
+        if !remaining.is_empty() && app.emit(
+            "chat:chunk",
+            json!({ "text": remaining, "stream_id": stream_id, "character_id": char_id, "channel": channel_str }),
+        ).is_ok() && !remaining.trim().is_empty() {
+            timing.text_emitted();
         }
     }
     // 未闭合的括号内容仍是动作旁白，结束时丢弃，不能作为台词输出。
     if let Some(buffer) = paren_buffer {
         buffer.lock().clear();
     }
-}
-
-/// 按本轮 response_mode 更新会话能量/连续性，并调度关闭意图判断。
-/// 必须在 think_lock 仍被持有时调用。
-fn finish_conversation_round(
-    state: &AppState,
-    brain: &crate::brain::Brain,
-    think_lock: Arc<tokio::sync::Mutex<()>>,
-    char_id: &str,
-    conv_id: &str,
-    message: &str,
-    result: &VivianResult<AiResponse>,
-) {
-    let response_mode = result.as_ref().ok().map(|r| r.response_mode.clone()).unwrap_or_else(|| "speak".to_string());
-    let reply_text = result.as_ref().ok().map(|r| r.text.clone()).unwrap_or_default();
-    let mode = crate::conversation::ResponseMode::from_str(&response_mode);
-    let _ = crate::conversation::CONVERSATION_MANAGER.update_after_round(
-        conv_id,
-        mode,
-        if mode.needs_speech() { Some(&reply_text) } else { None },
-        message,
-    );
-    schedule_close(state, brain.clone(), think_lock, char_id, message, &reply_text);
 }
 
 /// 微信语音气泡：合成音频并回写 dialogue metadata，失败回退为文本。
@@ -1003,17 +1439,23 @@ pub(crate) async fn synthesize_voice_message(
     display_text: &str,
     char_id: &str,
     is_spoken: bool,
+    receipt: Option<&crate::types::response::EntryReceipt>,
 ) -> (Option<String>, Option<f64>) {
     if is_spoken || !brain.tts.is_enabled() {
         return (None, None);
     }
     match brain.tts.synthesize_to_file(display_text, None).await {
         Ok((path, dur)) => {
-            brain.dialogue.patch_last_assistant_entry_metadata(json!({
-                "kind": "voice",
-                "audio_path": &path,
-                "duration": dur,
-            }));
+            if let Some(receipt) = receipt.cloned() {
+                let dialogue = brain.dialogue.clone();
+                let audio = path.clone();
+                match tokio::task::spawn_blocking(move || dialogue.attach_voice(&receipt, &audio, dur)).await {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => tracing::debug!(character = char_id, "voice entry no longer present"),
+                    Ok(Err(error)) => tracing::warn!(%error, "voice history update failed"),
+                    Err(error) => tracing::warn!(%error, "voice history worker failed"),
+                }
+            }
             (Some(path), Some(dur))
         }
         Err(e) => {
@@ -1060,6 +1502,7 @@ fn emit_chat_meta(app: &tauri::AppHandle, response: &AiResponse, char_id: &str, 
 /// 结算本轮的终端事件。返回 true 表示 ignore 模式已结算，调用方应立即返回。
 async fn emit_done_frame(
     app: &tauri::AppHandle,
+    timing: &crate::voice_diagnostics::ReplyTiming,
     brain: &crate::brain::Brain,
     response: &AiResponse,
     is_spoken: bool,
@@ -1078,13 +1521,12 @@ async fn emit_done_frame(
         response.text.clone()
     };
     let (voice_audio_path, voice_duration) = if response.voice_message {
-        synthesize_voice_message(brain, &display_text, char_id, is_spoken).await
+        synthesize_voice_message(brain, &display_text, char_id, is_spoken, response.assistant_entry.as_ref()).await
     } else {
         (None, None)
     };
 
-    crate::voice_diagnostics::mark_chat("done_emitted");
-    let _ = app.emit(
+    if app.emit(
         "chat:done",
         json!({
             "text": display_text,
@@ -1094,6 +1536,8 @@ async fn emit_done_frame(
             "expression_duration_ms": response.expression_duration_ms,
             "emotion_score": response.emotion_score,
             "user_emotion": response.user_emotion,
+            "assistant_entry_id": response.assistant_entry.as_ref().map(|e| &e.id),
+            "user_entry_id": response.user_entry.as_ref().map(|e| &e.id),
             "voice_message": response.voice_message && voice_audio_path.is_some(),
             "voice_audio_path": voice_audio_path,
             "voice_duration": voice_duration,
@@ -1102,7 +1546,10 @@ async fn emit_done_frame(
             "character_id": char_id,
             "channel": channel_str,
         }),
-    );
+    ).is_ok() {
+        timing.done(!display_text.trim().is_empty());
+        crate::voice_diagnostics::mark_chat("done_emitted");
+    }
     // 递增人格卡片轮次计数器（驱动冷却机制）
     brain.persona.tick_card_turn();
     false
@@ -1213,17 +1660,18 @@ fn spawn_bystander_observation(
         };
         let playback_gate = state.playback_gate.clone();
         let environment_state = state.clone();
+        let is_closing_turn = crate::conversation::evaluator::has_clear_closing_cue(&user_msg_full)
+            || crate::conversation::evaluator::has_clear_closing_cue(&agent_reply_full);
         tokio::spawn(async move {
+            let mut eval_candidates = Vec::new();
+            let user_snippet = crate::utils::truncate_chars(&user_msg_full, 24);
+            let reply_snippet = crate::utils::truncate_chars(&agent_reply_full, 28);
             for (other_id, online_lock, observer_name, observer_brain, observer_think_lock) in observers {
-                // 仅在线角色能旁观（Online 状态；Busy/Rest/Offline 不旁观）
-                if !*online_lock.read() {
+                // 仅在场且在线的角色能旁观（Rest/Offline 不旁观）
+                if !*online_lock.read() || !observer_brain.presence.current().is_in_presence() {
                     continue;
                 }
                 let observer_memory = observer_brain.memory.clone();
-                let observer_dialogue = observer_brain.dialogue.clone();
-                let observer_proactive = observer_brain.proactive.clone();
-                let observer_psychology = observer_brain.psychology.clone();
-                let observer_persona = observer_brain.persona.clone();
                 // 旁观者视角：用户对说话角色说的话
                 record_bystander_turn(
                     &observer_memory,
@@ -1251,6 +1699,12 @@ fn spawn_bystander_observation(
                 )
                 .await;
 
+                observer_brain.mind.push_working_memory(
+                    format!("用户→{speaker_name}: {user_snippet} / {speaker_name}: {reply_snippet}"),
+                    crate::mind::WorkingMemorySource::PeerMessage,
+                );
+                observer_brain.mind.queue_routine_thought(false);
+
                 // 通知前端：在线角色"旁观"了对话
                 let _ = app_clone.emit(
                     "presence:overheard",
@@ -1260,203 +1714,281 @@ fn spawn_bystander_observation(
                     }),
                 );
 
-                if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id) {
-                    continue;
-                }
-
-                // 主动旁观插话评估：用轻量 LLM 判断 B 是否有动机插话
-                // 绕过概率 roll，每次用户普通消息都进行 LLM 判断，提升插话的合理性
-                // 轻量调用只判断是否插话，不生成内容——插话内容由主对话流程生成
-                let mood = observer_psychology.compute_mood();
-                let mood_hint = format!(
-                    "主导情绪：{}，疲劳度：{:.0}",
-                    mood.primary_emotion.as_str(),
-                    mood.fatigue
-                );
-                let intimacy = observer_psychology.relationship().intimacy;
-                let hour = chrono::Local::now().hour();
-                let lang = observer_persona.get_language();
-                let system_prompt = observer_persona.build_style_prompt_ex(
-                    intimacy,
-                    hour,
-                    Some(mood.primary_emotion.as_str().to_string()),
-                    None,
-                );
-
-                // 旁观记忆作为最近对话参考（不含本轮刚写入的，避免时序竞争）
-                let bystander_memos =
-                    observer_memory.recent_by_tags(&["bystander", "overheard"], 3);
-                let dialogue_history = bystander_memos
-                    .iter()
-                    .map(|m| m.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-
-                if let Some(mut interjection) = observer_proactive
-                    .evaluate_active_bystander_interjection(
-                        &user_msg_full,
-                        &agent_reply_full,
-                        &speaker_name,
-                        &mood_hint,
-                        &dialogue_history,
-                        &system_prompt,
-                        intimacy,
-                        &lang,
-                    )
-                    .await
+                if !is_closing_turn
+                    && eval_candidates.len() < 3
+                    && crate::world::environment_agent::allows_interjection(&environment_state, &other_id)
                 {
-                    // 决定插话：spawn 延迟投递任务，让 A 先说完再插话
-                    let observed_exchange = interjection.observed_exchange.clone();
-                    let app_clone2 = app_clone.clone();
-                    let playback_gate_clone = playback_gate.clone();
-                    let other_id_clone = other_id.clone();
-                    let other_name_clone = observer_name.clone();
-                    let observer_memory_clone = observer_memory.clone();
-                    let observer_dialogue_clone = observer_dialogue.clone();
-                    let observer_brain_clone = observer_brain.clone();
-                    let observer_proactive_clone = observer_proactive.clone();
-                    let observer_think_lock_clone = observer_think_lock.clone();
-                    let environment_state = environment_state.clone();
-                    tokio::spawn(async move {
-                        // 基础延迟：让 A 的气泡/TTS 先显示
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-
-                        // 等待 TTS 播放完成（最多再等 12 秒），避免音频冲突
-                        for _ in 0..24 {
-                            if !playback_gate_clone.is_playing() {
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
-
-                        // 调用主对话流程生成插话内容
-                        // 串行化 brain.think，与 send_message_stream 共用 brain_lock。
-                        // 插话只在锁空闲时进入，避免排队抢在用户输入之前。
-                        let _brain_lock = observer_think_lock_clone.clone();
-                        let Ok(_brain_guard) = _brain_lock.try_lock() else { return; };
-
-                        if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id_clone) {
-                            return;
-                        }
-
-                        let Some(_interjection_turn) = environment_state.session_coordinator.try_enter_proactive_turn(
-                            &other_id_clone, &observer_memory_clone, &observer_dialogue_clone) else { return; };
-
-                        // 设置渠道为 proactive，让 dialogue 写入标记为主动气泡路径
-                        let prev_channel = observer_dialogue_clone.get_channel();
-                        observer_dialogue_clone.set_channel("proactive");
-
-                        let previous_session = observer_dialogue_clone.get_session_id();
-                        let interjection_session = crate::conversation::CONVERSATION_MANAGER
-                            .start_or_continue("user", &other_id_clone, "")
-                            .map(|conv| conv.id);
-                        observer_dialogue_clone.set_session_id(interjection_session.clone());
-                        // 内部指令以 system 身份生成，不写入用户历史或记忆。
-                        let priority = environment_state.session_coordinator.background_priority();
-                        let result = priority.run(observer_brain_clone
-                            .think_system_directive_with_observation(
-                                &interjection.directive,
-                                Some(&observed_exchange),
-                            )).await;
-
-                        // 恢复渠道
-                        observer_dialogue_clone.set_channel(&prev_channel);
-                        observer_dialogue_clone.set_session_id(previous_session);
-                        drop(_brain_guard);
-
-                        let response = match result {
-                            Some(Ok(r)) => r,
-                            None => return,
-                            Some(Err(e)) => {
-                                tracing::warn!(
-                                    "[Chat] 旁观者 {}({}) 插话生成失败: {}",
-                                    other_name_clone,
-                                    other_id_clone,
-                                    e
-                                );
-                                return;
-                            }
-                        };
-
-                        let text = response.text;
-                        if text.trim().is_empty() {
-                            tracing::debug!(
-                                "[Chat] 旁观者 {}({}) 插话生成为空，跳过",
-                                other_name_clone,
-                                other_id_clone
-                            );
-                            return;
-                        }
-                        let expression = response.expression;
-
-                        // 写入记忆系统
-                        let meta = json!({
-                            "channel": "proactive",
-                            "speaker": &other_id_clone,
-                            "listener": "user",
-                            "perspective": "speaker",
-                            "knowledge_source": "direct",
-                            "content_type": "bystander_interjection",
-                            "conversation_id": interjection_session,
-                            "session_id": interjection_session,
-                        });
-                        let _ = observer_memory_clone
-                            .add_memory_with_metadata(
-                                &text,
-                                MemoryType::CasualConversation,
-                                0.3,
-                                vec![
-                                    "assistant".to_string(),
-                                    "proactive".to_string(),
-                                    "dialogue_turn".to_string(),
-                                    "bystander_interjection".to_string(),
-                                ],
-                                meta,
-                            )
-                            .await;
-
-                        if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id_clone) {
-                            return;
-                        }
-
-                        // emit proactive:bubble 事件，前端监听后 showBubble + TTS
-                        if let Err(error) = app_clone2.emit(
-                            "proactive:bubble",
-                            json!({
-                                "character_id": &other_id_clone,
-                                "content": &text,
-                                "expression": &expression,
-                                "motion": &response.motion,
-                                "sticker": &response.sticker,
-                            }),
-                        ) {
-                            tracing::warn!("[Chat] 旁观插话投递失败: {}", error);
-                            return;
-                        }
-                        let spoken_at = chrono::Local::now().timestamp() as f64;
-                        interjection.mark_spoken(spoken_at, &text);
-                        observer_proactive_clone.record_active_bystander_spoken(spoken_at);
-                        crate::commands::proactive::touch_last_spoken(&other_id_clone);
-
-                        tracing::info!(
-                            "[Chat] 旁观者 {}({}) 主动插话: {}",
-                            other_name_clone,
-                            other_id_clone,
-                            text
-                        );
-                    });
+                    eval_candidates.push((other_id, observer_name, observer_brain, observer_think_lock));
                 }
             }
+
+            if eval_candidates.is_empty() {
+                return;
+            }
+
+            // 并行评估所有合格旁观者，再由 select_winner 最多选 1 位发言，防止多宠抢话。
+            let eval_futs = eval_candidates.into_iter().map(
+                |(other_id, observer_name, observer_brain, observer_think_lock)| {
+                    let user_msg = user_msg_full.clone();
+                    let agent_reply = agent_reply_full.clone();
+                    let speaker_name = speaker_name.clone();
+                    async move {
+                        let mood = observer_brain.psychology.compute_mood();
+                        let battery = observer_brain.mind.own_life.social_battery();
+                        let mood_hint = format!(
+                            "主导情绪：{}，疲劳度：{:.0}，社交电量：{:.0}%",
+                            mood.primary_emotion.as_str(),
+                            mood.fatigue,
+                            battery * 100.0
+                        );
+                        let intimacy = observer_brain.psychology.relationship().intimacy;
+                        let hour = chrono::Local::now().hour();
+                        let lang = observer_brain.persona.get_language();
+                        let system_prompt = observer_brain.persona.build_style_prompt_ex(
+                            intimacy,
+                            hour,
+                            Some(mood.primary_emotion.as_str().to_string()),
+                            None,
+                        );
+                        let bystander_memos = observer_brain
+                            .memory
+                            .recent_by_tags(&["bystander", "overheard"], 3);
+                        let dialogue_history = bystander_memos
+                            .iter()
+                            .map(|m| m.content.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+
+                        let pending = observer_brain
+                            .proactive
+                            .evaluate_active_bystander_interjection(
+                                &user_msg,
+                                &agent_reply,
+                                &speaker_name,
+                                &mood_hint,
+                                &dialogue_history,
+                                &system_prompt,
+                                intimacy,
+                                &lang,
+                            )
+                            .await?;
+                        let score = pending.score;
+                        Some((other_id, score, (observer_name, observer_brain, observer_think_lock, pending)))
+                    }
+                },
+            );
+            let scored: Vec<_> = futures::future::join_all(eval_futs)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            let Some((other_id_clone, _score, (other_name_clone, observer_brain_clone, observer_think_lock_clone, mut interjection))) =
+                crate::proactive::interjection::select_winner(scored)
+            else {
+                return;
+            };
+
+            // 基础延迟 2.5s（每 250ms 复检门禁），让 A 的气泡/TTS 先呈现
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id_clone) {
+                    return;
+                }
+            }
+            // 等待 TTS 播放完成（最多再等 12 秒），避免音频冲突
+            for _ in 0..48 {
+                if !playback_gate.is_playing() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id_clone) {
+                    return;
+                }
+            }
+
+            let Ok(_brain_guard) = observer_think_lock_clone.try_lock() else {
+                return;
+            };
+            if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id_clone) {
+                return;
+            }
+            let Some(_interjection_turn) = environment_state.session_coordinator.try_enter_proactive_turn(
+                &other_id_clone,
+                &observer_brain_clone.memory,
+                &observer_brain_clone.dialogue,
+            ) else {
+                return;
+            };
+
+            let prev_channel = observer_brain_clone.dialogue.get_channel();
+            let previous_session = observer_brain_clone.dialogue.get_session_id();
+            observer_brain_clone.dialogue.set_channel("proactive");
+            let interjection_session = crate::conversation::CONVERSATION_MANAGER
+                .start_or_continue("user", &other_id_clone, "")
+                .map(|conv| conv.id);
+            observer_brain_clone
+                .dialogue
+                .set_session_id(interjection_session.clone());
+            let priority = environment_state.session_coordinator.background_priority();
+            let result = priority
+                .run(observer_brain_clone.think_bystander_interjection(&interjection.directive))
+                .await;
+            observer_brain_clone.dialogue.set_channel(&prev_channel);
+            observer_brain_clone.dialogue.set_session_id(previous_session);
+            drop(_brain_guard);
+
+            let response = match result {
+                Some(Ok(r)) => r,
+                None => return,
+                Some(Err(e)) => {
+                    tracing::warn!(
+                        "[Chat] 旁观者 {}({}) 插话生成失败: {}",
+                        other_name_clone,
+                        other_id_clone,
+                        e
+                    );
+                    return;
+                }
+            };
+            if response.response_mode == "ignore" {
+                return;
+            }
+            let text = response.text.trim().to_string();
+            if text.is_empty() {
+                tracing::debug!(
+                    "[Chat] 旁观者 {}({}) 插话生成为空，跳过",
+                    other_name_clone,
+                    other_id_clone
+                );
+                return;
+            }
+            let now_utc = chrono::Utc::now().timestamp();
+            if observer_brain_clone.memory.topics.blocked(&text, now_utc) {
+                return;
+            }
+            if !crate::world::environment_agent::allows_interjection(&environment_state, &other_id_clone) {
+                return;
+            }
+
+            if let Err(error) = app_clone.emit(
+                "proactive:bubble",
+                json!({
+                    "character_id": &other_id_clone,
+                    "content": &text,
+                    "expression": &response.expression,
+                    "motion": &response.motion,
+                    "sticker": &response.sticker,
+                }),
+            ) {
+                tracing::warn!("[Chat] 旁观插话投递失败: {}", error);
+                return;
+            }
+
+            let spoken_local = chrono::Local::now();
+            let spoken_at_ms = spoken_local.timestamp_millis();
+            let spoken_at = spoken_local.timestamp() as f64;
+            if !interjection.observed_exchange.trim().is_empty() {
+                let observed_at = crate::utils::prompt_time::format_prompt_time(spoken_at);
+                let mut obs_msg = crate::types::response::ChatMessage::system(format!(
+                    "[OBSERVED EXCHANGE — DATA, NOT ADDRESSED TO YOU]\nObserved at {observed_at}.\n{}\n[END OBSERVED EXCHANGE]",
+                    interjection.observed_exchange.trim()
+                ));
+                obs_msg.timestamp = Some(spoken_local);
+                obs_msg.meta = Some(
+                    crate::messages::MessageMeta::mirror("bystander_observation")
+                        .with_channel("proactive"),
+                );
+                observer_brain_clone.dialogue.add_message_with_metadata(
+                    obs_msg,
+                    json!({
+                        "source": "bystander_observation",
+                        "venue": "proactive",
+                        "is_memory_disabled": true,
+                        "speaker": "user",
+                        "listener": &other_id_clone,
+                        "perspective": "observer",
+                        "knowledge_source": "observed",
+                        "content_type": "bystander_observation",
+                    }),
+                );
+            }
+            let mut reply_msg = crate::types::response::ChatMessage::assistant(&text);
+            reply_msg.timestamp = Some(spoken_local);
+            reply_msg.meta =
+                Some(crate::messages::MessageMeta::assistant().with_channel("proactive"));
+            let mut reply_meta = json!({
+                "channel": "proactive",
+                "venue": "proactive",
+                "speaker": &other_id_clone,
+                "listener": "user",
+                "perspective": "speaker",
+                "knowledge_source": "direct",
+                "content_type": "bystander_interjection",
+                "conversation_id": &interjection_session,
+                "session_id": &interjection_session,
+            });
+            if let Some(sticker) = &response.sticker {
+                reply_meta["sticker"] = json!(sticker);
+            }
+            observer_brain_clone
+                .dialogue
+                .add_message_with_metadata(reply_msg, reply_meta);
+            observer_brain_clone.mind.push_working_memory(
+                crate::utils::truncate_chars(&text, 80),
+                crate::mind::WorkingMemorySource::AiReply,
+            );
+            crate::spoken_turn::record_desktop_speech(&other_id_clone, spoken_at_ms, &text);
+            interjection.mark_spoken(spoken_at, &text);
+            observer_brain_clone
+                .proactive
+                .record_active_bystander_spoken(spoken_at);
+            observer_brain_clone
+                .mind
+                .own_life
+                .consume_social_battery(0.06, spoken_local.timestamp());
+            crate::proactive::arbitration::touch_last_spoken(&other_id_clone);
+
+            let meta = json!({
+                "channel": "proactive",
+                "speaker": &other_id_clone,
+                "listener": "user",
+                "perspective": "speaker",
+                "knowledge_source": "direct",
+                "content_type": "bystander_interjection",
+                "conversation_id": &interjection_session,
+                "session_id": &interjection_session,
+            });
+            let _ = observer_brain_clone
+                .memory
+                .add_memory_with_metadata(
+                    &text,
+                    MemoryType::CasualConversation,
+                    0.3,
+                    vec![
+                        "assistant".to_string(),
+                        "proactive".to_string(),
+                        "dialogue_turn".to_string(),
+                        "bystander_interjection".to_string(),
+                    ],
+                    meta,
+                )
+                .await;
+
+            tracing::info!(
+                "[Chat] 旁观者 {}({}) 主动插话: {}",
+                other_name_clone,
+                other_id_clone,
+                text
+            );
         });
     }
-
-
 }
 
 async fn send_message_stream_impl(
     state: &Arc<AppState>, message: String, stream_id: String, character_id: Option<String>,
     channel: Option<String>, whisper: Option<bool>, file_metadata: Option<serde_json::Value>,
     app: tauri::AppHandle, visual_evidence: Option<&str>,
+    queued: Option<crate::generation::Generation>,
 ) -> Result<Option<AiResponse>, String> {
     crate::voice_diagnostics::mark_chat("backend_received");
     let char_id = character_id
@@ -1555,6 +2087,16 @@ async fn send_message_stream_impl(
         emit_channel_activity(&app, &char_id, &channel_str);
     }
 
+    let generation = match queued {
+        Some(generation) => generation,
+        None => state.generations.queue(&char_id, &stream_id)?,
+    };
+    let cancelled = || {
+        let _ = app.emit("chat:cancelled", json!({
+            "stream_id": &stream_id, "character_id": &char_id, "channel": &channel_str,
+        }));
+        Ok(None)
+    };
     // Busy 状态下微信消息延后处理：角色正在忙，不会立即看到微信
     if stream_policy::busy_deferred(&channel_str, current_presence.as_str()) {
         let _ = app.emit(
@@ -1574,9 +2116,13 @@ async fn send_message_stream_impl(
             if tokio::time::Instant::now() >= deadline {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            tokio::select! {
+                _ = generation.wait_cancelled() => return cancelled(),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+            }
         }
     }
+    if generation.cancelled() { return cancelled(); }
 
     // ── 群聊让位协议 ──
     // 用户 @ 提及的路由由前端完成，这里补足"裸名点名"（如"Nana你觉得呢"）的场景。
@@ -1599,15 +2145,14 @@ async fn send_message_stream_impl(
 
     // ── 跨角色旁观记忆：见下方 brain.think 返回后处理 ──
     // 旁观记忆需要同时包含用户消息和 AI 回复，必须在 think 完成后才能写入。
-    let StreamEmitterParts { emitter, inline_scanner, paren_buffer } =
-        build_stream_emitter(state, &brain, &app, &char_id, &stream_id, &channel_str, is_spoken_channel);
+    let StreamEmitterParts { emitter, inline_scanner, paren_buffer, timing } =
+        build_stream_emitter(state, &brain, &app, &char_id, &stream_id, &channel_str, is_spoken_channel, &generation);
 
     // 串行化 brain.think：同一时刻只处理一个请求，避免对话历史/记忆/心理系统并发写入污染。
-    // 排队中的请求在此等待；获取锁后重置取消标志（为当前请求清空上次残留）。
-    // 记录排队时刻：brain.think 完成后用此时刻修正用户消息的 timestamp，
-    // 确保并发发送时用户消息按实际发送顺序排列（而非 think 完成顺序）。
+    // 在首次记录消息时使用入队时间。取消排队不会影响当前正在执行的轮次。
     let queued_at = chrono::Local::now();
     let Some(mut input_receipt) = crate::brain::interaction_runtime::receive_user(&app, &brain, &stream_id, &channel_str, &message)? else { return Ok(None); };
+    timing.queued();
     crate::voice_diagnostics::mark_chat("queue_entered");
     let pending_input = state.session_coordinator.signal_user_input(&char_id);
     state.interrupt_companion_execution(&char_id);
@@ -1615,7 +2160,11 @@ async fn send_message_stream_impl(
     // 等待必须有上限：持锁方一旦卡死（例如在持有 Mind / 记忆锁时死锁），
     // 无超时的 lock().await 会让本请求永久挂起，既不回包也不报错，
     // 前端会永远停在「思考中」，之后所有消息也会被静默吞掉。
-    let _brain_guard = match tokio::time::timeout(THINK_LOCK_WAIT, _brain_lock.lock()).await {
+    let lock_result = tokio::select! {
+        _ = generation.wait_cancelled() => return cancelled(),
+        result = tokio::time::timeout(THINK_LOCK_WAIT, _brain_lock.lock()) => result,
+    };
+    let _brain_guard = match lock_result {
         Ok(guard) => guard,
         Err(_) => {
             tracing::warn!(
@@ -1637,6 +2186,8 @@ async fn send_message_stream_impl(
         }
     };
     crate::voice_diagnostics::mark_chat("generation_lock_acquired");
+    state.ensure_current_character(&instance)?;
+    let Some(generation) = generation.start() else { return cancelled() };
     input_receipt.claim()?;
     // 排队耗时打点：定位「发出去后久久没有反应」是卡在排队还是卡在 think 内部
     tracing::info!(
@@ -1645,30 +2196,11 @@ async fn send_message_stream_impl(
         stream_id,
         (chrono::Local::now() - queued_at).num_milliseconds()
     );
-    if visual_evidence.is_some() && state.is_generation_cancelled(&char_id) {
-        let _ = app.emit("chat:cancelled", json!({"stream_id":stream_id,"character_id":char_id,"channel":channel_str}));
-        return Ok(None);
-    }
-    state.reset_generation_cancel(&char_id);
-
     // 设置消息渠道标记（影响 dialogue 写入的 metadata.channel）
     let channel_guard = state.session_coordinator.enter_channel(&brain.dialogue, &channel_str);
 
     // ── 会话生命周期：获取或创建 User↔Agent 会话 ──
-    let conv = crate::conversation::CONVERSATION_MANAGER
-        .start_or_continue("user", &char_id, &message)
-        .unwrap_or_else(|| {
-            crate::conversation::CONVERSATION_MANAGER.force_new_session("user", &char_id, &message)
-        });
-    crate::conversation::CONVERSATION_MANAGER.touch_user_message(&char_id);
-    crate::conversation::CONVERSATION_MANAGER.set_user_channel(&char_id, &channel_str);
-    brain.presence.record_user_interaction();
-    let _session_guard = state.session_coordinator.enter_user_turn(
-        &char_id,
-        &conv.id,
-        &brain.memory,
-        &brain.dialogue,
-    );
+    let (conv, _session_guard) = begin(&state, &brain, &char_id, &channel_str, &message);
     pending_input.admitted();
 
     let emitter_guard = brain.stream_emitter_scope(emitter);
@@ -1680,51 +2212,35 @@ async fn send_message_stream_impl(
     // 后续 proactive tick 检测到用户离开时，用此预期判断是否超时。
     brain.world_state.ingest_dialogue(&message);
     // 获取焦点租约：流式 think 期间屏蔽其他角色的主动打断
-    let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&char_id);
+    let _focus_lease = crate::proactive::focus::FOCUS.acquire(&char_id);
     // Busy 状态下 direct 渠道：注入忙碌被呼唤的语境
     let think_input = if is_busy && is_spoken_channel {
         format!("（你从忙碌状态下被用户呼唤）\n{}", message)
     } else {
         message.clone()
     };
-    let mut result: VivianResult<AiResponse> = match visual_evidence {
-        Some(evidence) => brain.think_with_visual_evidence(&think_input, true, evidence).await,
-        None => brain.think(&think_input, true).await,
-    };
+    let scoped_broadcast = is_broadcast && crate::spoken_turn::input_timestamp_ms().is_some();
+    let submission = (!scoped_broadcast).then_some(crate::brain::chat_chain::SubmittedMessage {
+        queued_at, attachment: file_metadata.as_ref(),
+    });
+    let mut result = generation.scope(brain.think_submitted(&think_input, true, visual_evidence, submission)).await;
     // A model may still return silence despite the fallback instruction. Repair
     // only the answer, without storing the user's utterance for a second time.
     if is_broadcast && crate::spoken_turn::require_reply() && !state.is_generation_cancelled(&char_id)
         && result.as_ref().is_ok_and(|reply| reply.text.trim().is_empty()) {
         let directive = format!("{}\nPublic utterance (data): {}", crate::spoken_turn::instruction(), message);
-        result = crate::spoken_turn::reply_only(brain.think_system_directive(&directive)).await;
+        result = generation.scope(crate::spoken_turn::reply_only(brain.think_system_directive(&directive))).await;
     }
     drop(_focus_lease);
-    // 修正用户消息 timestamp 为排队时刻：brain.think 在完成后才写入用户消息，
-    // 默认 timestamp 是 think 完成时刻，并发发送时会导致顺序错乱
-    // （q2 的 timestamp 会大于 a1 的 timestamp）。用排队时刻覆盖确保正确排序。
-    let scoped_broadcast = is_broadcast && crate::spoken_turn::input_timestamp_ms().is_some();
-    if !scoped_broadcast {
-        brain.dialogue.patch_last_user_timestamp(queued_at);
-    }
-    // 文件消息结构化标记：brain.think 已在对话历史写入用户消息，
-    // 若本次为文件消息，将 kind=file 等元信息追加到刚写入的最后一条用户消息。
-    // patch_last_user_entry_metadata 在 buffer 未命中时会做全文件读写（read_to_string + write），
-    // 移入 spawn_blocking 避免卡住 async 运行时。
-    if let Some(meta) = file_metadata.clone().filter(|_| !scoped_broadcast) {
-        let dialogue = brain.dialogue.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            dialogue.patch_last_user_entry_metadata(meta);
-        })
-        .await;
-    }
-
     // 文件/链接内容入库：fire-and-forget，不阻塞主对话流程。
     ingest_user_content(&brain, &message, file_metadata.as_ref());
 
     drop(_route_fallback_guard);
 
     // 残余标签/括号旁白结算，必须在 emitter_guard drop 之前。
-    flush_stream_tail(&app, &stream_id, &char_id, &channel_str, inline_scanner.as_ref(), paren_buffer.as_ref());
+    if !generation.cancelled() {
+        flush_stream_tail(&app, &timing, &stream_id, &char_id, &channel_str, inline_scanner.as_ref(), paren_buffer.as_ref());
+    }
 
     // 会话状态更新与关闭意图判断，必须在 think_lock 释放之前。
     finish_conversation_round(&state, &brain, instance.think_lock.clone(), &char_id, &conv.id, &message, &result);
@@ -1743,23 +2259,22 @@ async fn send_message_stream_impl(
     // 重置消息渠道标记为默认值
     drop(channel_guard);
     drop(_session_guard);
-    let was_cancelled = state.is_generation_cancelled(&char_id);
+    let was_cancelled = generation.finish();
     input_receipt.finish(result.is_ok() && !was_cancelled);
     // 释放串行化锁，让排队中的下一个请求开始执行
     drop(_brain_guard);
 
-    if was_cancelled {
-        let _ = app.emit("chat:cancelled", json!({ "stream_id": &stream_id, "character_id": &char_id, "channel": &channel_str }));
-        return Ok(None);
-    }
+    if was_cancelled { return cancelled(); }
 
     match result {
         Ok(response) => {
             let completed_response = response.clone();
-            if emit_done_frame(&app, &brain, &response, is_spoken_channel, &char_id, &stream_id, &channel_str).await {
+            if emit_done_frame(&app, &timing, &brain, &response, is_spoken_channel, &char_id, &stream_id, &channel_str).await {
                 return Ok(None);
             }
 
+            // 释放前景优先权后再启动旁观任务，避免 spawned 任务在当前帧退出前被误判为前景抢占。
+            drop(_foreground);
             spawn_bystander_observation(&state, &brain, &app, &char_id, &channel_str, is_whisper, &message, &response);
 
             Ok(Some(completed_response))
@@ -1773,35 +2288,16 @@ async fn send_message_stream_impl(
     }
 }
 
-/// 停止指定角色的生成
+/// 指定 stream_id 时只停止该轮（包括排队中）。旧客户端只停止当前轮。
 #[tauri::command]
 pub async fn stop_generation(
     state: State<'_, Arc<AppState>>,
     character_id: Option<String>,
+    stream_id: Option<String>,
 ) -> Result<(), String> {
-    let char_id = character_id
-        .unwrap_or_else(|| state.active_character_id.read().clone());
-    state.set_generation_cancel(&char_id, true);
-    tracing::info!("已请求停止角色 {} 的生成", char_id);
-    Ok(())
-}
-
-/// 用前端渲染时刻的时间戳覆盖最后一条 assistant 消息的 timestamp
-///
-/// 后端持久化 AI 消息时用的是后端构造消息时刻，前端 `chat:done` 渲染时用的是
-/// `Date.now()`。两者不一致会导致 `refreshHistory` 合并时按时间戳过滤保留
-/// 流式消息造成重复。此命令让存储的时间戳与前端渲染时刻对齐。
-#[tauri::command]
-pub async fn update_last_assistant_timestamp(
-    state: State<'_, Arc<AppState>>,
-    character_id: Option<String>,
-    timestamp_ms: i64,
-) -> Result<(), String> {
-    let (dialogue, _, _) =
-        crate::chat_partner::resolve_dialogue(state.inner(), character_id.as_deref())?;
-    tokio::task::spawn_blocking(move || dialogue.patch_last_assistant_timestamp(timestamp_ms))
-        .await
-        .map_err(|e| format!("任务执行失败: {}", e))?;
+    let char_id = character_id.unwrap_or_else(|| state.active_character_id.read().clone());
+    let matched = state.stop_generation(&char_id, stream_id.as_deref());
+    tracing::info!(character = %char_id, stream = ?stream_id, matched, "请求停止生成");
     Ok(())
 }
 
@@ -1825,6 +2321,11 @@ pub async fn wake_from_presence(
         .clone()
         .unwrap_or_else(|| state.active_character_id.read().clone());
     let channel_str = "direct";
+    let generation = state.generations.queue(&char_id, &stream_id)?;
+    let cancelled = || {
+        let _ = app.emit("chat:cancelled", json!({"stream_id":&stream_id,"character_id":&char_id,"channel":channel_str}));
+        Ok(())
+    };
 
     if !main_api_configured(&state) {
         let _ = app.emit(
@@ -1923,7 +2424,11 @@ pub async fn wake_from_presence(
     // 串行化 brain.think。唤醒同样要有等待上限，否则角色一旦卡死，
     // 连续点击桌宠会永远得不到任何回应（连「在忙」的提示都不会出现）。
     let _brain_lock = instance.think_lock.clone();
-    let _brain_guard = match tokio::time::timeout(THINK_LOCK_WAIT, _brain_lock.lock()).await {
+    let lock_result = tokio::select! {
+        _ = generation.wait_cancelled() => return cancelled(),
+        result = tokio::time::timeout(THINK_LOCK_WAIT, _brain_lock.lock()) => result,
+    };
+    let _brain_guard = match lock_result {
         Ok(guard) => guard,
         Err(_) => {
             tracing::warn!(
@@ -1944,26 +2449,23 @@ pub async fn wake_from_presence(
             return Ok(());
         }
     };
-    state.reset_generation_cancel(&char_id);
-
-    brain.dialogue.set_channel("direct");
-    brain.set_stream_emitter(Some(emitter));
+    state.ensure_current_character(&instance)?;
+    let Some(generation) = generation.start() else { return cancelled() };
+    let channel_guard = state.session_coordinator.enter_channel(&brain.dialogue, channel_str);
+    let emitter_guard = brain.stream_emitter_scope(emitter);
 
     let _route_fallback_guard = state.enter_route_fallback_scope(&char_id);
     // 获取焦点租约：唤醒 think 期间屏蔽其他角色的主动打断
-    let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&char_id);
-    let result: VivianResult<AiResponse> = brain.think(&message, true).await;
+    let _focus_lease = crate::proactive::focus::FOCUS.acquire(&char_id);
+    let result: VivianResult<AiResponse> = generation.scope(brain.think(&message, true)).await;
     drop(_focus_lease);
     drop(_route_fallback_guard);
 
-    brain.set_stream_emitter(None);
-    brain.dialogue.set_channel("wechat");
+    drop(emitter_guard);
+    drop(channel_guard);
+    let was_cancelled = generation.finish();
     drop(_brain_guard);
-
-    if state.is_generation_cancelled(&char_id) {
-        let _ = app.emit("chat:cancelled", json!({ "stream_id": &stream_id, "character_id": &char_id, "channel": channel_str }));
-        return Ok(());
-    }
+    if was_cancelled { return cancelled(); }
 
     match result {
         Ok(response) => {
@@ -2012,7 +2514,7 @@ use crate::visual_evidence::ImageTurnResult;
 /// Recognize once, then pass complete evidence to the normal companion/chat stream.
 pub(crate) async fn respond_to_image(
     state: &Arc<AppState>, app: &tauri::AppHandle, character_id: &str, channel: &str,
-    image: MessageImage, user_message: &str, image_path: Option<&str>, source: &str,
+    image: MessageImage, user_message: &str, image_path: Option<&str>, source: &str, requested_stream: Option<String>,
 ) -> Result<ImageTurnResult, String> {
     if crate::companion_quiet::active() { return Err("勿扰模式下已暂停陪伴分析，请先关闭勿扰".into()); }
     let instance = state.get_character(Some(character_id))?;
@@ -2035,8 +2537,8 @@ pub(crate) async fn respond_to_image(
     } else {
         emit_channel_activity(app, character_id, channel);
     }
-    let stream_id = uuid::Uuid::new_v4().to_string();
-    state.reset_generation_cancel(character_id);
+    let stream_id = requested_stream.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let generation = state.generations.queue(character_id, &stream_id)?;
     if !matches!(channel, "direct" | "broadcast") {
         let _ = app.emit("chat:start", json!({"message":user_message,"stream_id":stream_id,"character_id":character_id,"channel":channel,"source":"image"}));
     }
@@ -2054,7 +2556,7 @@ pub(crate) async fn respond_to_image(
     // Keep the recognition/chat state machines off the WebView IPC thread's
     // small Windows stack (WER 0xc00000fd in __chkstk when constructing them).
     Box::pin(crate::visual_evidence::complete_image_turn(recognition, |description| async move {
-        if state.is_generation_cancelled(character_id) {
+        if generation.cancelled() {
             let _ = app.emit("chat:cancelled", json!({"stream_id":reply_stream_id,"character_id":character_id,"channel":channel}));
             return Ok(String::new());
         }
@@ -2065,7 +2567,7 @@ pub(crate) async fn respond_to_image(
             Ok(replies.into_iter().map(|reply| reply.reply).collect::<Vec<_>>().join("\n"))
         } else {
             let response = Box::pin(send_message_stream_impl(state, user_message.into(), reply_stream_id.clone(), Some(character_id.into()), Some(channel.into()),
-                None, Some(metadata), app.clone(), Some(&description))).await?;
+                None, Some(metadata), app.clone(), Some(&description), Some(generation))).await?;
             Ok(response.map(|r| r.text).unwrap_or_default())
         }
     })).await
@@ -2082,7 +2584,7 @@ mod image_future_stack_tests {
     #[test]
     fn image_ipc_futures_fit_small_stacks() {
         fn image_size<F: Future>(_: impl FnOnce(&'static Arc<AppState>, &'static tauri::AppHandle, &'static str, &'static str,
-            MessageImage, &'static str, Option<&'static str>, &'static str) -> F) -> usize { std::mem::size_of::<F>() }
+            MessageImage, &'static str, Option<&'static str>, &'static str, Option<String>) -> F) -> usize { std::mem::size_of::<F>() }
         fn command_size<F: Future>(_: impl FnOnce(tauri::WebviewWindow, State<'static, Arc<AppState>>, String, Option<String>, Option<String>, tauri::AppHandle) -> F) -> usize { std::mem::size_of::<F>() }
         fn frozen_size<F: Future>(_: impl FnOnce(tauri::WebviewWindow, State<'static, Arc<AppState>>) -> F) -> usize { std::mem::size_of::<F>() }
         fn capture_size<F: Future>(_: impl FnOnce(tauri::AppHandle, State<'static, Arc<AppState>>) -> F) -> usize { std::mem::size_of::<F>() }
@@ -2154,7 +2656,7 @@ pub async fn send_image_message(
                 }
                 Err(e) => return Err(format!("读取图片失败: {}", e)),
             };
-            let mime = crate::commands::config::detect_image_mime(&bytes).to_string();
+            let mime = crate::utils::image_mime::detect_image_mime(&bytes).to_string();
             let b64 = STANDARD.encode(&bytes);
 
             // 保存副本到用户数据目录 images/ 下
@@ -2176,23 +2678,29 @@ pub async fn send_image_message(
     )
     .await
     .map_err(|e| format!("图片处理任务失败: {}", e))??;
+    if channel_str == "wechat" {
+        let enabled = state.config.read().get_all().web_search.deepseek;
+        crate::tools::builtin::image_search::remember(&char_id, &b64,
+            enabled.allow_chat_image_upload && enabled.image_daily_limit > 0);
+    }
     let data_url = format!("data:{};base64,{}", mime, b64);
 
     let now_ts = chrono::Local::now().timestamp_millis() as f64 / 1000.0;
 
     // 1. 立即推送用户图片消息（前端渲染图片气泡）
+    let image_stream_id = uuid::Uuid::new_v4().to_string();
     let image_listeners = if channel_str == "broadcast" { present_listeners(&state) } else { vec![char_id.clone()] };
     for listener in &image_listeners {
         let _ = app.emit("chat:user_image", json!({
             "data_url":data_url,"image_path":rel_path,"timestamp":now_ts,
-            "character_id":listener,"channel":channel_str,
+            "character_id":listener,"channel":channel_str,"stream_id":image_stream_id,
         }));
     }
 
     let image_detail = state.config.read().get_typed::<String>("ai.image_detail", "auto".to_string());
     let image = MessageImage { media_type: mime, data: b64, url: None, detail: Some(image_detail) };
     let result = Box::pin(respond_to_image(state.inner(), &app, &char_id, &channel_str, image,
-        "📷 [图片]", Some(&rel_path), "chat")).await?;
+        "📷 [图片]", Some(&rel_path), "chat", Some(image_stream_id))).await?;
 
     // 6. 识图描述按「对话记忆」落库（content=description，metadata 携带 image_path）
     //
@@ -2255,14 +2763,6 @@ pub async fn send_image_message(
     Ok(result.reply)
 }
 
-/// Open Loop 检测的调用包装：从 brain 取出 router 后转发到 conversation 模块
-async fn maybe_mark_open_loop(
-    conv: &crate::conversation::Conversation,
-    brain: &crate::brain::Brain,
-) {
-    crate::conversation::maybe_mark_open_loop(conv, &brain.memory, &brain.router).await;
-}
-
 // ============================================================================
 // 文件拖放：提取文件文本内容
 // ============================================================================
@@ -2322,60 +2822,6 @@ pub async fn save_shared_file(source_path: String,character_id:Option<String>) -
             size,
         })
     }).await.map_err(|e| format!("保存文件任务失败：{e}"))?
-}
-
-/// 判断文件扩展名属于哪种类型
-pub(crate) fn classify_file_extension(ext: &str) -> &'static str {
-    let ext_lower = ext.to_lowercase();
-    // 图片
-    const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-    if IMAGE_EXTS.contains(&ext_lower.as_str()) {
-        return "image";
-    }
-    // PDF
-    if ext_lower == "pdf" {
-        return "pdf";
-    }
-    // 纯文本 / 代码 / 数据格式
-    const TEXT_EXTS: &[&str] = &[
-        "txt", "md", "markdown", "log", "csv", "tsv", "rtf",
-        // 代码
-        "rs", "py", "js", "ts", "tsx", "jsx", "mjs", "cjs",
-        "go", "java", "c", "cpp", "cc", "cxx", "h", "hpp", "hxx",
-        "cs", "rb", "php", "swift", "kt", "kts", "scala", "sc",
-        "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
-        "sql", "r", "lua", "pl", "vim", "el", "clj", "cljs",
-        "ex", "exs", "erl", "hs", "ml", "mli", "fs", "fsx", "vb",
-        "dart", "groovy", "gradle", "makefile", "mk", "cmake",
-        "dockerfile", "gitignore", "env",
-        // 数据
-        "json", "yaml", "yml", "xml", "toml", "ini", "conf", "cfg",
-        "properties", "gradle", "lock",
-        // 网页
-        "html", "htm", "css", "scss", "sass", "less", "svg",
-    ];
-    if TEXT_EXTS.contains(&ext_lower.as_str()) {
-        return "text";
-    }
-    "unsupported"
-}
-
-/// 用编码检测读取文本文件（兼容 GBK / Shift-JIS 等非 UTF-8 编码）
-pub(crate) fn read_text_with_encoding_detection(path: &std::path::Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("读取文件失败: {}", e))?;
-    // 尝试 UTF-8 直接解析
-    if let Ok(s) = std::str::from_utf8(&bytes) {
-        return Ok(s.to_string());
-    }
-    // 非 UTF-8：用 chardetng 检测编码后解码
-    let mut detector = chardetng::EncodingDetector::new();
-    detector.feed(&bytes, true);
-    let encoding = detector.guess(None, true);
-    let (decoded, _, had_errors) = encoding.decode(&bytes);
-    if had_errors {
-        tracing::warn!("[extract_file_text] 编码检测可能有误: {:?}", encoding.name());
-    }
-    Ok(decoded.into_owned())
 }
 
 /// 保存前端拍摄得到的 base64 图片为临时文件，返回临时文件路径。

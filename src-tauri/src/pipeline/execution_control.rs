@@ -42,6 +42,26 @@ pub(crate) async fn changed() {
     let _ = receiver.wait_for(|revision| *revision != lease.revision).await;
 }
 
+/// Bridge task-local execution interruption into a worker `AtomicBool` so
+/// multi-step native desktop plans can stop cleanly between steps without
+/// cancelling an in-flight receipt.
+pub(crate) fn watch_interrupt(
+    flag: Arc<std::sync::atomic::AtomicBool>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let lease = CURRENT.try_with(Clone::clone).ok()?;
+    if *lease.current.borrow() != lease.revision {
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        return None;
+    }
+    let mut receiver = lease.current.subscribe();
+    let revision = lease.revision;
+    Some(tokio::spawn(async move {
+        if receiver.wait_for(|rev| *rev != revision).await.is_ok() {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }))
+}
+
 pub(crate) fn publish(outcome: serde_json::Value) {
     let _ = CURRENT.try_with(|lease| *lease.outcome.lock() = Some(outcome));
 }

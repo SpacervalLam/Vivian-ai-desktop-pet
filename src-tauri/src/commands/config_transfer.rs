@@ -123,16 +123,6 @@ pub fn export_settings_share(
     } else {
         Vec::new()
     };
-    let user_avatar = match &config.base.user_avatar_path {
-        Some(path) if !path.is_empty() => {
-            let avatar = root.join(path);
-            if !crate::storage::backup::is_path_inside(&avatar, &root) {
-                return Err("用户头像路径无效".into());
-            }
-            crate::commands::config::image_to_data_url(&avatar)?
-        }
-        _ => None,
-    };
     let mut sticker_images = BTreeMap::new();
     if let Some(catalog) = extra_settings.get("stickers/catalog.json") {
         let rows: Vec<crate::stickers::StickerEntry> =
@@ -153,7 +143,6 @@ pub fn export_settings_share(
         character_settings,
         extra_settings,
         chat_partners,
-        user_avatar,
         sticker_images,
     };
     let bytes = serde_json::to_vec_pretty(&package).map_err(|e| e.to_string())?;
@@ -283,19 +272,6 @@ pub async fn import_settings_share(
             target,
             serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
         ));
-    }
-    next.base.user_avatar_path = None;
-    if let Some(avatar) = package.user_avatar {
-        let (_, encoded) = avatar
-            .split_once(";base64,")
-            .filter(|(prefix, _)| prefix.starts_with("data:image/"))
-            .ok_or("用户头像格式无效")?;
-        let bytes = STANDARD.decode(encoded).map_err(|_| "用户头像编码无效")?;
-        if bytes.len() < 12 || bytes.len() > 8 * 1024 * 1024 {
-            return Err("用户头像大小无效".into());
-        }
-        next.base.user_avatar_path = Some("avatar-shared.png".into());
-        writes.push((root.join("avatar-shared.png"), bytes));
     }
     // Snapshot all targets before the first write. Roll back on any failed write or
     // contact validation/transaction, so a malformed role cannot partially import settings.

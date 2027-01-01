@@ -89,6 +89,7 @@ fn builtin_safety_profiles() -> HashMap<&'static str, ToolSafetyProfile> {
         "grep",
         "take_screenshot",
             "web_search",
+        "image_search",
         "share_link",
     ] {
         m.insert(name, ToolSafetyProfile::new(ToolRiskLevel::Safe));

@@ -68,7 +68,7 @@ impl VoiceExample {
         // same character package as every other resident, so nothing here
         // branches on a specific id.
         if crate::character_packages::active().iter().any(|p|
-            approved_in(crate::character_packages::text(&p.id, "voice_fragments.json"), self)) { return true; }
+            approved_in(&crate::character_packages::text(&p.id, "voice_fragments.json"), self)) { return true; }
         #[cfg(test)]
         if test_source_assets().iter().any(|(_, raw)| approved_in(raw, self)) { return true; }
         #[cfg(test)]
@@ -145,13 +145,19 @@ fn approved_in(raw: &str, entry: &VoiceExample) -> bool {
     found
 }
 
-/// 单元测试没有安装包；直接读角色包源文件作为夹具，避免另存一份语料。
+/// Synthetic, localized utterances for migration and provenance tests.
 #[cfg(test)]
-fn test_source_assets() -> &'static [(&'static str, &'static str)] {
-    &[
-        ("nana", include_str!("../../../character-packs/nana/prompts/voice_fragments.json")),
-        ("vivian", include_str!("../../../character-packs/vivian/prompts/voice_fragments.json")),
-    ]
+fn test_source_assets() -> &'static [(&'static str, std::sync::Arc<str>)] {
+    static ASSETS: OnceLock<Vec<(&str, std::sync::Arc<str>)>> = OnceLock::new();
+    ASSETS.get_or_init(|| ["fixture-a", "fixture-b"].into_iter().map(|id| {
+        let entries: Vec<_> = (0..30).map(|i| serde_json::json!({
+            "id":format!("voice-{id}-{i}"), "scope":"daily", "cues":["对话停顿"],
+            "situation":"Conversation", "user":"",
+            "response":{"intent":"reply","text":{"zh":format!("例句 {i}"),
+                "en":format!("Example {i}"), "ja":format!("例文 {i}")}}
+        })).collect();
+        (id, serde_json::to_string(&entries).unwrap().into())
+    }).collect())
 }
 
 pub fn factory_examples(char_id: &str) -> Vec<VoiceExample> {
@@ -159,15 +165,13 @@ pub fn factory_examples(char_id: &str) -> Vec<VoiceExample> {
     let fragments = crate::character_packages::text(char_id, "voice_fragments.json");
     #[cfg(test)]
     let fragments = {
-        // Unit tests run without installed packages; the development copies
-        // stand in for them and nothing else.
         let packaged = crate::character_packages::text(char_id, "voice_fragments.json");
         if packaged.is_empty() {
             test_source_assets().iter().find(|(id, _)| *id == char_id)
-                .map(|(_, raw)| *raw).unwrap_or("")
+                .map(|(_, raw)| raw.clone()).unwrap_or_default()
         } else { packaged }
     };
-    let examples: Vec<VoiceExample> = serde_json::from_str(fragments).unwrap_or_default();
+    let examples: Vec<VoiceExample> = serde_json::from_str(&fragments).unwrap_or_default();
     assert!(examples.iter().all(VoiceExample::is_approved_utterance), "factory utterances require dataset provenance");
     examples
 }
@@ -229,7 +233,7 @@ fn legacy_revisions(char_id: &str) -> BTreeSet<String> {
     if raw.trim().is_empty() {
         return BTreeSet::new();
     }
-    let parsed: serde_json::Value = match serde_json::from_str(raw) {
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
         Ok(value) => value,
         Err(_) => return BTreeSet::new(),
     };
@@ -489,7 +493,7 @@ mod tests {
     use super::*;
     #[test]
     fn trilingual_factory_preserves_identity_through_legacy_snapshot_upgrade() {
-        let current = factory_examples("vivian");
+        let current = factory_examples("fixture-a");
         let mut legacy = current.clone();
         for e in &mut legacy {
             let lang = match e.id.split('-').nth(1) {
@@ -509,7 +513,7 @@ mod tests {
 
     #[test]
     fn translations_require_all_languages_and_cannot_bypass_corpus_approval() {
-        let original = factory_examples("nana").remove(0);
+        let original = factory_examples("fixture-b").remove(0);
         assert!(original.valid_text());
         let mut changed = original.clone();
         changed.response["text"]["en"] = "An invented event happened to me.".into();
@@ -527,7 +531,7 @@ mod tests {
 
     #[test]
     fn fragments_survive_base_roundtrip_and_cannot_turn_into_paired_dialogue() {
-        let fragment = factory_examples("vivian").into_iter().find(|e|e.is_fragment()).unwrap();
+        let fragment = factory_examples("fixture-a").into_iter().find(|e|e.is_fragment()).unwrap();
         assert!(valid_example(&fragment));
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(BASE_FILE);
@@ -554,7 +558,7 @@ mod tests {
     }
     #[test]
     fn diary_review_cannot_rephrase_sourced_utterances() {
-        let original = factory_examples("nana").into_iter().find(|e|e.is_fragment()).unwrap();
+        let original = factory_examples("fixture-b").into_iter().find(|e|e.is_fragment()).unwrap();
         let mut changed = original.clone();
         changed.response["text"] = "模型自行润色的回应".into();
         let mut edit = ExampleEdit {id:original.id.clone(),reference:Some(fingerprint(&original)),
@@ -565,7 +569,7 @@ mod tests {
     }
     #[test]
     fn old_generated_override_cannot_hide_or_rewrite_a_sourced_quote() {
-        let original = factory_examples("vivian").into_iter().next().unwrap();
+        let original = factory_examples("fixture-a").into_iter().next().unwrap();
         let mut invented = original.clone();
         invented.response["text"] = "历史版本生成的台词".into();
         invented.source = None;
@@ -614,14 +618,14 @@ mod tests {
     #[test]
     fn factory_snapshot_migration_is_idempotent_and_preserves_local_changes() {
         let directory = tempfile::tempdir().unwrap();
-        let base = ensure_base_at(directory.path(), "vivian").unwrap();
+        let base = ensure_base_at(directory.path(), "fixture-a").unwrap();
         let path = directory.path().join(BASE_FILE);
         let before = std::fs::read(&path).unwrap();
-        ensure_base_at(directory.path(), "vivian").unwrap();
+        ensure_base_at(directory.path(), "fixture-a").unwrap();
         assert_eq!(before, std::fs::read(&path).unwrap());
         let mut custom = base; custom[0].response["text"] = "本地保留的回复".into();
         save_base_at(&path, &custom).unwrap();
-        assert_eq!(ensure_base_at(directory.path(), "vivian").unwrap()[0].response, custom[0].response);
+        assert_eq!(ensure_base_at(directory.path(), "fixture-a").unwrap()[0].response, custom[0].response);
     }
     pub(super) fn sample(id: &str) -> VoiceExample {
         serde_json::from_value(

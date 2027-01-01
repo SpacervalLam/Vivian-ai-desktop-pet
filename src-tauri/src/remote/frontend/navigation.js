@@ -1,7 +1,122 @@
-/* global hideModal, goHome, openPage */
+/* global hideModal, goHome, openPage, availablePetIds, currentCharId, memCharList, charAvatarHtml, escapeHtml, selectStageCharacter */
 (() => {
   const drawer=document.getElementById('navigationDrawer');
   const nav=drawer.querySelector('nav');
+  const bottom = document.getElementById('bottomNav');
+  const records = {memory:'记忆', diary:'日记', notes:'笔记', todo:'待办'};
+  let lastRecord = 'memory';
+  for (const page of ['home', 'wechat', 'memory', 'work']) {
+    const source = nav.querySelector('[data-page="' + page + '"]');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.tab = page;
+    button.append(source.querySelector('svg').cloneNode(true), page === 'memory' ? '记录' : source.textContent);
+    button.onclick = () => window.navigateMobile(page === 'memory' ? lastRecord : page);
+    bottom.append(button);
+  }
+  // Keep a single record selector in the current page header.
+  const recordNav = document.createElement('nav');
+  recordNav.className = 'record-nav';
+  recordNav.setAttribute('aria-label', '记录分类');
+  for (const [page, label] of Object.entries(records)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.record = page;
+    button.textContent = label;
+    button.onclick = () => window.navigateMobile(page);
+    recordNav.append(button);
+  }
+  function selectPage(page) {
+    const record = Object.keys(records).includes(page);
+    if (record) {
+      lastRecord = page;
+      const header = document.querySelector('.page.open .page-header');
+      header.querySelector('.page-title').hidden = true;
+      header.append(recordNav);
+    }
+    for (const button of [...bottom.children, ...recordNav.children]) {
+      const active = button.dataset.tab === (record ? 'memory' : page) || button.dataset.record === page;
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+  }
+  selectPage('home');
+  document.addEventListener('mobile:pagechange', event => selectPage(event.detail));
+
+  // Scroll only the strip, without moving a reading page or its visual viewport.
+  window.revealSelectedCharacter = strip => {
+    const button = strip.querySelector('[aria-pressed="true"]');
+    if (!button || strip.scrollWidth <= strip.clientWidth) return;
+    const item = button.getBoundingClientRect(), box = strip.getBoundingClientRect();
+    if (item.left < box.left || item.right > box.right) {
+      strip.scrollLeft += item.left - box.left - (box.width - item.width) / 2;
+    }
+  };
+  // Only build the visible page of choices. Opening the picker never loads a stage sprite.
+  const picker = document.getElementById('characterPicker');
+  const search = document.getElementById('pickerSearch');
+  const results = document.getElementById('pickerResults');
+  const prev = document.getElementById('pickerPrev');
+  const next = document.getElementById('pickerNext');
+  const pageSize = 24;
+  let pickerPage = 0;
+  function renderChoices(page) {
+    const query = search.value.trim().toLowerCase();
+    const matches = query ? memCharList.filter(({name,id}) =>
+      name.toLowerCase().includes(query) || id.includes(query)) : memCharList;
+    const pages = Math.ceil(matches.length / pageSize);
+    pickerPage = Math.max(0, Math.min(page, pages - 1));
+    const first = pickerPage * pageSize;
+    results.replaceChildren();
+    for (const {id,name} of matches.slice(first, first + pageSize)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.character = id;
+      button.setAttribute('aria-pressed', String(id === currentCharId));
+      const detail = name.toLowerCase() === id && !duplicateNames.has(id) ? '' : '<small>' + escapeHtml(id) + '</small>';
+      button.innerHTML = charAvatarHtml(id, 'stage-avatar') +
+        '<span><strong>' + escapeHtml(name) + '</strong>' + detail + '</span>';
+      button.onclick = () => {
+        picker.close();
+        if (id !== currentCharId) selectStageCharacter(id);
+      };
+      results.append(button);
+    }
+    if (!matches.length) results.textContent = '没有找到匹配的角色';
+    results.scrollTop = 0;
+    document.getElementById('pickerPages').hidden = pages <= 1;
+    document.getElementById('pickerCount').textContent = (pickerPage + 1) + ' / ' + pages;
+    prev.disabled = pickerPage === 0;
+    next.disabled = pickerPage + 1 >= pages;
+  }
+  const duplicateNames = new Set();
+  function indexNames() {
+    const seen = new Set();
+    duplicateNames.clear();
+    for (const character of memCharList) {
+      const name = character.name.toLowerCase();
+      if (seen.has(name)) duplicateNames.add(name);
+      seen.add(name);
+    }
+  }
+  document.getElementById('stageSelect').onclick = () => {
+    search.value = '';
+    renderChoices(Math.floor(availablePetIds.indexOf(currentCharId) / pageSize));
+    picker.showModal();
+    results.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
+  };
+  prev.onclick = () => renderChoices(pickerPage - 1);
+  next.onclick = () => renderChoices(pickerPage + 1);
+  search.oninput = () => renderChoices(0);
+  document.getElementById('pickerClose').onclick = () => picker.close();
+  picker.onclick = event => { if (event.target === picker) picker.close(); };
+  picker.onclose = () => { if (!picker.open) results.replaceChildren(); };
+  document.addEventListener('mobile:characters-ready', () => {
+    indexNames();
+    if (picker.open) renderChoices(pickerPage);
+  });
+  document.addEventListener('mobile:pagechange', () => { if (picker.open) picker.close(); });
+
   let previousFocus=null, suppressClickUntil=0, suppressedTarget=null, gesture=null;
   const isOpen=()=>drawer.classList.contains('open');
   window.openNavigation=()=>{
@@ -26,7 +141,11 @@
     if(page==='home')goHome();else openPage(null,page);
   };
   drawer.querySelector('.navigation-backdrop').onclick=window.closeNavigation;
-  const start=(x,y,target)=>{gesture={x,y,target,dx:0,dy:0,locked:''};};
+  const start=(x,y,target)=>{
+    const strip = target.closest('.mem-tabs, .mobile-segments');
+    gesture = picker.open || target.closest('.panel-grip') || (strip && strip.scrollWidth > strip.clientWidth)
+      ? null : {x,y,target,dx:0,dy:0,locked:''};
+  };
   const move=(x,y,event)=>{
     if(!gesture)return;
     gesture.dx=x-gesture.x;gesture.dy=y-gesture.y;

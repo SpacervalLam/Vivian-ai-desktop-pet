@@ -36,7 +36,17 @@ fn item_to_value(item: &crate::memory::types::MemoryItem) -> Value {
 #[tauri::command]
 pub async fn get_memory_topics(state: State<'_, Arc<AppState>>, character_id: Option<String>)
     -> Result<Vec<crate::memory::topic_manager::Topic>, String> {
-    let memory = state.get_character(character_id.as_deref())?.brain.memory.clone();
+    let character = state.get_character(character_id.as_deref())?;
+    let memory = character.brain.memory.clone();
+    if memory.topics.has_pending() {
+        if let Some(chain) = character.brain.chat_chain.as_ref() {
+            let organizer = chain.topic_organizer.clone();
+            let mem = memory.clone();
+            tokio::spawn(async move {
+                organizer.organize(&mem, true).await;
+            });
+        }
+    }
     memory.topics.list().map_err(err_str)
 }
 
@@ -172,9 +182,17 @@ pub async fn clear_all_memories(
         .dialogue
         .clear_history_file()
         .map_err(err_str)?;
-    // 清空多级对话存档（由聊天历史压缩而来，历史清空后失去依据）
+    // 清空多级对话存档、时间戳短期记忆与用户认知模型（历史清空后失去依据）
     if let Some(chain) = &character.brain.chat_chain {
         chain.conversation_archive.write().clear();
+        chain.time_stamped.write().clear();
+        if let Err(e) = chain.user_model.clear_all() {
+            tracing::warn!("[clear_all_memories] 清空用户认知模型失败: {e}");
+        }
+    }
+    // 清空关系叙事持久化文件
+    if let Err(e) = crate::memory::relationship_narrative::clear(&char_id) {
+        tracing::warn!("[clear_all_memories] 清空关系叙事失败: {e}");
     }
     // 重置关系数值与交互统计
     character

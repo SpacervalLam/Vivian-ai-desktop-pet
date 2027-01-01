@@ -1,6 +1,7 @@
 {
   "name": "@vivian/3d-apartment",
   "version": "1.1.1",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "scripts": {

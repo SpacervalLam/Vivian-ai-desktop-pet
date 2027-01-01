@@ -155,6 +155,13 @@ impl WorkQuestionRegistry {
         self.pending.lock().get(&question_id).is_some_and(|entry| entry.session_id == session_id)
     }
 
+    pub fn session_id_for_question(&self, question_id: u64) -> Option<String> {
+        self.pending
+            .lock()
+            .get(&question_id)
+            .map(|entry| entry.session_id.clone())
+    }
+
     /// 创建一个提问请求，返回 `(question_id, receiver)`。
     pub fn create_question(
         &self,

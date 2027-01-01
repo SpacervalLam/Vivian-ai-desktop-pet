@@ -24,14 +24,19 @@ fn valid_id(s:&str)->bool {!s.is_empty()&&s.len()<=100&&s.bytes().all(|c|c.is_as
 fn character(s:&str)->Result<(),String>{if crate::character_packages::contains(s){Ok(())}else{Err("未知贴纸角色".into())}}
 fn custom()->Vec<StickerEntry>{std::fs::read(dir().join("catalog.json")).ok().and_then(|s|serde_json::from_slice(&s).ok()).unwrap_or_default()}
 static BUILTINS:Lazy<Vec<StickerEntry>> = Lazy::new(||serde_json::from_str(include_str!("../../public/stickers/catalog.json")).expect("valid builtin sticker catalog"));
-fn package_stickers()->Vec<StickerEntry>{crate::character_packages::active().into_iter().flat_map(|p| serde_json::from_str::<Vec<StickerEntry>>(crate::character_packages::text(&p.id,"stickers.json")).unwrap_or_default()).collect()}
+fn package_stickers()->Vec<StickerEntry>{crate::character_packages::active().into_iter().flat_map(|p| serde_json::from_str::<Vec<StickerEntry>>(&crate::character_packages::text(&p.id,"stickers.json")).unwrap_or_default()).collect()}
 fn builtins()->Vec<StickerEntry>{
     let mut rows=package_stickers();
     let builtin_ids:std::collections::HashSet<_>=rows.iter().map(|row|row.id.clone()).collect();
     rows.extend(BUILTINS.iter().filter(|row|!builtin_ids.contains(&row.id)).cloned());
     #[cfg(test)]
     if rows.is_empty() {
-        rows = serde_json::from_str(include_str!("../../character-packs/deepseek/prompts/stickers.json")).unwrap_or_default();
+        rows = ["happy", "curious", "heart", "thanks", "peek", "shy"].into_iter()
+            .map(|kind| StickerEntry {
+                id: format!("fixture_{kind}_01"), character_id: "fixture".into(),
+                category: kind.into(), version:"2".into(), label:kind.into(),
+                meaning:format!("express {kind}"), builtin:true, filename:format!("{kind}.webp"),
+            }).collect();
     }
     rows
 }
@@ -185,19 +190,16 @@ pub fn finalize(state:&mut crate::pipeline::state::PipelineState){
  finalize(&mut state);assert!(state.sticker.is_none());
  }
  #[test] fn selection_is_shared_and_cooldown_tracks_reaction_type(){
- let rows=catalog("vivian");
- for character_id in ["vivian","nana","deepseek","claude"] {
-   assert_eq!(catalog(character_id).iter().map(|s|&s.id).collect::<Vec<_>>(),rows.iter().map(|s|&s.id).collect::<Vec<_>>());
-   assert!(choose(&mut Usage::default(),Some("nana_happy_01"),&catalog(character_id),"normal",true,false).is_some());
- }
+ let rows=builtins();
+ assert!(choose(&mut Usage::default(),Some("custom_happy_01"),&rows,"normal",true,false).is_some());
  let mut u=Usage::default();
- assert!(choose(&mut u,Some("vivian_happy_01"),&rows,"normal",false,false).is_some());
- for _ in 0..3{assert!(choose(&mut u,Some("vivian_curious_01"),&rows,"normal",false,false).is_none());}
- assert!(choose(&mut u,Some("vivian_curious_01"),&rows,"normal",false,false).is_some());
- assert!(choose(&mut u,Some("vivian_happy_01"),&rows,"normal",false,false).is_none());
- assert!(choose(&mut u,Some("vivian_happy_01"),&rows,"normal",true,false).is_some());
- assert!(choose(&mut u,Some("vivian_heart_01"),&rows,"off",true,false).is_none());
- assert!(choose(&mut u,Some("vivian_heart_01"),&rows,"normal",true,true).is_none());
+ assert!(choose(&mut u,Some("custom_happy_01"),&rows,"normal",false,false).is_some());
+ for _ in 0..3{assert!(choose(&mut u,Some("custom_curious_01"),&rows,"normal",false,false).is_none());}
+ assert!(choose(&mut u,Some("custom_curious_01"),&rows,"normal",false,false).is_some());
+ assert!(choose(&mut u,Some("custom_happy_01"),&rows,"normal",false,false).is_none());
+ assert!(choose(&mut u,Some("custom_happy_01"),&rows,"normal",true,false).is_some());
+ assert!(choose(&mut u,Some("custom_heart_01"),&rows,"off",true,false).is_none());
+ assert!(choose(&mut u,Some("custom_heart_01"),&rows,"normal",true,true).is_none());
  }
  #[test] fn every_artwork_in_a_type_is_selectable_without_role_filtering(){
  let rows=builtins();let pool=rows.iter().filter(|row|row.category_id()=="happy").collect::<Vec<_>>();
@@ -230,9 +232,9 @@ pub fn finalize(state:&mut crate::pipeline::state::PipelineState){
  let mut state=crate::pipeline::state::PipelineState::default();state.current_channel="wechat".into();state.intent="no_reply".into();state.sticker_id=Some("vivian_happy_01".into());state.metadata["sticker_character_id"]=serde_json::json!("vivian");finalize(&mut state);assert!(state.sticker.is_none());
  }
  #[test] fn old_versions_and_untrusted_paths_are_not_generated_by_selection(){
- let rows=catalog("nana");let mut usage=Usage::default();
+ let rows=builtins();let mut usage=Usage::default();
  assert!(choose(&mut usage,Some("../../outside"),&rows,"normal",true,false).is_none());
- let sticker=choose(&mut usage,Some("nana_thanks_01"),&rows,"normal",true,false).unwrap();assert_eq!(sticker.version,"2");assert_eq!(legacy_category(&sticker.id),Some("thanks"));
+ let sticker=choose(&mut usage,Some("custom_thanks_01"),&rows,"normal",true,false).unwrap();assert_eq!(sticker.version,"2");assert_eq!(legacy_category(&sticker.id),Some("thanks"));
  assert_eq!(builtin_resource_url(&sticker.id,"1"),builtin_resource_url(&sticker.id,"2"));
  assert!(builtin_resource_url(&sticker.id,"2").unwrap().ends_with(".webp"));
  assert_eq!(legacy_category("nana_ds_peek_01"),Some("peek"));

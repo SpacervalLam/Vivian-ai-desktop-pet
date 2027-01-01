@@ -292,8 +292,8 @@ impl RelationshipFactsEngine {
     }
 
     /// 对某对关系执行容量淘汰：超出 MAX_FACTS_PER_PAIR 时，
-    /// FIFO 淘汰 reinforcement_count == 0 中最旧的（按 created_at 升序）。
-    /// 若无可淘汰的零计数事实，则保持现状。
+    /// 优先淘汰 reinforcement_count == 0 中最旧的；若仍超限，则按
+    /// `(reinforcement_count, last_reinforced_at, created_at)` 升序兜底淘汰，保证单对关系有界。
     fn evict_for_pair(facts: &mut Vec<RelationshipFact>, owner: &str, target: &str) {
         let pair_count = facts
             .iter()
@@ -304,25 +304,30 @@ impl RelationshipFactsEngine {
         }
         let to_remove = pair_count - MAX_FACTS_PER_PAIR;
 
-        // 收集该对关系中 reinforcement_count == 0 的事实索引，按 created_at 升序
-        let mut zero_idx: Vec<usize> = facts
+        let mut pair_idx: Vec<usize> = facts
             .iter()
             .enumerate()
-            .filter(|(_, f)| {
-                f.owner_agent == owner
-                    && f.target_agent == target
-                    && f.reinforcement_count == 0
-            })
+            .filter(|(_, f)| f.owner_agent == owner && f.target_agent == target)
             .map(|(i, _)| i)
             .collect();
-        zero_idx.sort_by(|&a, &b| {
-            facts[a]
-                .created_at
-                .partial_cmp(&facts[b].created_at)
-                .unwrap_or(std::cmp::Ordering::Equal)
+        pair_idx.sort_by(|&a, &b| {
+            let fa = &facts[a];
+            let fb = &facts[b];
+            fa.reinforcement_count
+                .cmp(&fb.reinforcement_count)
+                .then_with(|| {
+                    fa.last_reinforced_at
+                        .partial_cmp(&fb.last_reinforced_at)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| {
+                    fa.created_at
+                        .partial_cmp(&fb.created_at)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
 
-        let ids_to_remove: std::collections::HashSet<String> = zero_idx
+        let ids_to_remove: std::collections::HashSet<String> = pair_idx
             .iter()
             .take(to_remove)
             .map(|&i| facts[i].id.clone())
@@ -345,5 +350,30 @@ fn capitalize_first(s: &str) -> String {
     match chars.next() {
         None => String::new(),
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evict_for_pair_enforces_cap_even_when_all_facts_are_reinforced() {
+        let mut facts: Vec<RelationshipFact> = (0..35)
+            .map(|i| RelationshipFact {
+                id: format!("rf-{i}"),
+                owner_agent: "vivian".into(),
+                target_agent: "nana".into(),
+                fact_text: format!("fact {i}"),
+                category: FactCategory::Personality,
+                confidence: 0.7,
+                created_at: i as f64,
+                last_reinforced_at: i as f64,
+                reinforcement_count: 1 + (i % 3) as u32,
+                source_event_ids: vec![],
+            })
+            .collect();
+        RelationshipFactsEngine::evict_for_pair(&mut facts, "vivian", "nana");
+        assert_eq!(facts.len(), MAX_FACTS_PER_PAIR);
     }
 }

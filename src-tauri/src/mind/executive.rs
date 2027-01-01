@@ -248,6 +248,47 @@ impl BrainExecutive {
         self.state.read().active_intention.clone()
     }
 
+    /// 外部交互或手动唤醒：若当前处于 `RestAndRecover`，平滑切回 `QuietPresence` 并结束对应休息日程，
+    /// 避免 10 秒后被 `phase_self_update` 再次拖回休眠并重启整理流程。
+    pub fn wake_from_rest(&self, now: i64) -> bool {
+        let mut dirty = false;
+        {
+            let mut st = self.state.write();
+            if st.active_intention.kind == BrainIntentionKind::RestAndRecover {
+                if let Some(bid) = st.active_intention.agenda_block_id.clone() {
+                    let done = vec![super::agenda::AgendaUpdate {
+                        action: super::agenda::AgendaAction::Complete,
+                        id: bid,
+                        kind: None,
+                        title: String::new(),
+                        rationale: String::new(),
+                        topic: None,
+                        delay_mins: None,
+                        duration_mins: None,
+                    }];
+                    st.agenda.apply_updates(&done, now);
+                }
+                Self::transition_locked(
+                    &mut st,
+                    CommittedIntention {
+                        kind: BrainIntentionKind::QuietPresence,
+                        rationale: "被叫醒了".into(),
+                        topic: None,
+                        committed_at: now,
+                        expires_at: now + 3600,
+                        agenda_block_id: None,
+                        origin: IntentionOrigin::HomeostaticBaseline,
+                    },
+                );
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.checkpoint();
+        }
+        dirty
+    }
+
     /// 获取供 Inspector / 前端查看的完整快照
     pub fn snapshot(&self) -> ExecutiveSnapshot {
         let st = self.state.read();
@@ -490,8 +531,9 @@ impl BrainExecutive {
             {
                 let was_rest = st.active_intention.kind == BrainIntentionKind::RestAndRecover;
                 let sp = endocrine.sleep_pressure();
-                if was_rest && sp > SLEEP_GATE_EXIT_THRESHOLD {
-                    // 还没睡够：自然续一段休息而不是硬醒
+                if was_rest && endocrine.is_resting && sp > SLEEP_GATE_EXIT_THRESHOLD {
+                    // 仅在实际处于生理休息态且睡眠压尚未充分释放时才自然续一段休息；
+                    // 若因 Busy 等原因未能进入生理休息，不无限续期避免死锁。
                     st.active_intention.expires_at = now + 15 * 60;
                 } else {
                     Self::transition_locked(

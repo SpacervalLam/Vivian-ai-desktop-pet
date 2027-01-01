@@ -9,8 +9,6 @@ button { touch-action: manipulation; }
 button:disabled { cursor: default; opacity: .55; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--mobile-accent); outline-offset: 3px; }
 .page-header, .home-header { position: relative; }
-.home-header .character-switch { margin-right: 48px; min-width: 0; }
-.home-header .character-switch button { padding-inline: 10px; min-width: 0; }
 .mobile-navigation-button { position: absolute; right: 16px; top: calc(12px + var(--st)); display: grid; place-items: center; width: 44px; height: 44px; padding: 10px; border: 1px solid var(--mobile-line); border-radius: 15px; color: var(--mobile-accent); background: var(--card); cursor: pointer; }
 .mobile-navigation-button svg { width: 22px; height: 22px; }
 .mobile-nav { gap: 4px; }
@@ -123,7 +121,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--mobile-accent);
 .mobile-pending-details { padding-bottom: 8px; overflow-wrap: anywhere; }
 .mobile-confirm-args { margin: 8px 0; }
 .mobile-confirm-args pre { max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-.mobile-work-composer { flex-shrink: 0; padding: 10px 14px calc(12px + var(--sb)); border-top: 1px solid var(--mobile-line); background: var(--card); }
+.mobile-work-composer { flex-shrink: 0; padding: 10px 14px 12px; border-top: 1px solid var(--mobile-line); background: var(--card); }
 .mobile-work-composer textarea, .mobile-work-question textarea { width: 100%; min-height: 52px; max-height: 100px; resize: vertical; padding: 11px 12px; border: 1px solid var(--mobile-line); border-radius: 12px; background: var(--bg); color: var(--text); font-size: 16px; line-height: 1.5; }
 .mobile-work-composer > div { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
 .mobile-work-composer .mobile-caption { flex: 1; font-size: 10px; }
@@ -145,14 +143,12 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--mobile-accent);
 .note-front .mobile-note-actions { touch-action: manipulation; }
 .note-swipe { border-radius: 22px; }
 .note-swipe:not(.open):not(.dragging) .note-actions { visibility: hidden; }
-.toast-item { background: var(--card); color: var(--text); border-color: var(--mobile-line); }
 #pageNotes .list-view > .mobile-search { margin-bottom: 0; }
 @media (max-width: 359px) {
   .mobile-content { padding-inline: 14px; }
   .mobile-mood-pill { padding-inline: 7px; }
   .diary-date-filter { gap: 6px; }
   .diary-date-filter > label { display: none; }
-  .home-header .character-switch button { font-size: 12px; padding-inline: 8px; }
 }
 @media (prefers-color-scheme: dark) {
   /* 深色下只重排内容页自己的软色；聊天底色/气泡/页头/舞台都归 index.html 的 iOS 令牌管，
@@ -163,7 +159,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--mobile-accent);
   .mobile-nav button[aria-current='page'], .memory-layer[aria-pressed='true'], .memory-controls .mem-tabs, .memory-kind { background: var(--mobile-soft); color: var(--text); }
   .memory-controls .mem-tab.active { background: var(--card); color: var(--text); }
   .field input, .field textarea, .field select, .block-editor textarea, .block-editor select { background: var(--fill); color: var(--text); }
-  .character-switch { background: var(--mobile-soft); }
   .mobile-mind-hero { --owner-surface: #2c2c2e; }
   .mobile-mind-hero.owner-default { --owner-surface: #2b2823; --owner-color: color-mix(in srgb, var(--owner-accent, #e0c18d) 78%, #fff); }
   .mobile-work-status.is-running { background: #22301f; color: #b5d5ae; }

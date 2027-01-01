@@ -89,7 +89,7 @@ pub struct ToolCallResult {
     pub goal_completed: bool,
     /// Pixels remain out of JSON logs and are supplied as model image parts.
     #[serde(skip)]
-    pub images: Option<Vec<crate::brain::coding_agent::CodingImage>>,
+    pub images: Option<Vec<crate::types::attachment::CodingImage>>,
 }
 impl std::fmt::Debug for ToolCallResult {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
@@ -1466,6 +1466,7 @@ pub const CHAT_MEMORY_TOOLS: &[&str] = &[
 /// 这些是陪伴对话里最可能被立刻用到、又不属于“每轮必备”的工具：
 /// 查资料、打开网页、截图、制定计划、委派工作、加待办。
 const CHAT_DEFAULT_TOOLS: &[&str] = &[
+    "image_search",
     "web_search",
     "read_content",
     "open_url",
@@ -1550,6 +1551,9 @@ fn apply_schema_budget(
 /// 已把工具从注册表移除，它们根本不会进入工具面，这里无需再判定。
 /// 角色相关的可用性（日记前置条件）在 PromptBuildingStep 的 `hidden` 里按 char_id 判定。
 pub(crate) fn tool_available_now(name: &str) -> bool {
+    if name == "image_search" {
+        return crate::tools::builtin::image_search::available();
+    }
     if name.starts_with("mcp__browser__") {
         return crate::browser_bridge::tools::global_bridge()
             .is_some_and(|bridge| bridge.is_connected());

@@ -88,6 +88,8 @@ pub struct Mind {
     /// 持久化草稿纸：未定稿念头、猜想、阅读/推演质料（最多 12 条，48h TTL）
     pub scratchpad: Arc<RwLock<super::scratchpad::Scratchpad>>,
     pub inbox: Arc<super::inbox::Inbox>,
+    /// 待澄清的用户习惯冲突观察（纯运行时，2h TTL，避免被 WorkingMemory 80 字符截断丢失）
+    pending_belief_conflict: Arc<RwLock<Option<(String, i64)>>>,
     pub thought_context_version: std::sync::atomic::AtomicU64,
     pub thought_refresh_in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// current_thought 累积缓冲区（内心 OS 提示词注入用）
@@ -194,6 +196,7 @@ impl Mind {
             peer_learning: Arc::new(RwLock::new(peer_learning)),
             scratchpad: Arc::new(RwLock::new(scratchpad)),
             inbox: super::inbox::Inbox::shared(mind_dir.join("interaction_inbox.json")),
+            pending_belief_conflict: Arc::new(RwLock::new(None)),
             thought_context_version: std::sync::atomic::AtomicU64::new(0),
             thought_refresh_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             accumulated_thoughts: Arc::new(RwLock::new(Vec::new())),
@@ -290,6 +293,29 @@ impl Mind {
         self.scratchpad.read().snapshot(now, limit)
     }
 
+    /// 暂存完整的用户习惯冲突提示段（2 小时 TTL），避免被工作记忆 80 字符截断丢失引导指令。
+    pub fn set_pending_belief_conflict(&self, section: String, now: i64) {
+        if section.trim().is_empty() {
+            return;
+        }
+        *self.pending_belief_conflict.write() = Some((section, now));
+    }
+
+    /// 读取仍在有效期（2 小时）内的完整习惯冲突提示段。
+    pub fn pending_belief_conflict_section(&self, now: i64) -> Option<String> {
+        const CONFLICT_TTL_SECS: i64 = 2 * 3600;
+        let guard = self.pending_belief_conflict.read();
+        guard
+            .as_ref()
+            .filter(|(_, ts)| now.saturating_sub(*ts) <= CONFLICT_TTL_SECS)
+            .map(|(text, _)| text.clone())
+    }
+
+    /// 对话消费过习惯冲突提示后立即清空，防止 2 小时内反复追问同一冲突。
+    pub fn clear_pending_belief_conflict(&self) {
+        *self.pending_belief_conflict.write() = None;
+    }
+
     pub fn scratchpad_for_dream(&self, after: i64, before: i64, limit: usize) -> Vec<serde_json::Value> {
         let mut pad = self.scratchpad.write();
         let items = pad.for_dream(after, before, limit);
@@ -350,6 +376,7 @@ impl Mind {
     pub fn activate_peer_fallbacks(&self, now: i64) {
         let mut opportunities = self.conversation_opportunities.write();
         if opportunities.threads.activate_peer_fallbacks(now) {
+            opportunities.threads.continuation.retry_interrupted(now);
             if let Err(error) = self.save_thought_threads(&opportunities.threads) { tracing::warn!("同伴回退状态保存失败: {error}"); }
             self.thought_context_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             opportunities.replace(None);
@@ -558,35 +585,45 @@ impl Mind {
                 self.psychology.apply_endocrine_stimulus(crate::psychology::EndocrineStimulus::SelfRegulation{calm:0.12,enter_rest:false});
             }
         }
+        // 先记录是否为 compact continuation pass（plan_continuation 会清掉 in_flight 标记）
+        let was_continuation = opportunities.threads.continuation.in_flight_context().is_some();
         // Only the exact records offered before this request may authorize a proposal.
         let changed = opportunities.apply_synthesis(&output, grounding, user_present, now);
         let validated_opp = opportunities.fresh(now);
-        let endo = self.psychology.endocrine();
-        let (sync_resting, self_reg) = self.executive.commit_system2_decision(
-            output.primary_intention,
-            &output.thought,
-            validated_opp.as_ref(),
-            &output.agenda_updates,
-            output.self_regulation.as_ref(),
-            &endo,
-            now as i64,
-        );
-        // A contradictory conversation proposal cannot override a private decision
-        // or switch the recipient selected by the executive.
-        if !self.executive.active_intention().kind.is_social() {
-            opportunities.replace(None);
-        }
-        if let Some(resting) = sync_resting {
-            self.psychology.set_resting(resting);
-        }
-        if let Some(reg) = self_reg {
-            if reg.calm > 0.01 || reg.enter_rest {
-                self.psychology.apply_endocrine_stimulus(
-                    crate::psychology::EndocrineStimulus::SelfRegulation {
-                        calm: reg.calm,
-                        enter_rest: reg.enter_rest,
-                    },
-                );
+        // 紧凑续想 pass 仅更新草稿/单条思绪/下一步，不携带完整意图决策时不得覆盖当前 active_intention 与 social_urge。
+        let continuation_only = was_continuation
+            && output.primary_intention.is_none()
+            && output.agenda_updates.is_empty()
+            && output.self_regulation.is_none()
+            && validated_opp.is_none();
+        if !continuation_only {
+            let endo = self.psychology.endocrine();
+            let (sync_resting, self_reg) = self.executive.commit_system2_decision(
+                output.primary_intention,
+                &output.thought,
+                validated_opp.as_ref(),
+                &output.agenda_updates,
+                output.self_regulation.as_ref(),
+                &endo,
+                now as i64,
+            );
+            // A contradictory conversation proposal cannot override a private decision
+            // or switch the recipient selected by the executive.
+            if !self.executive.active_intention().kind.is_social() {
+                opportunities.replace(None);
+            }
+            if let Some(resting) = sync_resting {
+                self.psychology.set_resting(resting);
+            }
+            if let Some(reg) = self_reg {
+                if reg.calm > 0.01 || reg.enter_rest {
+                    self.psychology.apply_endocrine_stimulus(
+                        crate::psychology::EndocrineStimulus::SelfRegulation {
+                            calm: reg.calm,
+                            enter_rest: reg.enter_rest,
+                        },
+                    );
+                }
             }
         }
         // A slow provider must not turn "in 60 seconds" into an immediate retry.
@@ -595,8 +632,14 @@ impl Mind {
         );
         let planned = !waiting && opportunities.threads.plan_continuation(output.next_thought.as_ref(), completed_at);
         let learned = {
-        let scratch_source = if reviewing { "review" } else if opportunities.threads.continuation.in_flight_context().is_some() { "continuation" } else { "thought" };
-        self.apply_scratchpad_updates(&output.scratchpad_updates, scratch_source, completed_at);
+            let scratch_source = if reviewing {
+                "review"
+            } else if was_continuation {
+                "continuation"
+            } else {
+                "thought"
+            };
+            self.apply_scratchpad_updates(&output.scratchpad_updates, scratch_source, completed_at);
             let mut learning = self.peer_learning.write();
             let previous = learning.clone();
             let notes = learning.learn(&output.learning_updates, now as i64);
@@ -610,14 +653,19 @@ impl Mind {
         };
         {
             let mut cur = self.current_thought.write();
-            if let Some(prev) = cur.take() {
-                if !prev.trim().is_empty() && prev.trim() != output.thought.trim() {
-                    self.push_accumulated_thought(prev);
+            let new_thought = output.thought.trim();
+            if !new_thought.is_empty() {
+                if let Some(prev) = cur.take() {
+                    if !prev.trim().is_empty() && prev.trim() != new_thought {
+                        self.push_accumulated_thought(prev);
+                    }
                 }
+                *cur = Some(output.thought);
             }
-            if !output.thought.trim().is_empty() { *cur = Some(output.thought); }
         }
-        *self.social_urge.write() = output.social_urge.clamp(0.0, 1.0);
+        if !continuation_only {
+            *self.social_urge.write() = output.social_urge.clamp(0.0, 1.0);
+        }
         *self.thought_generated_at.write() = chrono::Utc::now().timestamp() as f64;
         if changed || planned {
             if let Err(error) = self.save_thought_threads(&opportunities.threads) {
@@ -646,6 +694,12 @@ impl Mind {
             }
         }
         candidate
+    }
+
+    pub fn has_due_continuation(&self, now: i64) -> bool {
+        let opportunities = self.conversation_opportunities.read();
+        let anchors = opportunities.threads.continuation_anchors(now, true);
+        opportunities.threads.continuation.is_due(&anchors, now)
     }
 
     pub fn claim_due_continuation(&self, now: i64) -> bool {
@@ -801,6 +855,8 @@ impl Mind {
     /// 调用方应保证 ~30s 间隔（由 `Brain::proactive_tick` 节流）。
     /// 每次调用后持久化 Belief/Goal（Attention 不持久化）。
     pub fn mind_tick(&self, dt_secs: f64, now: i64) {
+        // 防御性夹逼：防止冷启动或系统休眠恢复时的超大 dt 一次性清空全部认知状态
+        let dt_secs = if dt_secs.is_finite() { dt_secs.clamp(0.0, 300.0) } else { 0.0 };
         // 1. Attention Drift：基于时间的指数衰减
         //    衰减率：每分钟衰减到 ~0.85（即 0.85^(dt/60)），低于 0.05 的条目移除
         {
@@ -814,10 +870,10 @@ impl Mind {
             att.last_updated = now;
         }
 
-        // 2. Goal Update：优先级衰减 + 超时淘汰 + 活跃数上限
+        // 2. Goal Update：优先级按小时缓慢衰减 + 超时淘汰 + 活跃数上限
         {
             let mut store = self.goals.write();
-            let dt_factor = (dt_secs / 30.0).max(0.0);
+            let dt_hours = (dt_secs / 3600.0).max(0.0);
             for g in &mut store.goals {
                 if g.active {
                     // 超时目标直接淘汰
@@ -825,8 +881,8 @@ impl Mind {
                         g.active = false;
                         continue;
                     }
-                    // 优先级衰减：每 30s 衰减到 g.decay_rate（默认 0.97）
-                    g.priority *= g.decay_rate.powf(dt_factor);
+                    // 优先级衰减：每小时衰减到 g.decay_rate（默认 0.97，半衰期 ~23 小时）
+                    g.priority *= g.decay_rate.powf(dt_hours);
                     if g.priority < 0.1 {
                         g.active = false;
                     }
@@ -853,19 +909,19 @@ impl Mind {
             }
         }
 
-        // 3. Belief Consolidation：按 category 差异化 confidence 衰减
+        // 3. Belief Consolidation：按 category 差异化按小时衰减（保留长期人格/习惯连续性）
         {
             let mut store = self.beliefs.write();
-            let dt_min: f64 = (dt_secs / 60.0).max(0.0);
+            let dt_hours: f64 = (dt_secs / 3600.0).max(0.0);
             for b in &mut store.beliefs {
-                let decay_per_min: f64 = match b.category {
+                let decay_per_hour: f64 = match b.category {
                     super::belief::BeliefCategory::Trait => 1.0,         // 特质不衰减
-                    super::belief::BeliefCategory::Habit => 0.995,      // 习惯极慢衰减
-                    super::belief::BeliefCategory::Preference => 0.997, // 偏好几乎不衰减
-                    super::belief::BeliefCategory::State => 0.95,       // 状态高衰减
-                    super::belief::BeliefCategory::Relationship => 0.99, // 关系慢衰减
+                    super::belief::BeliefCategory::Preference => 0.999,  // 偏好极慢衰减（半衰期 ~29 天）
+                    super::belief::BeliefCategory::Habit => 0.998,       // 习惯慢衰减（半衰期 ~14 天）
+                    super::belief::BeliefCategory::Relationship => 0.997,// 关系认知慢衰减（半衰期 ~9.5 天）
+                    super::belief::BeliefCategory::State => 0.85,        // 短期状态较快衰减（半衰期 ~4.3 小时）
                 };
-                b.confidence *= decay_per_min.powf(dt_min);
+                b.confidence *= decay_per_hour.powf(dt_hours);
             }
             // 淘汰低置信（< 0.1）
             store.beliefs.retain(|b| b.confidence >= 0.1);
@@ -996,6 +1052,9 @@ impl Mind {
         if let Some(notes) = self.peer_learning.read().prompt_notes() { sections.push(notes); }
         if let Some(drafts) = self.scratchpad.read().render_for_chat(chrono::Utc::now().timestamp(), lang) {
             sections.push(drafts);
+        }
+        if let Some(conflict) = self.pending_belief_conflict_section(chrono::Utc::now().timestamp()) {
+            sections.push(conflict);
         }
 
         if sections.is_empty() {

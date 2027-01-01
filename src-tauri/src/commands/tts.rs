@@ -148,10 +148,37 @@ pub async fn set_tts_config(
 pub async fn list_tts_voices(
     state: State<'_, Arc<AppState>>,
     character_id: Option<String>,
+    engine: Option<crate::speech::TtsEngine>,
 ) -> Result<Value, String> {
     let tts = state.get_character(character_id.as_deref())?.brain.tts.clone();
-    let voices = tts.list_voices().await.map_err(|e| e.to_string())?;
+    let voices = tts.list_voices_for(engine).await.map_err(|e| e.to_string())?;
     serde_json::to_value(voices).map_err(|e| e.to_string())
+}
+
+/// Probe or preview a character draft without saving it or falling back to another provider.
+#[tauri::command]
+pub async fn moss_tts_action(
+    state: State<'_, Arc<AppState>>, character_id: String, config: TtsConfig,
+    action: String, text: Option<String>,
+) -> Result<Value, String> {
+    use crate::speech::{tts_backend::TtsBackend, tts_moss};
+    let tts = state.get_character(Some(&character_id))?.brain.tts.clone();
+    match action.as_str() {
+        "public" | "private" => {
+            let voices = tts_moss::voices(&config, action == "private").await.map_err(|e| e.to_string())?;
+            return serde_json::to_value(voices).map_err(|e| e.to_string());
+        }
+        "test" => {
+            tts_moss::MossBackend.synthesize("你好", &config).await.map_err(|e| e.to_string())?;
+        }
+        "preview" => {
+            let sample = text.unwrap_or_default();
+            if sample.trim().is_empty() || sample.chars().count() > 300 { return Err("请输入 1 到 300 字的试听文本".into()); }
+            tts.preview_moss(&sample, config).await.map_err(|e| e.to_string())?;
+        }
+        _ => return Err("未知的 MOSS TTS 操作".into()),
+    }
+    Ok(Value::Null)
 }
 
 /// 测试当前 TTS 后端(合成一小段文本,不播放)

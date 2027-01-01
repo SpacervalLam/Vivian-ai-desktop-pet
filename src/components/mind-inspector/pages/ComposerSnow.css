@@ -1,0 +1,119 @@
+.composer-snowfall {
+  position: absolute;
+  inset: 0 var(--codex-pinned-reserve, 0px) 0 0;
+  overflow: hidden;
+  color: #83a3be;
+  pointer-events: none;
+}
+.composer-snowfall.is-local {
+  top: auto;
+  height: min(130px, 30%);
+  mask-image: linear-gradient(transparent, #000);
+}
+.composer-snowfall::before,
+.composer-snowfall::after {
+  content: '';
+  position: absolute;
+  inset: -420px -40px 0;
+  opacity: .48;
+  background:
+    radial-gradient(circle at 5% 31%, currentColor .8px, transparent 1.6px),
+    radial-gradient(circle at 9% 75%, currentColor .8px, transparent 1.5px),
+    radial-gradient(circle at 16% 12%, currentColor 1px, transparent 1.9px),
+    radial-gradient(circle at 24% 58%, currentColor .5px, transparent 1.2px),
+    radial-gradient(circle at 29% 88%, currentColor .8px, transparent 1.5px),
+    radial-gradient(circle at 36% 42%, currentColor .6px, transparent 1.3px),
+    radial-gradient(circle at 43% 18%, currentColor .5px, transparent 1.4px),
+    radial-gradient(circle at 47% 72%, currentColor 1px, transparent 1.9px),
+    radial-gradient(circle at 62% 26%, currentColor .7px, transparent 1.4px),
+    radial-gradient(circle at 64% 53%, currentColor .8px, transparent 1.6px),
+    radial-gradient(circle at 77% 96%, currentColor .6px, transparent 1.3px),
+    radial-gradient(circle at 83% 78%, currentColor .9px, transparent 1.7px),
+    radial-gradient(circle at 89% 9%, currentColor .7px, transparent 1.4px),
+    radial-gradient(circle at 94% 44%, currentColor .5px, transparent 1.6px);
+  background-size: 421px 420px;
+  animation: composer-flurry 15s linear infinite;
+}
+.composer-snowfall::after {
+  left: -120px;
+  opacity: .32;
+  scale: -1 1;
+  background-size: 543px 420px;
+  animation-duration: 23s;
+  animation-delay: -6s;
+}
+@keyframes composer-flurry {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(13px, 105px); }
+  75% { transform: translate(-12px, 315px); }
+  100% { transform: translate(0, 420px); }
+}
+
+.composer-snow {
+  position: relative;
+  /* Above the dock background (20), below the composer and its menus (30). */
+  z-index: 29;
+  /* End the snow where its 5px overhang meets the rounded card corners. */
+  margin: 34px -7px 0;
+  height: 0;
+  pointer-events: none;
+}
+.composer-snow.on-dock { margin-inline: 5px; }
+.composer-landing {
+  position: relative;
+  margin-top: 17px;
+  transform-origin: top center;
+}
+.composer-landing:has([data-ball]) { margin-top: 54px; }
+.composer-landing > .composer-snow { margin-top: 0; }
+.composer-landing > .ced-dock {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  z-index: 28;
+  pointer-events: none;
+}
+.composer-snow > svg {
+  position: absolute;
+  left: 0;
+  bottom: -6px;
+  overflow: hidden;
+  stroke: #a5bdce;
+  stroke-width: .8;
+  touch-action: none;
+  user-select: none;
+}
+.composer-snow-window {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10000;
+  pointer-events: none;
+  stroke: #a5bdce;
+  stroke-width: .8;
+}
+.composer-snow-window [data-ball],
+.composer-snow > svg > g {
+  touch-action: none;
+  pointer-events: visiblePainted;
+  cursor: grab;
+}
+.composer-snow > svg:active > g { cursor: grabbing; }
+.composer-snow-bank { fill: #f5fbff; }
+.composer-snowman.is-new { animation: composer-snow-pop .36s ease-out; }
+@keyframes composer-snow-pop {
+  0% { transform: scale(.65); opacity: 0; }
+  65% { transform: scale(1.1); }
+  100% { transform: scale(1); opacity: 1; }
+}
+:root[data-theme="dark"] .composer-snowfall { color: #fff; }
+:root[data-theme="dark"] .composer-snow > svg { stroke: #dee9f2; }
+@media (max-height: 540px) {
+  .composer-snow { margin-top: 18px; }
+  .composer-landing:has([data-ball]) { margin-top: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-snowfall { display: none; }
+  .composer-snowman.is-new { animation: none; }
+}

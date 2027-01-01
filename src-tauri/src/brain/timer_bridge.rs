@@ -94,7 +94,7 @@ fn enqueue_work_loops(state: &std::sync::Arc<AppState>) {
     let now = now_secs();
     let store = global_work_loops();
     for loop_ in store.due(now) {
-        let Some(session) = crate::commands::coding_agent::CODING_AGENT.get_session(&loop_.session_id) else {
+        let Some(session) = crate::brain::coding_agent::CODING_AGENT.get_session(&loop_.session_id) else {
             store.dispatch_occurrence(&loop_.id, loop_.next_run_at, now, |_| {
                 WorkLoopDispatch::SessionMissing
             });
@@ -182,7 +182,7 @@ fn dispatch_work_loop(
     loop_id: &str,
     scheduled_at: i64,
 ) -> bool {
-    let agent = &crate::commands::coding_agent::CODING_AGENT;
+    let agent = &crate::brain::coding_agent::CODING_AGENT;
     let router = state.model_router.read().clone();
     let tool_system = state.tool_system.clone();
     let max_rounds = state.config.read().get_all().tools.max_coding_rounds as usize;

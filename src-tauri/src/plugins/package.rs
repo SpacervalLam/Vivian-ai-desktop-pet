@@ -92,7 +92,9 @@ pub fn stage(source: &Path) -> Result<StagedPackage, String> {
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(staged.plugin.join("plugin.json")).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     if raw.get("name").and_then(serde_json::Value::as_str).is_none_or(|n|n.trim().is_empty()) { return Err("导入包的 plugin.json 必须声明 name".into()); }
     let (name, _) = read_manifest(&staged.plugin).map_err(|(_,e)|e)?;
-    if !valid_plugin_dir_name(&name) || BUILTIN_PLUGIN_DIRS.contains(&name.as_str()) || name == "3d-apartment" { return Err("不能通过通用导入覆盖内置插件或公寓插件".into()); }
+    if !valid_plugin_dir_name(&name) || BUILTIN_PLUGIN_DIRS.contains(&name.as_str()) {
+        return Err("插件名无效或与内置插件冲突".into());
+    }
     Ok(staged)
 }
 

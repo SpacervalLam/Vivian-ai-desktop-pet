@@ -1,5 +1,7 @@
 //! Native agent access. CDP stays in process; pages get no host binding or credentials API.
 use super::*;
+#[path = "visual.rs"]
+mod visual;
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -723,6 +725,7 @@ async fn run(
         main(app,op,move |h|park_render_surface(&h,&key)).await?;
         let key=id.clone();
         let read_generation=main(app,op,move |h|Ok(h.borrow().tabs.get(&key).ok_or("Tab closed")?.generation)).await?;
+        let viewport=visual::viewport(app,op,&id).await?;
         let image=cdp(app,op,&id,"Page.captureScreenshot",json!({"format":"png","fromSurface":true,"captureBeyondViewport":false})).await?;
         let data=image["data"].as_str().filter(|s|!s.is_empty() && s.len()<=24*1024*1024).ok_or("Browser screenshot unavailable or too large")?;
         let key=id.clone();
@@ -733,7 +736,7 @@ async fn run(
         let key=id.clone();
         main(app,op,move |h|restore_input_surface(&h,&key)).await?;
         surface.active=false;
-        return Ok(json!({"tab_id":id,"image_png_base64":data,"coordinate_space":"viewport_css_pixels","untrusted":true}).to_string());
+        return visual::remember(session,&id,read_generation,viewport,data);
     }
     if name == "browser_bilibili_history" {
         let key = id.clone();
@@ -789,7 +792,7 @@ async fn run(
     .await?;
     // Focus emulation must cover the preceding DOM focus as well as key dispatch.
     // Calling input.focus() while a hidden renderer is unfocused can be ignored.
-    let mut focus = if matches!(name, "browser_click" | "browser_type" | "browser_press") {
+    let mut focus = if matches!(name, "browser_visual" | "browser_click" | "browser_type" | "browser_press") {
         let guard = FocusEmulation {
             app: app.clone(),
             id: id.clone(),
@@ -811,7 +814,13 @@ async fn run(
     };
     // Validate and prepare before the first input. A failed dispatch may still
     // have reached the renderer: preserve that uncertainty, never suggest replay.
-    let result = if name == "browser_hover" || name == "browser_click" {
+    let result = if name == "browser_visual" {
+        let gesture = visual::prepare(app,op,&id,session,read_generation,args).await?;
+        if let Err(error)=gesture.send(app,op,&id).await {
+            return Ok(json!({"tab_id":id,"operation_completed":false,"input_may_have_occurred":true,"goal_verified":false,"error":error,"next_step":"Observe again; do not replay input"}).to_string());
+        }
+        json!({"text":"Visual input sent. Check DOM or capture a fresh screenshot to verify the result."})
+    } else if name == "browser_hover" || name == "browser_click" {
         let button = args["button"].as_str().unwrap_or("left");
         let count = args["click_count"].as_u64().unwrap_or(1);
         if !matches!(button, "left" | "right" | "middle") || !(1..=2).contains(&count) {
@@ -906,7 +915,7 @@ async fn run(
         })
         .await?;
     }
-    if matches!(name,"browser_click"|"browser_type"|"browser_press"|"browser_hover"|"browser_select_option"|"browser_scroll") {
+    if matches!(name,"browser_visual"|"browser_click"|"browser_type"|"browser_press"|"browser_hover"|"browser_select_option"|"browser_scroll") {
         // Execute input once. A failing observation keeps the action receipt and
         // explicitly asks for another read, never a replay of the mutation.
         let observation=async {

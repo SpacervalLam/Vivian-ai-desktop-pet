@@ -1,0 +1,45 @@
+.call-work {
+  box-sizing: border-box;
+  width: min(100%, 340px);
+  flex: none;
+  padding: 14px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+}
+.call-work-meta, .call-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.call-work-meta {
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--silver-muted);
+}
+.call-work-meta span:last-child { color: var(--silver-blue); }
+.call-work strong, .call-work select {
+  font: inherit;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.call-work select, .call-work button, .call-work textarea {
+  border: 1px solid var(--silver-line);
+  background: var(--silver-wash);
+  border-radius: 12px;
+  padding: 6px 10px;
+  color: var(--silver-ink);
+  cursor: pointer;
+}
+.call-work select { width: 100%; }
+.call-work textarea { cursor: text; resize: vertical; font: inherit; user-select: text; }
+.call-work [role="status"] { font-size: 12px; color: var(--silver-muted); }
+.call-work option { color: CanvasText; background: Canvas; }
+.call-work button { font: inherit; flex: 1; border-radius: 18px; }
+.call-work button:hover { background: var(--silver-gleam); }
+.call-work :disabled { opacity: .6; cursor: wait; }
+.call-work [role="alert"] { overflow-wrap: anywhere; color: light-dark(#9b3627, #ffbeaf); }

@@ -338,13 +338,23 @@ fn disabled_plugins() -> Result<std::collections::HashSet<String>, String> {
     serde_json::from_str(&std::fs::read_to_string(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
 }
 
+// Check both the directory key and the declared name. Old installations can
+// remain on disk and Windows path lookups are case-insensitive.
+fn is_retired_plugin(name: &str) -> bool {
+    name.eq_ignore_ascii_case("3d-apartment")
+}
+
 pub fn is_plugin_enabled(key: &str) -> bool {
-    if key == "3d-apartment" && !cfg!(debug_assertions) { return false; }
+    if is_retired_plugin(key) {
+        return false;
+    }
     BUILTIN_PLUGIN_DIRS.contains(&key) || disabled_plugins().is_ok_and(|disabled|!disabled.contains(key))
 }
 
 pub fn set_plugin_enabled(key: &str, enabled: bool) -> Result<(), String> {
-    if key == "3d-apartment" && !cfg!(debug_assertions) { return Err("3D apartment is unavailable in this release".into()); }
+    if is_retired_plugin(key) {
+        return Err("该插件已下线".into());
+    }
     if !valid_plugin_dir_name(key) { return Err("插件目录名无效".into()); }
     if BUILTIN_PLUGIN_DIRS.contains(&key) { return Err("内置配置插件不可禁用".into()); }
     let _guard = preferences_lock().lock().unwrap();
@@ -737,11 +747,17 @@ fn read_manifest(pdir: &Path) -> Result<(String, PluginManifest), (String, Strin
         .and_then(|s| s.to_str())
         .unwrap_or("plugin")
         .to_string();
+    if is_retired_plugin(&dir_name) {
+        return Err((dir_name, "该插件已下线".into()));
+    }
     let manifest_path = pdir.join("plugin.json");
     let content = std::fs::read_to_string(&manifest_path)
         .map_err(|e| (dir_name.clone(), format!("清单读取失败 {e}")))?;
     let mut manifest: PluginManifest =
         serde_json::from_str(&content).map_err(|e| (dir_name.clone(), format!("清单解析失败 {e}")))?;
+    if is_retired_plugin(&manifest.name) {
+        return Err((manifest.name, "该插件已下线".into()));
+    }
     crate::plugin_contract::validate_api_version(manifest.api)
         .map_err(|error| (dir_name.clone(), error))?;
     if manifest.name.trim().is_empty() {
@@ -1628,7 +1644,6 @@ pub fn scan_inventory() -> Vec<PluginInventoryEntry> {
         if !pdir.join("plugin.json").exists() {
             continue;
         }
-        if !cfg!(debug_assertions) && pdir.file_name().is_some_and(|name|name=="3d-apartment") { continue; }
         let dir_str = pdir.display().to_string();
         match read_manifest(&pdir) {
             Ok((name, manifest)) => {
@@ -1678,6 +1693,7 @@ pub fn scan_inventory() -> Vec<PluginInventoryEntry> {
                     key,
                 })
             }
+            Err((name, _)) if is_retired_plugin(&name) => continue,
             Err((name, reason)) => out.push(PluginInventoryEntry {
                 enabled: false,
                 requirements: Vec::new(),
@@ -2377,6 +2393,26 @@ fn collect_md(base: &Path, dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_retired_plugin_cannot_be_reactivated() {
+        let root = tempfile::tempdir().unwrap();
+        for key in ["3d-apartment", "3D-Apartment"] {
+            assert!(!is_plugin_enabled(key));
+            assert!(set_plugin_enabled(key, true).is_err());
+        }
+        for (dir, name) in [
+            ("3D-Apartment", "renamed"),
+            ("renamed", "3D-Apartment"),
+            ("3d-apartment-extra", "3d-apartment-extra"),
+        ] {
+            let path = root.path().join(dir);
+            std::fs::create_dir(&path).unwrap();
+            let manifest = serde_json::json!({"name": name, "version": "1.0.0"});
+            std::fs::write(path.join("plugin.json"), manifest.to_string()).unwrap();
+            assert_eq!(read_manifest(&path).is_ok(), dir == "3d-apartment-extra");
+        }
+    }
 
     #[test]
     fn extension_legacy_manifests_do_not_gain_empty_fingerprint_fields() {

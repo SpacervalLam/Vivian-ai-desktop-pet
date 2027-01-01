@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
 
 use crate::brain::coding_agent::WorkTodo;
-use crate::commands::coding_agent::CODING_AGENT;
+use crate::brain::coding_agent::CODING_AGENT;
 use crate::tools::types::{PermissionResult, Tool, ToolResult, ToolUseContext, ValidationResult};
 
 /// 全局 AppHandle（由 lib.rs setup 注入，用于 emit 事件给前端）。

@@ -1,5 +1,19 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { readFile } from 'node:fs/promises';
+
+const startup = await readFile('src-tauri/src/lib.rs', 'utf8');
+const commands = await readFile('src-tauri/src/commands/plugins.rs', 'utf8');
+const page = await readFile('src/components/plugins/PluginsPanel.tsx', 'utf8');
+assert.match(page, /suggestionsOpen && <PluginSuggestionsPanel onInstalled=\{refresh\}/);
+for (const command of ['plugin_advisor_state', 'plugin_advisor_action']) {
+  assert(startup.includes('commands::plugins::' + command + ','), command + ' must be registered');
+  const handler = commands.split('fn ' + command + '(')[1]?.split('#[tauri::command]')[0];
+  assert(handler?.includes('ensure_config_window(&window)?'), command + ' restricted to settings');
+  assert(handler?.includes('state.get_character(char_id.as_deref())?'), command + ' validates character');
+}
+assert.match(commands, /advisor::install\(&id, &recommendation_id, &fingerprint,/);
+
 let slots=[],effects=[],cursor=0,tree,Component,props={},calls=[],invalidated=0,installed=0;
 const timers=new Map();
 const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
@@ -22,7 +36,7 @@ const mocks={
   characterContext:`export const getCharacterId=()=>'vivian';`,
   ModelSettings:`export const invalidateProviderPresetsCache=()=>globalThis.__advisorUI.invalidate();`,
 };
-async function load(entry){const bundle=await build({entryPoints:[entry],bundle:true,write:false,format:'esm',platform:'node',plugins:[{name:'advisor-fixture',setup(b){
+async function load(entry){const bundle=await build({entryPoints:[entry],bundle:true,write:false,loader:{'.css':'empty'},format:'esm',platform:'node',plugins:[{name:'advisor-fixture',setup(b){
   b.onResolve({filter:/^react$|^react\/jsx-runtime$|^react-i18next$|^@tauri-apps\//},({path})=>({path,namespace:'fixture'}));
   b.onResolve({filter:/characterContext$|ModelSettings$/},({path})=>({path:path.endsWith('ModelSettings')?'ModelSettings':'characterContext',namespace:'fixture'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:mocks[path]}));

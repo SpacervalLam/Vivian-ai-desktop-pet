@@ -218,7 +218,7 @@ const WRITE_DIFF_LCS_BUDGET: usize = 4_000_000;
 ///   这类场景工作集极小，不会付出全量代价。
 ///
 /// 输出受行数 / 字符预算约束，与 `edit_file` 的 diff 共用「变更」页渲染。
-fn build_write_diff(path: &str, previous: Option<&str>, content: &str) -> String {
+pub(crate) fn build_write_diff(path: &str, previous: Option<&str>, content: &str) -> String {
     let new_lines: Vec<&str> = content.lines().collect();
     let old_lines: Vec<&str> = previous.map(|p| p.lines().collect()).unwrap_or_default();
 

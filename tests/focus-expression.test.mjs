@@ -60,4 +60,54 @@ assert.equal(ambient.next(119000,true,false), undefined);
 attention('away', 130000);
 ambient.observeAttention(null,131000);
 assert.equal(ambient.next(132000,true,false), undefined);
-console.log('Per-character attention, interruption, gesture cooldown and stale state passed.');
+function sustained(posture, start = 0, pet = new FocusExpression('pet')) {
+  for (const offset of [0, 20_000, 40_000]) {
+    pet.observeAttention({ posture, meeting: false }, start + offset);
+  }
+  pet.observeAttention({ posture: 'casual', meeting: false }, start + 60_000);
+  return pet;
+}
+const returned = sustained('away');
+assert.equal(returned.next(61_000, true, false), 'look');
+assert.equal(returned.next(62_000, false, false), undefined);
+assert.equal(returned.next(65_000, true, false), 'happy');
+assert.equal(returned.next(66_000, true, true), undefined);
+sustained('away', 70_000, returned);
+assert.equal(returned.next(131_000, true, false), 'look');
+assert.equal(returned.next(135_000, true, false), 'smug');
+const interrupted = sustained('away');
+assert.equal(interrupted.next(61_000, true, false), 'look');
+interrupted.interrupt();
+assert.equal(interrupted.next(65_000, true, false), undefined, 'a new chat cancels the smile');
+const backToFocus = sustained('away');
+assert.equal(backToFocus.next(61_000, true, false), 'look');
+backToFocus.observeAttention({posture:'working', meeting:true}, 62_000);
+assert.equal(backToFocus.next(65_000, true, true), undefined);
+const relaxed = sustained('deep_focus');
+assert.equal(relaxed.next(61_000, true, false), 'look');
+assert.equal(relaxed.next(65_000, true, false), undefined);
+const slowLook = sustained('away', 0, new FocusExpression('pet', 'listen'));
+assert.equal(slowLook.next(61_000, true, false), 'listen');
+assert.equal(slowLook.next(65_000, true, false), 'happy');
+
+const nearby = new FocusExpression('pet');
+nearby.hover(true, 0);
+nearby.hover(false, 500);
+assert.equal(nearby.next(2000, true, false), undefined, 'the cursor merely passed through');
+nearby.hover(true, 3000);
+assert.equal(nearby.next(4000, true, false), undefined);
+assert.equal(nearby.next(5000, true, false), 'listen');
+nearby.hover(true, 25_000);
+assert.equal(nearby.next(27_000, true, false), undefined, 'no repeated hover performance');
+nearby.hover(true, 75_000);
+assert.equal(nearby.next(77_000, true, false), 'look');
+nearby.hover(true, 140_000);
+nearby.interrupt();
+assert.equal(nearby.next(142_000, true, false), undefined);
+const staleMeeting = new FocusExpression('pet');
+staleMeeting.observeAttention({posture:'working', meeting:true}, 0);
+staleMeeting.hover(true, 1000);
+assert.equal(staleMeeting.next(3000, true, false), undefined);
+staleMeeting.hover(true, 46_000);
+assert.equal(staleMeeting.next(48_000, true, false), 'listen', 'an expired cue must not keep blocking a dwell');
+console.log('Focus, welcome gestures, hover dwell, interruption and expiry passed.');

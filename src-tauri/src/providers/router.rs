@@ -278,7 +278,7 @@ const ROUTE_FALLBACK_COOLDOWN_SECS: u64 = 120;
 ///
 /// 返回 (组名, 并发上限)，由 `ModelRouter::new` 在构造时据此创建 Semaphore
 fn semaphore_for_task(task_type: &str) -> (&'static str, usize) {
-    match super::task_catalog::find(task_type).map(|spec| spec.concurrency.as_str()) {
+    match super::task_catalog::find(task_type).as_deref().map(|spec| spec.concurrency.as_str()) {
         Some("memory") => ("memory_reflection", SEMAPHORE_GROUP_MEMORY_REFLECTION),
         Some("work") => ("work_agent", SEMAPHORE_GROUP_WORK_AGENT),
         Some("auxiliary") => ("auxiliary", SEMAPHORE_GROUP_AUXILIARY),
@@ -718,7 +718,11 @@ impl ModelRouter {
             _ => {}
         }
         if config.realtime_voice.enabled {
-            if config.realtime_voice.provider.eq_ignore_ascii_case("gemini_live") {
+            if config.realtime_voice.provider == "moss_live" {
+                if let Ok(endpoint) = config.realtime_voice.moss.http_endpoint() {
+                    configured_endpoints.insert(endpoint);
+                }
+            } else if config.realtime_voice.provider.eq_ignore_ascii_case("gemini_live") {
                 configured_endpoints
                     .insert(crate::speech::realtime_voice::GEMINI_LIVE_ENDPOINT.to_string());
             } else {
@@ -1039,6 +1043,7 @@ impl ModelRouter {
             disable_json_schema: false,
             request_fingerprint: Some(crate::utils::fnv1a_64(&fingerprint_source)),
             response_cache_allowed: Some(request.tools.is_empty() && !effective_search),
+            preserve_empty_done: false,
             request_budget: None,
         }
     }
@@ -1071,12 +1076,27 @@ impl ModelRouter {
         Ok(new_router)
     }
 
-    /// 内部：发送路由回退事件
-    ///
-    /// 按 `(character_id, task_type)` 维度独立冷却，且仅在该角色前台转发开启时发送，
-    /// 防止角色 A 的后台异常干扰角色 B 的前台交互。
+    /// 后台认知任务的临时错误只记日志，保留密钥、余额等需要用户处理的提醒。
+    fn quiet_background_error(task: &str, kind: &LlmErrorKind) -> bool {
+        (matches!(task, "faithfulness" | "inner_monologue")
+            || usage_store::ambient_output_limit(task).is_some())
+            && matches!(
+                kind,
+                LlmErrorKind::Unknown
+                    | LlmErrorKind::BadRequest
+                    | LlmErrorKind::Timeout
+                    | LlmErrorKind::NetworkError
+                    | LlmErrorKind::ServerError
+                    | LlmErrorKind::Overloaded
+            )
+    }
+
+    /// 按 (character_id, task_type) 独立冷却，仅在该角色前台转发开启时发送。
     fn emit_route_fallback(&self, task_type: &str, error: &str, character_id: &str) {
-        if !self.is_emit_enabled_for(character_id) {
+        let error_kind = classify_llm_error_from_str(error);
+        if !self.is_emit_enabled_for(character_id)
+            || Self::quiet_background_error(task_type, &error_kind)
+        {
             return;
         }
         let cooldown_key = (character_id.to_string(), task_type.to_string());
@@ -1090,7 +1110,6 @@ impl ModelRouter {
             }
             cooldowns.insert(cooldown_key, now);
         }
-        let error_kind = classify_llm_error_from_str(error);
         let message_key = error_kind_to_message_key(&error_kind);
         let handle_guard = self.app_handle.read();
         if let Some(handle) = handle_guard.as_ref() {
@@ -1136,7 +1155,9 @@ impl ModelRouter {
 
         let error_kind = classify_llm_error_from_str(error);
 
-        if matches!(error_kind, LlmErrorKind::CircuitBreakerOpen) {
+        if matches!(error_kind, LlmErrorKind::CircuitBreakerOpen)
+            || Self::quiet_background_error(task_type, &error_kind)
+        {
             return;
         }
 
@@ -1475,7 +1496,13 @@ impl ModelRouter {
             error,
             VivianError::Timeout(reason) if reason == super::routing::FIRST_OUTPUT_TIMEOUT_MESSAGE
         );
-        let request_issue = if error_text.contains("Penalty is not enabled") {
+        let request_issue = if error_text
+            .contains("Model returned invalid JSON after schema downgrade")
+        {
+            Some("invalid_json")
+        } else if error_text.contains("Model response failed local schema validation") {
+            Some("schema_mismatch")
+        } else if error_text.contains("Penalty is not enabled") {
             Some("unsupported_penalty")
         } else if error_text.contains("must be passed back")
             && (error_text.contains("reasoning_text") || error_text.contains("reasoning_content"))
@@ -1532,12 +1559,78 @@ impl ModelRouter {
         }
     }
 
-    fn validate_downgrade(schema: &serde_json::Value, text: &str) -> VivianResult<()> {
-        let value = serde_json::from_str(text.trim()).map_err(|_| {
+    // Only log schema-defined paths. Unexpected property names come from model output.
+    fn schema_diagnostic(reason: &str) -> (String, &'static str) {
+        let (path, detail) = reason.split_once(": ").unwrap_or(("$", ""));
+        let mut path = path.to_owned();
+        let issue = if let Some(key) = detail
+            .strip_prefix("缺少必填参数 `")
+            .and_then(|s| s.strip_suffix('`'))
+        {
+            path.push('.');
+            path.push_str(key);
+            "missing_required"
+        } else if detail.starts_with("不允许额外参数") {
+            "unexpected_property"
+        } else if detail.contains("enum") {
+            "enum"
+        } else if detail.contains("类型") {
+            "type"
+        } else {
+            "constraint"
+        };
+        let safe = path
+            .chars()
+            .take(160)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "$._-[]".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        (safe, issue)
+    }
+
+    /// Strip a single outer Markdown code fence (` ```json ... ``` ` or ` ``` ... ``` `)
+    /// only when the entire trimmed payload is that fenced block (no surrounding prose).
+    fn strip_json_fence(text: &str) -> &str {
+        let s = text.trim();
+        let Some(rest) = s.strip_prefix("```") else {
+            return s;
+        };
+        let Some((header, body)) = rest.split_once('\n') else {
+            return s;
+        };
+        let lang = header.trim();
+        if !lang.is_empty() && !lang.eq_ignore_ascii_case("json") {
+            return s;
+        }
+        let Some(inner) = body.strip_suffix("```") else {
+            return s;
+        };
+        inner.trim()
+    }
+
+    fn validate_downgrade(schema: &serde_json::Value, text: &str) -> VivianResult<String> {
+        let cleaned = Self::strip_json_fence(text);
+        let value = serde_json::from_str(cleaned).map_err(|err| {
+            tracing::warn!(
+                category = ?err.classify(),
+                line = err.line(),
+                column = err.column(),
+                "invalid_json_after_downgrade"
+            );
             VivianError::Provider("Model returned invalid JSON after schema downgrade".into())
         })?;
         crate::tools::custom_tools::validate_schema_value(schema, &value, "$", 0)
-            .map_err(|_| VivianError::Provider("Model response failed local schema validation".into()))
+            .map_err(|reason| {
+                let (path, issue) = Self::schema_diagnostic(&reason);
+                tracing::warn!(%path, issue, "schema_validation_failed");
+                VivianError::Provider("Model response failed local schema validation".into())
+            })?;
+        Ok(cleaned.to_string())
     }
 
     /// Only buffer a downgraded JSON answer. No invalid JSON is exposed as a
@@ -1569,11 +1662,15 @@ impl ModelRouter {
                         }
                     }
                     None | Some(StreamEvent::Done { .. }) if !tool => {
-                        if let Err(error) = Self::validate_downgrade(&schema, &text) {
-                            let _ = tx.send(StreamEvent::Error { message: error.to_string() }).await;
-                            return;
-                        }
-                        if tx.send(StreamEvent::Text { content: std::mem::take(&mut text) }).await.is_err() { return; }
+                        let cleaned = match Self::validate_downgrade(&schema, &text) {
+                            Ok(cleaned) => cleaned,
+                            Err(error) => {
+                                let _ = tx.send(StreamEvent::Error { message: error.to_string() }).await;
+                                return;
+                            }
+                        };
+                        text.clear();
+                        if tx.send(StreamEvent::Text { content: cleaned }).await.is_err() { return; }
                     }
                     _ => {}
                 }
@@ -1618,12 +1715,27 @@ impl ModelRouter {
         let mut candidates = self.route_candidates_in(view, task, tools, character);
         let images = messages.iter().any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
         let system = messages.iter().any(|m| m.role == "system");
+        let mut seen = HashSet::new();
         candidates.retain(|candidate| {
-            let profile = Target::provider(candidate.provider().as_ref()).profile();
-            (!streaming || profile.allows(Feature::Streaming))
+            let provider = candidate.provider();
+            let profile = Target::provider(provider.as_ref()).profile();
+            let compatible = (!streaming || profile.allows(Feature::Streaming))
                 && (!streaming || !tools || profile.allows(Feature::StreamingTools))
                 && (!images || profile.allows(Feature::Vision))
-                && (!system || profile.allows(Feature::System))
+                && (!system || profile.allows(Feature::System));
+            if !compatible {
+                return false;
+            }
+            let key = (
+                provider.compatibility_protocol().trim().to_ascii_lowercase(),
+                provider.get_endpoint().trim().trim_end_matches('/').to_string(),
+                provider.get_model().trim().to_string(),
+            );
+            if key.1.is_empty() && key.2.is_empty() {
+                true
+            } else {
+                seen.insert(key)
+            }
         });
         candidates
     }
@@ -1664,7 +1776,7 @@ impl ModelRouter {
                                 .unwrap_or_else(|| self.is_enable_search()),
                             schema,
                         );
-                        let text = match attempt_deadline {
+                        let mut text = match attempt_deadline {
                             Some(deadline) => tokio::time::timeout_at(deadline, call)
                                 .await
                                 .map_err(|_| VivianError::Timeout(
@@ -1673,7 +1785,7 @@ impl ModelRouter {
                             None => call.await,
                         }?;
                         if let Some(schema) = super::routing::downgraded_schema() {
-                            Self::validate_downgrade(&schema, &text)?;
+                            text = Self::validate_downgrade(&schema, &text)?;
                         }
                         Ok(text)
                     }
@@ -2576,9 +2688,9 @@ impl ModelRouter {
                     let messages = candidate_messages(&messages);
                     let tools = tools.clone();
                     async move {
-                        let response = Self::invoke_with_tools(provider, messages, tools).await?;
+                        let mut response = Self::invoke_with_tools(provider, messages, tools).await?;
                         if let Some(schema) = super::routing::downgraded_schema().filter(|_| !response.has_tool_calls()) {
-                            Self::validate_downgrade(&schema, &response.content)?;
+                            response.content = Self::validate_downgrade(&schema, &response.content)?;
                         }
                         Ok(response)
                     }
@@ -2881,6 +2993,116 @@ mod route_tests {
             router.resolve_provider(task).unwrap().get_model(),
             "character"
         );
+    }
+
+    #[tokio::test]
+    async fn downgraded_stream_includes_contract_and_validates_split_json() {
+        let (router, _) = router(vec![], vec![]);
+        let view = router.active_view();
+        let provider = view.main_provider().unwrap();
+        let contract = json!({"type":"object","required":["thought"]});
+        let mut stream = router
+            .with_candidate_stream(
+                "inner_monologue",
+                false,
+                provider.as_ref(),
+                Some(contract.clone()),
+                |schema| {
+                    let messages = candidate_messages(&[ChatMessage::user("think")]);
+                    let contract = contract.clone();
+                    async move {
+                        if schema.is_some() {
+                            assert_eq!(messages.len(), 1);
+                            return Err(VivianError::ProviderHttp {
+                                status: 400,
+                                message: "invalid schema".into(),
+                                retry_after_secs: None,
+                            });
+                        }
+                        assert!(messages[0].content.ends_with(&contract.to_string()));
+                        let (tx, rx) = mpsc::channel(3);
+                        for part in [r#"{"thought":"#, r#""ok"}"#] {
+                            tx.try_send(StreamEvent::Text {
+                                content: part.into(),
+                            })
+                            .unwrap();
+                        }
+                        tx.try_send(StreamEvent::Done {
+                            finish_reason: None,
+                        })
+                        .unwrap();
+                        Ok(rx)
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(stream.recv().await, Some(StreamEvent::Text { content }) if content == r#"{"thought":"ok"}"#)
+        );
+        assert!(matches!(
+            stream.recv().await,
+            Some(StreamEvent::Done { .. })
+        ));
+    }
+
+    #[test]
+    fn schema_failures_are_diagnosable_without_echoing_output_or_noisy_background_toasts() {
+        let schema = json!({"properties":{"claims":{"items":{"required":["verdict"]}}}});
+        let reason = crate::tools::custom_tools::validate_schema_value(
+            &schema,
+            &json!({"claims":[{}]}),
+            "$",
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(
+            ModelRouter::schema_diagnostic(&reason),
+            ("$.claims[0].verdict".into(), "missing_required")
+        );
+        assert_eq!(
+            ModelRouter::schema_diagnostic("$: 不允许额外参数 `private`"),
+            ("$".into(), "unexpected_property")
+        );
+        for task in ["inner_monologue", "faithfulness"] {
+            assert!(ModelRouter::quiet_background_error(
+                task,
+                &LlmErrorKind::Unknown
+            ));
+            assert!(!ModelRouter::quiet_background_error(
+                task,
+                &LlmErrorKind::InvalidApiKey
+            ));
+            assert!(!ModelRouter::quiet_background_error(
+                task,
+                &LlmErrorKind::InsufficientBalance
+            ));
+        }
+        assert!(!ModelRouter::quiet_background_error(
+            "dialogue",
+            &LlmErrorKind::Unknown
+        ));
+    }
+
+    #[test]
+    fn downgraded_json_unwraps_clean_markdown_fence_but_rejects_prose() {
+        let schema = json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}});
+        assert_eq!(
+            ModelRouter::validate_downgrade(&schema, "```json\n{\"ok\":true}\n```").unwrap(),
+            r#"{"ok":true}"#
+        );
+        assert_eq!(
+            ModelRouter::validate_downgrade(&schema, "```\n{\"ok\":false}\n```").unwrap(),
+            r#"{"ok":false}"#
+        );
+        for invalid in [
+            "Here you go:\n```json\n{\"ok\":true}\n```",
+            "```yaml\n{\"ok\":true}\n```",
+            "```json\n{\"ok\":true}\n```\nextra",
+            "```json\n{}\n```",
+        ] {
+            assert!(ModelRouter::validate_downgrade(&schema, invalid).is_err(), "{invalid}");
+        }
     }
 
     #[tokio::test]
@@ -3247,9 +3469,15 @@ mod task_contract_tests {
         Arc::get_mut(&mut router.task_providers).unwrap().remove("companion_nana");
         // 角色专属回复路由缺失时只用通用 companion 路由，不再借用另一个角色的模型。
         assert_eq!(router.for_character("nana").generate(request("dialogue")).await.unwrap(),"dialogue");
-        let mut failed=probe.clone();failed.failed=true;
+        // Keep the failing character route distinct from the main provider.
+        // Identical protocol/endpoint/model triples intentionally run once.
+        let mut failed = probe.clone();
+        failed.model = "companion_vivian".into();
+        failed.failed = true;
         Arc::get_mut(&mut router.task_providers).unwrap().insert("companion_vivian".into(),Box::new(failed));
         assert_eq!(router.for_character("vivian").generate(request("dialogue")).await.unwrap(),"main");
+        let calls: Vec<_> = probe.calls.lock().iter().map(|call| call.0.clone()).collect();
+        assert_eq!(calls, ["dialogue", "companion_vivian", "main"]);
         router.enable_routing_matrix=false;
         assert_eq!(router.for_character("vivian").generate(request("dialogue")).await.unwrap(),"main");
     }

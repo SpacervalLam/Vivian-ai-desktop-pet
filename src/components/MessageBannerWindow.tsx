@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { listen, emit, type UnlistenFn } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { currentMonitor } from '@tauri-apps/api/window';
@@ -269,60 +269,22 @@ export default function MessageBannerWindow() {
     })();
   }, []);
 
-  // 点击横幅：打开 ChatWindow 微信窗口并跳转到对应私聊
+  // 点击横幅：通过统一的原生 chat 窗口入口打开并直接跳转到对应私聊
   const handleBannerClick = useCallback(async (item: BannerItem) => {
     const targetCharId = item.character_id;
-    const chatLabel = 'chat';
-
-    // 1. 如果已有该 chat 窗口：展开微信抽屉 + 发 navigate 事件切换到私聊
-    let existingWin: WebviewWindow | null = null;
     try {
-      existingWin = await WebviewWindow.getByLabel(chatLabel);
-    } catch {
-      existingWin = null;
-    }
-
-    if (existingWin) {
-      try {
-        // 同 App.tsx openChat：右缘三态展开微信抽屉（不居中，不销毁）
-        await invoke('show_chat_animated');
-        await existingWin.setFocus();
-      } catch {
-        /* ignore */
+      await invoke('open_chat_window', {
+        origin: 'banner',
+        panel: null,
+        view: 'private',
+        characterId: targetCharId || null,
+      });
+      const existingWin = await WebviewWindow.getByLabel('chat').catch(() => null);
+      if (existingWin) {
+        await existingWin.setFocus().catch(() => {});
       }
-      // 通知 ChatWindow 跳转到指定角色私聊（emit 到全部窗口，由 ChatWindow 内部监听 chatwindow:navigate）
-      void emit('chatwindow:navigate', { character_id: targetCharId, view: 'private' });
-      setItems([]);
-      return;
-    }
-
-    // 2. 不存在则创建为右缘抽屉，URL 携带 private_char_id 自动跳转
-    try {
-      const params = new URLSearchParams();
-      params.set('view', 'chat');
-      if (targetCharId) params.set('private_char_id', targetCharId);
-      const win = new WebviewWindow(chatLabel, {
-        url: `/?${params.toString()}`,
-        title: '微信',
-        width: 390,
-        height: 845,
-        resizable: false,
-        decorations: false,
-        transparent: true,
-        shadow: false,
-        visible: false,
-        // 默认收纳在屏幕右缘之外，由 show_chat_animated 滑入
-        x: await getCurrentWindow().outerSize().catch(() => ({ width: 1920, height: 1080 })).then((s) => s.width),
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        focus: false,
-      });
-      win.once('tauri://created', () => {
-        void invoke('show_chat_animated').catch(() => {});
-        void win.setFocus().catch(() => {});
-      });
     } catch {
-      // 创建失败兜底：仅清空横幅
+      // 打开失败兜底：仅清空横幅
     }
     setItems([]);
   }, []);

@@ -106,7 +106,7 @@ impl UserCognitionEngine {
     pub fn new(router: Arc<ModelRouter>) -> Self {
         Self {
             router,
-            merge_overlap_threshold: 1,
+            merge_overlap_threshold: 2,
         }
     }
 
@@ -253,18 +253,19 @@ impl UserCognitionEngine {
             labels.sort();
             labels.dedup();
 
+            let metric_key = draft.metric.as_deref().filter(|s| !s.is_empty()).unwrap_or("gen");
             let belief = Belief {
                 id: format!(
                     "cog_{}_{}_{}",
                     now,
-                    draft.metric.as_deref().unwrap_or("gen"),
+                    metric_key,
                     draft.statement.chars().take(6).collect::<String>()
                 ),
                 statement: draft.statement.clone(),
                 subject: "user".to_string(),
                 category: parse_category(&draft.category),
                 confidence: draft.confidence.clamp(0.0, 1.0),
-                source_memory_ids: vec![format!("behavior_log_{}", now)],
+                source_memory_ids: vec![format!("behavior_log_{}_{}", now, metric_key)],
                 source_episode_ids: Vec::new(),
                 created_at: now,
                 last_reinforced_at: now,

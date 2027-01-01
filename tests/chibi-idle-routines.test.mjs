@@ -1,117 +1,89 @@
-// Run against npm run dev. Exercise the real renderer via headless Chrome.
 // @test-environment live-desktop
+// @test-requires character-packs
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { chromium } from 'playwright';
+import { petRenderer } from './helpers/pet-renderer.mjs';
 
-const sleepSpec = JSON.parse(readFileSync('src/chibi/animations.json', 'utf8')).animations.find(spec => spec.name === 'sleep');
-const port = 9300 + Math.floor(Math.random() * 1000);
-const profile = mkdtempSync(join(tmpdir(), 'vivian-idle-'));
-const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', [
-  '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
-  '--no-first-run', '--disable-background-timer-throttling',
-  '--disable-renderer-backgrounding', '--disable-breakpad', 'about:blank',
-], { stdio: 'ignore', windowsHide: true });
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-let socket;
+const server = await petRenderer(['vivian', 'nana'], `
+  import { createRoot } from 'react-dom/client';
+  import { initializeCharacterPackages } from './src/characterPackages';
+  import SkeletalRigPreview from './src/components/SkeletalRigPreview';
+  await initializeCharacterPackages();
+  createRoot(document.getElementById('root')).render(<SkeletalRigPreview />);
+`, process.argv.includes('--release'));
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
 try {
-  let target;
-  for (let i = 0; i < 60 && !target; i++) {
-    try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(p => p.type === 'page'); } catch {}
-    if (!target) await delay(250);
-  }
-  assert(target, 'Chrome did not start');
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  let id = 0;
-  const pending = new Map();
-  socket.onmessage = event => {
-    const reply = JSON.parse(event.data);
-    pending.get(reply.id)?.(reply);
-    pending.delete(reply.id);
-  };
-  const send = (method, params = {}) => new Promise(resolve => {
-    const requestId = ++id;
-    const timer = setTimeout(() => {
-      pending.delete(requestId);
-      resolve({ error: { message: `Timed out: ${method}` } });
-    }, 30000);
-    pending.set(requestId, reply => { clearTimeout(timer); resolve(reply); });
-    socket.send(JSON.stringify({ id, method, params }));
+  const origin = await server.listen();
+  const page = await browser.newPage();
+  const errors = [];
+  const sleepRequests = [];
+  page.on('request', request => {
+    if (request.url().includes('vivian-sleep-animated.webp')) sleepRequests.push(request.url());
   });
-  const evaluate = async expression => {
-    const reply = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    assert(!reply.error, JSON.stringify(reply.error));
-    assert(!reply.result.exceptionDetails, JSON.stringify(reply.result.exceptionDetails));
-    return reply.result.result.value;
-  };
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(10000);
   const open = async character => {
-    await send('Page.navigate', { url: `http://127.0.0.1:1420/?view=rig_preview&character=${character}` });
-    for (let i = 0; i < 300; i++) {
-      if (await evaluate(`!!document.querySelector('.chibi-pet-${character}')`)) return;
-      await delay(100);
-    }
-    throw new Error('Preview not ready');
+    await page.goto(`${origin}/?view=rig_preview&character=${character}`);
+    await page.locator(`.chibi-pet-${character} .pose-idle`).waitFor();
   };
-  const record = (button, duration, action = '', waitForIdle = false) => evaluate(`(async () => {
-    const wait = ms => new Promise(r => setTimeout(r, ms));
-    const stage = document.querySelector('.chibi-pet-stage');
-    const sprite = document.querySelector('.chibi-pet-sprite');
-    const samples = [];
-    const click = text => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === text).click();
-    const timer = setInterval(() => samples.push({pose: stage.className, pos: sprite.style.backgroundPosition, sheet: sprite.style.backgroundImage}), 40);
-    click(${JSON.stringify(button)});
-    ${action}
-    await wait(${duration});
-    if (${waitForIdle}) {
-      const deadline = performance.now() + 10000;
-      while (!stage.className.includes('pose-idle') && performance.now() < deadline) await wait(40);
-    }
-    samples.push({pose: stage.className, pos: sprite.style.backgroundPosition, sheet: sprite.style.backgroundImage});
-    clearInterval(timer); return samples;
-  })()`);
+  const press = name => page.getByRole('button', { name, exact: true }).click();
+  const motion = async (character, name) => {
+    const selector = `.pose-${name} .chibi-pet-native[src$="/${character}-${name}-animated.webp"]`;
+    await page.waitForFunction(selector => {
+      const image = document.querySelector(selector);
+      return image?.complete && image.naturalWidth > 0;
+    }, selector);
+    return page.locator(selector);
+  };
+  const wake = async () => {
+    await motion('vivian', 'wake');
+    await page.locator('.pose-idle').waitFor();
+  };
+  const spec = server.packages.find(p => p.manifest.id === 'vivian').manifest.animations.sleep;
+  assert.equal(spec.hold, true);
+  assert.equal(spec.loop, false);
+  // The separate ground shadow keeps breathing even when the sprite holds.
+  const capture = image => image.screenshot({ style: '.chibi-pet-shadow { visibility: hidden !important; }' });
+  const sleep = async () => {
+    await press('入睡');
+    const image = await motion('vivian', 'sleep');
+    const start = await capture(image);
+    await page.waitForTimeout(spec.durations.reduce((sum, ms) => sum + ms, 0) + 500);
+    assert(!start.equals(await capture(image)), 'sleep must advance beyond its initial frame');
+    return image;
+  };
+
   await open('vivian');
-  let samples = await record('入睡', 6100);
-  const tail = samples.slice(-45);
-  assert(tail.every(s => s.pose.includes('pose-sleep')));
-  // A held sleep stays on the final frame; a non-held sleep breathes between two.
-  const expectedTail = sleepSpec.hold ? ['100% 100%'] : ['100% 100%', '66.6667% 100%'].sort();
-  assert.deepEqual([...new Set(tail.map(s => s.pos))].sort(), expectedTail);
-  samples = await record('回到待机', 1500, '', true);
-  assert(samples.some(s => s.pose.includes('pose-wake')));
-  assert(samples.at(-1).pose.includes('pose-idle'));
-  samples = await record('入睡', 6500, `await wait(4100); sprite.dispatchEvent(new MouseEvent('mousedown', {bubbles:true})); sprite.dispatchEvent(new MouseEvent('mouseup', {bubbles:true})); sprite.click();`);
-  assert(samples.some(s => s.pose.includes('pose-wake')));
-  assert(!samples.at(-1).pose.includes('pose-sleep'));
-  // Speed up only the automatic wake timer; retain real frame timings.
-  await evaluate(`window.originalTimeout = window.setTimeout; window.setTimeout = (fn, ms, ...args) => window.originalTimeout(fn, ms === 300000 ? 120 : ms, ...args)`);
-  samples = await record('入睡', 5300, '', true);
-  assert(samples.some(s => s.pose.includes('pose-wake')));
-  assert(samples.at(-1).pose.includes('pose-idle'));
+  const sleeping = await sleep();
+  // Capture the composited WebP, since a canvas can return only the first frame.
+  const held = await capture(sleeping);
+  await page.waitForTimeout(1100);
+  assert(held.equals(await capture(sleeping)), 'sleep must stay on its final frame');
+  await press('回到待机');
+  await wake();
+
+  await sleep();
+  await page.locator('.chibi-pet-sprite').click();
+  await wake();
+
+  // Speed up only the five-minute automatic wake timer, retaining real frame timings.
+  await page.evaluate(() => {
+    const original = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => original(fn, ms === 300000 ? 120 : ms, ...args);
+  });
+  await press('入睡');
+  await motion('vivian', 'sleep');
+  await wake();
+
+  assert.equal(sleepRequests.length, 1, 'warm replays should reuse the loaded clip');
   await open('nana');
-  samples = await record('浇花', 5300, '', true);
-  const poses = [...new Set(samples.map(s => s.pose))];
-  assert(poses.findIndex(s => s.includes('pose-tend ' ) || s.endsWith('pose-tend')) < poses.findIndex(s => s.includes('pose-tend-out')));
-  assert(samples.some(s => s.sheet.includes('nana-tend-out-sheet.webp')));
-  assert(samples.at(-1).pose.includes('pose-idle'));
-  console.log('PASS: configured sleep hold/loop, reset/click/timer wake, Nana tend → tend-out → idle');
-  // Browser.close may close the socket before replying.
-  socket.send(JSON.stringify({ id: 999998, method: 'Browser.close' }));
-  await delay(500);
+  await press('浇花');
+  await motion('nana', 'tend');
+  await motion('nana', 'tend-out');
+  await page.locator('.pose-idle').waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS: held sleep, reset/click/timer wake, Nana tend → tend-out → idle');
 } finally {
-  if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ id: 999999, method: 'Browser.close' }));
-    await delay(1000);
-  }
-  socket?.close();
-  chrome.kill();
-  // Delete only this test's verified temporary profile.
-  assert(resolve(profile).startsWith(resolve(tmpdir()) + sep));
-  assert(profile.includes('vivian-idle-'));
-  for (let i = 0; i < 12; i++) {
-    try { rmSync(profile, { recursive: true, force: true }); break; }
-    catch { await delay(250); }
-  }
+  server.close();
+  await browser.close();
 }

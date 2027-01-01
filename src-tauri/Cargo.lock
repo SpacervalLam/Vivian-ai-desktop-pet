@@ -6957,6 +6957,7 @@ dependencies = [
  "pdf-extract",
  "percent-encoding",
  "png 0.18.1",
+ "quick-xml",
  "quinn",
  "rand 0.9.5",
  "rcgen",

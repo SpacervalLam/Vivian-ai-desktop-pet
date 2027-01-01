@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::brain::coding_agent::CodingWidget;
-use crate::commands::coding_agent::CODING_AGENT;
+use crate::brain::coding_agent::CODING_AGENT;
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,
 };

@@ -36,5 +36,8 @@ assert.match(chat,/else setView\('details'\);/,'ordinary characters still open d
  assert.doesNotMatch(chat,/onPanelChange=/,'with the overview gone nothing changes the page from inside');
  assert.doesNotMatch(chat,/initialPanel=\{assistantTarget\.panel\}\s*\/>/,'the tool panel is the controlled panel, not an initial-only value');
  assert.doesNotMatch(chat,/key=\{`\$\{assistantTarget\.character\}:\$\{assistantTarget\.panel\}`\}/,'the panel key must not include the tab, or every switch remounts the page and drops drafts');
+ const banner = await readFile('src/components/MessageBannerWindow.tsx','utf8');
+ assert.match(banner,/invoke\('open_chat_window',\s*\{[\s\S]*view:\s*'private'[\s\S]*characterId:/,'banner click opens chat via the single native owner with private view');
+ assert.doesNotMatch(banner,/new WebviewWindow\(/,'banner click does not bypass the native chat window owner');
  console.log('Chat navigation: no precreation, single native owner, header dropdown owns the tool pages passed');
 } finally {delete globalThis.invoke; delete globalThis.getCharacterId;}

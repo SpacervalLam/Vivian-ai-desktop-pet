@@ -178,7 +178,7 @@ impl QuadraticDecay {
     }
 }
 
-/// 从记忆条目中提取类型字符串（兼容 tags 与 metadata 两种来源）。
+/// 从记忆条目中提取类型字符串（兼容 tags、metadata 与 memory_type 字段）。
 fn extract_memory_type(memory: &MemoryItem) -> String {
     // 1. 优先看 tags 中是否含有已知的 memory_type 关键字
     let known: &[&str] = &[
@@ -186,6 +186,11 @@ fn extract_memory_type(memory: &MemoryItem) -> String {
         "identity",
         "important_event",
         "knowledge",
+        "insight",
+        "inner_monologue",
+        "daily_presence",
+        "session_summary",
+        "observation_note",
         "temporary_context",
         "casual_conversation",
         "long_term",
@@ -205,9 +210,17 @@ fn extract_memory_type(memory: &MemoryItem) -> String {
     }
     // 2. 看 metadata.memory_type
     if let Some(s) = memory.metadata.get("memory_type").and_then(|v| v.as_str()) {
-        return s.to_string();
+        let lower = s.trim().to_lowercase();
+        if !lower.is_empty() {
+            return lower;
+        }
     }
-    // 3. 默认归为 general
+    // 3. 回退到结构体自身的 memory_type 字段（修复 daily_presence / inner_monologue / insight 等未打 tag 时漏判）
+    let field = memory.memory_type.trim().to_lowercase();
+    if !field.is_empty() {
+        return field;
+    }
+    // 4. 默认归为 general
     "general".to_string()
 }
 
@@ -237,8 +250,14 @@ impl MemoryRetentionGuard {
     /// - inner_monologue: 168h(7天) / 200 条（最旧优先淘汰，内心独白保留近期即可）
     pub fn default_rules() -> Vec<MemoryExpirationRule> {
         vec![
-            MemoryExpirationRule::new("casual_conversation", 24.0).with_max_count(100),
-            MemoryExpirationRule::new("temporary_context", 6.0).with_max_count(50),
+            // casual_conversation / temporary_context 设置与 MemoryRetentionPolicy 一致的 importance 门槛，
+            // 避免默认 min_importance=0.0 导致过期分支死码。
+            MemoryExpirationRule::new("casual_conversation", 24.0)
+                .with_max_count(100)
+                .with_min_importance(0.3),
+            MemoryExpirationRule::new("temporary_context", 6.0)
+                .with_max_count(50)
+                .with_min_importance(0.5),
             MemoryExpirationRule::new("long_term", 720.0).with_min_importance(0.3),
             // Knowledge：TTL 分级已处理短期过期，此处仅控制长期累积上限
             MemoryExpirationRule::new("knowledge", f64::INFINITY)
@@ -565,5 +584,35 @@ mod tests {
         // evidence_score = 5 - 0 = 5 > 0 → 不归档
         let m = make_evidence_memory("被强化的事实", 5.0, 0.0, false, 0);
         assert!(!MemoryRetentionGuard::is_expired(&m, &rules));
+    }
+
+    #[test]
+    fn test_daily_presence_and_temporary_context_actually_expire() {
+        let rules = MemoryRetentionGuard::default_rules();
+        let now = current_timestamp();
+
+        let mut presence = MemoryItem::new("正在窗边发呆".into(), crate::memory::types::Granularity::Summary, 0.4);
+        presence.memory_type = "daily_presence".into();
+        presence.timestamp = now - 25.0 * 3600.0;
+        assert!(
+            MemoryRetentionGuard::is_expired(&presence, &rules),
+            "超过 24h 的 daily_presence 必须过期（即使无 tags）"
+        );
+
+        let mut temp = MemoryItem::new("临时聊了句天气".into(), crate::memory::types::Granularity::Turn, 0.35);
+        temp.memory_type = "temporary_context".into();
+        temp.timestamp = now - 7.0 * 3600.0;
+        assert!(
+            MemoryRetentionGuard::is_expired(&temp, &rules),
+            "超过 6h 且 importance<0.5 的 temporary_context 必须过期"
+        );
+
+        let mut mono = MemoryItem::new("昨晚的一个零散念头".into(), crate::memory::types::Granularity::Summary, 0.4);
+        mono.memory_type = "inner_monologue".into();
+        mono.timestamp = now - 170.0 * 3600.0;
+        assert!(
+            MemoryRetentionGuard::is_expired(&mono, &rules),
+            "超过 7 天的 inner_monologue 必须过期"
+        );
     }
 }

@@ -33,8 +33,6 @@ await build({
     b.onResolve({ filter: /^react-original$/ }, () => ({ path: pathToFileURL(path.join(root, 'node_modules/react/index.js')).href, external: true }));
     b.onResolve({ filter: /^@tauri-apps\/api\// }, (args) => ({ path: args.path, namespace: 'tauri' }));
     b.onLoad({ filter: /.*/, namespace: 'tauri' }, () => ({ contents: `export const invoke=()=>Promise.resolve([]);export const listen=()=>Promise.resolve(()=>{});export const convertFileSrc=x=>x;export const emit=()=>{};export const getCurrentWindow=()=>({});` }));
-    b.onResolve({ filter: /UserProfilePage$/ }, () => ({ path: 'profile', namespace: 'profile' }));
-    b.onLoad({ filter: /.*/, namespace: 'profile' }, () => ({ contents: 'export default function Profile(){return null}' }));
     b.onResolve({ filter: /StickerImage$/ }, () => ({ path: 'sticker', namespace: 'sticker' }));
     b.onLoad({ filter: /.*/, namespace: 'sticker' }, () => ({ contents: 'export default function Sticker(){return null}' }));
   } }],
@@ -164,15 +162,51 @@ for (const language of ['zh-CN','en','ja']) {
 globalThis.__memoryLanguage = 'zh-CN';
 console.log('ongoing collection: candidate status, full-entry search, localization and safe rendering passed');
 
+const workItem = { ...base, id: 'vivian:work:vivian:code-1', content: '[工作记录] 新闻简报 PPT', memory_type: 'project',
+  metadata: { record_kind: 'work_record', source: 'work_session', session_id: 'code-1', title: '新闻简报 PPT', work_record: {
+    session_id: 'code-1', title: '新闻简报 PPT<script>', objective: '搜集今日科技新闻并产出两页 PPT', status: 'completed',
+    turns: 2, auto_turns: 1, verified_count: 1, updated_at: 2100,
+    deliverables: ['G:/work/brief.pptx'],
+    milestones: ['[dispatched] 第1轮抓取资讯', '[auto_turn] 第2轮补图与导出'],
+    review_notes: ['第1轮缺少来源', '第2轮核对了出处'],
+    lessons: ['简报逐页标注来源<script>'],
+    summary: '两页科技新闻简报已导出至 brief.pptx。',
+    remaining_work: [],
+  } } };
+for (const language of ['zh-CN', 'en', 'ja']) {
+  globalThis.__memoryLanguage = language;
+  const html = render(['facts', 'brief.pptx', [workItem], records, [], new Set(), '', '', '', false, '', new Set()]);
+  assert.match(html, /新闻简报/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.equal(html.includes('<script>'), false);
+  assert.match(html, /memory-work-record/);
+  assert.match(html, /第2轮补图与导出/);
+  assert.match(html, /第2轮核对了出处/);
+  assert.match(html, /简报逐页标注来源&lt;script&gt;/);
+  assert.match(html, new RegExp(language === 'en' ? 'Lessons learned' : language === 'ja' ? '作業の教訓' : '工作经验'));
+  assert.equal((html.match(/<h3 class="memory-session-title">/g) ?? []).length, 1, 'work record title renders once without duplication');
+  assert.match(html, new RegExp(language === 'en' ? 'Work record' : language === 'ja' ? '作業記録' : '工作记录'));
+}
+globalThis.__memoryLanguage = 'zh-CN';
+console.log('work record: process milestones, deliverables search, localization and safe rendering passed');
+
 const companionFacts=['deepseek','claude'].map(owner=>({...base,id:owner+':fact',memory_type:'long_term',content:owner+' preference',metadata:{record_kind:'fact'}}));
 const companionHtml=render(['facts','',companionFacts,[],[],new Set(),'','','',false,'',new Set()]);
 assert.match(companionHtml,/DeepSeek/);assert.match(companionHtml,/Claude/);
 assert.match(companionHtml,/deepseek preference/);assert.match(companionHtml,/claude preference/);
 console.log('New companion facts: original content and correct role attribution render together.');
 
-const topic = { id: 'interview', subject: '面试进展', owner: 'vivian', turns: 3, updated: 1000, muted: true, status: 'closed' };
+const topic = { id: 'interview', subject: '（你从忙碌状态下被用户呼唤）面试进展', owner: 'vivian', turns: 3, updated: 1000, muted: true, status: 'closed' };
 const topicPage = render(['topics', '', [], [], [], new Set(), '', '', '', false, '', new Set(), null,
-  [topic], { interview: [{ id: 'm1', content: '通过第一轮面试' }] }]);
+  [topic], { interview: [{ id: 'm1', content: '[User says to everyone] （你从忙碌状态下被用户呼唤）\n通过第一轮面试' }] }]);
 assert.match(topicPage, /面试进展/);
-assert.match(topicPage, /不主动提及/);
+assert.equal(topicPage.includes('不主动提及'), false);
+assert.equal(topicPage.includes('停止主动提及'), false);
+assert.equal(topicPage.includes('允许主动提及'), false);
+assert.equal(topicPage.includes('已结束'), false);
+assert.equal(topicPage.includes('已搁置'), false);
+assert.equal(topicPage.includes('进行中'), false);
+assert.equal(topicPage.includes('待跟进'), false);
 assert.match(topicPage, /通过第一轮面试/);
+assert.equal(topicPage.includes('你从忙碌状态下被用户呼唤'), false);
+assert.equal(topicPage.includes('User says to everyone'), false);

@@ -88,6 +88,7 @@ fn error_matrix_limits_repairs_to_known_rejections() {
             Some(Optional(SchemaTitle)),
         ),
         ("unsupported responseSchema", Some(Schema)),
+        ("unsupported responseJsonSchema", Some(Schema)),
         (
             "unknown name 'temperature' at tools[0].parameters.properties",
             None,
@@ -463,11 +464,21 @@ async fn loopback_chat_api_exercises_active_probes_and_rejects_one_schema_keywor
                 crate::providers::routing::downgraded_schema().as_deref(),
                 Some(&schema)
             );
-            std::future::ready(Ok(()))
+            let messages =
+                crate::providers::routing::candidate_messages(&[ChatMessage::user("audit")]);
+            provider.call_chat_with_search(messages, false, requested)
         },
     )
     .await
     .unwrap();
+    let wire = received.lock().pop().unwrap();
+    assert_eq!(wire["response_format"], json!({"type":"json_object"}));
+    assert_eq!(wire["messages"][0]["role"], "system");
+    assert!(wire["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains(&schema.to_string()));
+    assert_eq!(wire["messages"][1]["content"], "audit");
     let findings = probe::run(&provider).await.unwrap();
     let answer = |feature| {
         findings

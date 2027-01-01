@@ -45,5 +45,5 @@ const strings = {
   },
 };
 for (const [language, values] of Object.entries(strings)) {
-  i18n.addResourceBundle(language, 'translation', { workflow: values }, true, false);
+  i18n.addResourceBundle(language, 'workbench', { workflow: values }, true, false);
 }

@@ -1512,8 +1512,24 @@ impl FastSemanticAnalyzer {
         }
     }
 
+    pub(crate) fn embed_public_replies(&self, replies: &[String]) -> Option<Vec<Vec<f32>>> {
+        let vectors = self.provider.embed_batch(replies).ok()?;
+        (vectors.len() == replies.len() && vectors.iter().all(|v|
+            v.len() == self.provider.dimension() && v.iter().all(|x| x.is_finite()) && v.iter().any(|x| *x != 0.0)))
+            .then_some(vectors)
+    }
+
+    pub(crate) fn query_latency_p90(&self) -> Option<std::time::Duration> {
+        self.provider.recent_query_p90()
+    }
+
     /// 分析主入口
     pub fn analyze(&self, text: &str) -> Result<FastPerceptionResult, String> {
+        self.analyze_with_vector(text, |_| {})
+    }
+
+    pub(crate) fn analyze_with_vector(&self, text: &str, ready: impl FnOnce(Arc<Vec<f32>>))
+        -> Result<FastPerceptionResult, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Ok(FastPerceptionResult::default());
@@ -1521,6 +1537,7 @@ impl FastSemanticAnalyzer {
 
         // 查缓存
         if let Some(result) = self.get_cached(trimmed) {
+            ready(result.query_embedding.clone());
             return Ok(result);
         }
 
@@ -1534,6 +1551,9 @@ impl FastSemanticAnalyzer {
         if query_emb.len() != self.provider.dimension() || query_emb.iter().any(|v| !v.is_finite()) {
             return Err("语义分类收到无效查询向量".into());
         }
+        // Let speaker selection overlap the remaining perception and prompt work.
+        let query_emb = Arc::new(query_emb);
+        ready(query_emb.clone());
         let emotion = self.emotion_classifier.classify_with_embedding(trimmed, &query_emb)?;
 
         // 各维度分类
@@ -1555,17 +1575,10 @@ impl FastSemanticAnalyzer {
             &suggested_modules,
         );
 
-        // 认知知识需求评估（纯规则，不额外嵌入）
-        let epistemic_assessment = evaluate_epistemic_state(
-            trimmed,
-            &self.language,
-            None,
-        );
-
         // 日程通知信号评估（纯规则，不额外嵌入）
         let schedule_assessment = evaluate_schedule_signal(trimmed);
 
-        let result = FastPerceptionResult {
+        let mut result = FastPerceptionResult {
             emotion,
             intent,
             topics,
@@ -1573,10 +1586,13 @@ impl FastSemanticAnalyzer {
             relationship_signal: relationship,
             guidance,
             suggested_modules,
-            query_embedding: Arc::new(query_emb),
-            epistemic_assessment,
+            query_embedding: query_emb,
+            epistemic_assessment: EpistemicAssessment::default(),
             schedule_assessment,
         };
+        // 认知知识需求评估：传入已构造的感知结果（intent/topics），激活第 6 步意图置信度修正
+        result.epistemic_assessment =
+            evaluate_epistemic_state(trimmed, &self.language, Some(&result));
 
         self.put_cache(trimmed.to_string(), result.clone());
         Ok(result)

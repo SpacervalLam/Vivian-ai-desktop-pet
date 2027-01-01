@@ -13,6 +13,7 @@ pub const TASK: &[&str] = &[
     "tool_search",
     "use_skill",
     "computer_state",
+    "computer_plan",
     "computer_action",
     "web_search",
     "read_file",
@@ -28,7 +29,13 @@ pub const CHAT: &[&str] = &[
 pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "desktop",
-        &["computer_state", "computer_action", "global_input"],
+        &[
+            "take_screenshot",
+            "computer_state",
+            "computer_plan",
+            "computer_action",
+            "global_input",
+        ],
     ),
     (
         "apps",
@@ -43,7 +50,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "mcp__browser__execute",
             "mcp__browser__receipt",
             "mcp__browser__task_tab",
+            "mcp__browser__snapshot",
+            "mcp__browser__click",
             "mcp__browser__screenshot",
+            "mcp__browser__visual",
         ],
     ),
     (
@@ -56,7 +66,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "grep_search",
         ],
     ),
-    ("web", &["web_search", "read_content", "share_link"]),
+    ("web", &["web_search", "image_search", "read_content", "share_link"]),
     (
         "memory",
         &["search_memory", "save_memory", "memory_md", "write_diary"],
@@ -114,6 +124,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         "agent",
         &[
             "delegate_to_work_agent",
+            "get_work_status",
+            "control_work_session",
             "ask_user",
             "talk_to_character",
             "get_roommate_status",
@@ -153,7 +165,7 @@ mod tests {
         );
         let mut seen = std::collections::HashSet::new();
         for (_, members) in GROUPS {
-            assert!(members.len() <= 5);
+            assert!(members.len() <= 8);
             for name in *members {
                 assert!(seen.insert(name), "{name}");
             }

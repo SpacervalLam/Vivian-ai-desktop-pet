@@ -75,12 +75,14 @@ async fn run(
 ) {
     let cancel = crate::utils::cancel_token::cancel_token();
     let mut identity = 0usize;
+    let mut observations = super::resident_tasks::ResidentObservations::default();
     let mut last_pose = None;
     let mut last_pulse = Instant::now() - Duration::from_secs(10);
     let mut last_maintenance = Instant::now() - Duration::from_secs(60);
     let mut wake_requested = true;
     let mut peer_job = PeerJob(None);
     let mut inbox_job = PeerJob(None);
+    let mut supervisor_job = PeerJob(None);
     loop {
         let Some(state) = state.upgrade() else {
             return;
@@ -107,7 +109,11 @@ async fn run(
                 if let Some(job) = peer_job.0.take() {
                     job.abort();
                 }
+                if let Some(job) = supervisor_job.0.take() {
+                    job.abort();
+                }
                 identity = current;
+                observations = Default::default();
                 last_pose = None;
                 if let Err(error) = brain.mind.inbox.interrupt_peer_processing() {
                     tracing::warn!("收件工作恢复失败: {error}");
@@ -182,50 +188,74 @@ async fn run(
                             if event.to == "offline" {
                                 state.leader_coordinator.resign(&id);
                             }
-                            crate::commands::presence::publish_presence(&app, &instance, &event);
+                            crate::presence_delivery::publish_presence(&app, &instance, &event);
                             state.notify_residency();
                         }
                     }
                 }
                 let presence = brain.presence.current();
                 let idle = crate::utils::get_system_idle_seconds().unwrap_or(3600.0);
+                let away_threshold = brain.proactive.away_threshold_seconds() as f64;
+                let user_present_now = idle <= away_threshold;
+                // 无头常驻模式下同步 WorldState 在场状态，并把回归那一拍的真实离开时长透传给 TickContext
+                if !user_present_now {
+                    brain.world_state.mark_user_away();
+                } else if idle < 60.0 {
+                    let _ = brain.world_state.mark_user_present();
+                }
+                let effective_away_secs = observations.observe_idle(user_present_now, idle);
+                brain
+                    .world_provider
+                    .set_user_presence(brain.world_state.user_entity_snapshot());
+                let cur_window = state
+                    .world_provider
+                    .environment
+                    .external_foreground()
+                    .map(|window| window.title)
+                    .unwrap_or_default();
+                let window_changed = observations.window_changed(&cur_window);
+                let self_snap = brain.self_state.snapshot();
                 let context = TickContext {
                     now: now as f64,
                     idle_seconds: idle,
-                    user_present: idle <= brain.proactive.away_threshold_seconds() as f64,
+                    user_present: user_present_now,
                     character_presence: presence,
                     user_contact_blocked: state
                         .world_provider
                         .environment
                         .contact_suppressed(now as f64),
                     is_user_chatting: talking_to_me,
-                    away_seconds: if idle > brain.proactive.away_threshold_seconds() as f64 {
-                        idle
-                    } else {
-                        0.0
-                    },
+                    away_seconds: effective_away_secs,
                     is_speaking_leader: false,
                     lay_low: quiet
                         || active_user
+                        || self_snap.should_lay_low()
                         || !brain.proactive.is_running()
                         || !brain.config.proactive.enabled,
-                    active_window: state
-                        .world_provider
-                        .environment
-                        .external_foreground()
-                        .map(|window| window.title)
-                        .unwrap_or_default(),
+                    active_window: cur_window,
+                    window_changed,
                     ..Default::default()
                 };
                 brain.proactive.update_companions_snapshot(
-                    crate::commands::proactive::online_companions(&state, &id, context.now),
+                    crate::proactive::arbitration::online_companions(&state, &id, context.now),
                 );
                 brain.mind.log_contended_locks(context.now);
                 super::interaction_runtime::ingest(brain);
+                if super::work_supervisor::has_due_work(&id, now)
+                    && supervisor_job.0.as_ref().is_none_or(|job| job.is_finished())
+                {
+                    supervisor_job.0 = Some(tokio::spawn(
+                        super::work_supervisor::supervise_character_work(
+                            app.clone(),
+                            state.clone(),
+                            id.clone(),
+                        ),
+                    ));
+                }
                 brain.cognitive_tick.run_background(brain, &context);
                 if let Some(event) = brain.cognitive_tick.take_presence_event() {
                     if brain.presence.current().as_str() == event.to {
-                        crate::commands::presence::publish_presence(&app, &instance, &event);
+                        crate::presence_delivery::publish_presence(&app, &instance, &event);
                         state.notify_residency();
                     }
                 }
@@ -289,7 +319,7 @@ async fn run(
                             return;
                         }
                         let messages = brain.proactive.drain_peer_messages();
-                        crate::commands::proactive::deliver_cross_character_messages(
+                        crate::proactive::peer_delivery::deliver_cross_character_messages(
                             &app, &state, &id, messages,
                         )
                         .await;

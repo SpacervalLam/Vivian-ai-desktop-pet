@@ -17,8 +17,9 @@
 <link rel="stylesheet" href="/memory-ui.css">
 <style>
   :root {
-    --primary: #0A84FF; --ios-blue: #0A84FF; --green: #34C759; --danger: #FF3B30; --warn: #FF9500;
-    --bg: #F2F2F7; --card: #FFFFFF; --text: #1C1C1E; --text2: #8E8E93;
+    --primary: #7370D9; --ios-blue: #7370D9; --green: #34836C; --danger: #FF3B30; --warn: #FF9500;
+    --bg: #F7F7FC; --card: #FFFFFF; --text: #2D3046; --text2: #74788F;
+    --switch-bg: #EEEEF7;
     --border: rgba(60,60,67,0.12); --separator: rgba(60,60,67,0.08);
     --fill: rgba(120,120,128,0.12); --fill-strong: rgba(120,120,128,0.24);
     --sb: env(safe-area-inset-bottom); --st: env(safe-area-inset-top);
@@ -42,6 +43,8 @@
   /* 深色：对齐桌面 --wx-bg: #111111 / 气泡 #3D3D3D 的一套，手机端此前完全没有暗色 */
   @media (prefers-color-scheme: dark) {
     :root {
+      --primary: #0A84FF; --ios-blue: #0A84FF; --green: #34C759;
+      --switch-bg: var(--fill);
       --bg: #000000; --card: #1C1C1E; --text: #E7E7E7; --text2: rgba(255,255,255,.4);
       --border: rgba(255,255,255,.12); --separator: rgba(255,255,255,.08);
       --fill: rgba(255,255,255,.06); --fill-strong: rgba(255,255,255,.12);
@@ -107,12 +110,10 @@
   .wx-row.is-group-prev .wx-name { display: none; }
   .wx-bubble.error { background: var(--bubble-error) !important; color: var(--danger); }
   /* 图片气泡：与桌面 ImageThumb 基线一致 —— 18px 圆角、靠近发送者一侧下角 8px、只描边不投影 */
-  .wx-img-bubble { padding: 0; background: transparent !important; border-radius: 18px; overflow: hidden; box-shadow: 0 0 0 0.5px var(--separator); }
+  .wx-img-bubble { max-width: min(220px, 100%); padding: 0; background: transparent !important; border-radius: 18px; overflow: hidden; box-shadow: 0 0 0 0.5px var(--separator); }
   .wx-row.ai .wx-img-bubble { border-bottom-left-radius: 8px; }
   .wx-row.user .wx-img-bubble { border-bottom-right-radius: 8px; }
-  .wx-img { display: block; max-width: 100%; max-height: 320px; object-fit: cover; border-radius: 18px; }
-  .wx-row.ai .wx-img { border-bottom-left-radius: 8px; }
-  .wx-row.user .wx-img { border-bottom-right-radius: 8px; }
+  .wx-img { display: block; max-width: 100%; max-height: 280px; object-fit: contain; }
   /* 贴纸：不套气泡，按原始比例展示（桌面同理） */
   .wx-sticker { display: block; width: 132px; height: 132px; object-fit: contain; background: transparent; }
   /* 语音气泡：宽度随时长增长，波形 + 秒数（桌面同款 70~220px 规则） */
@@ -137,18 +138,15 @@
   .wx-input-bar .wx-icon-btn:active { background: rgba(0,0,0,.06); }
   .wx-input-bar .wx-icon-btn svg { width: 24px; height: 24px; display: block; }
   .wx-input-area { flex: 1; min-width: 0; position: relative; }
-  .wx-input-bar textarea { width: 100%; box-sizing: border-box; border: none; border-radius: 18px; padding: 9px 12px; padding-right: 40px; font-size: 16px; resize: none; outline: none; min-height: 36px; max-height: 100px; font-family: inherit; line-height: 1.4; background: var(--card); color: var(--text); display: block; }
+  .wx-input-bar textarea { width: 100%; box-sizing: border-box; border: none; border-radius: 18px; padding: 9px 12px; font-size: 16px; resize: none; outline: none; min-height: 36px; max-height: 100px; font-family: inherit; line-height: 1.4; background: var(--card); color: var(--text); display: block; }
   .wx-input-bar textarea:focus { box-shadow: 0 0 0 2px var(--ios-blue); }
   .wx-input-bar .wx-hold-talk { width: 100%; box-sizing: border-box; min-height: 36px; border: none; border-radius: 8px; background: var(--card); color: var(--text); font-size: 16px; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 9px 0; }
   .wx-input-bar .wx-hold-talk:active, .wx-input-bar .wx-hold-talk.recording { background: #E5E5EA; }
   /* 语音转文字按钮：内嵌在输入框右侧 */
-  .wx-input-bar .wx-asr-btn { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); z-index: 2; width: 30px; height: 30px; border-radius: 50%; border: none; background: transparent; color: #9A9AA0; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
-  .wx-input-bar .wx-asr-btn:active { background: rgba(0,0,0,.06); }
-  .wx-input-bar .wx-asr-btn svg { width: 21px; height: 21px; display: block; }
   .wx-input-bar .wx-send-btn { flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--green); color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(52,199,89,.35); padding: 0; }
   .wx-input-bar .wx-send-btn svg { width: 20px; height: 20px; display: block; }
   .wx-input-bar button.stop { background: var(--danger); box-shadow: 0 2px 6px rgba(255,59,48,.3); }
-  .wx-drawer { max-height: 216px; overflow-y: auto; background: var(--bg); border-top: 0.5px solid var(--separator); transition: max-height 200ms ease-out; }
+  .wx-drawer { max-height: min(216px, 40%); overflow-y: auto; background: var(--bg); border-top: 0.5px solid var(--separator); transition: max-height 200ms ease-out; }
   .wx-drawer.closed { max-height: 0; overflow: hidden; }
   .wx-emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; padding: 12px 10px; }
   .wx-emoji-grid button { background: transparent; border: none; font-size: 26px; padding: 6px 0; cursor: pointer; border-radius: 8px; }
@@ -158,7 +156,6 @@
   .wx-media-grid .wx-media-icon { width: 54px; height: 54px; border-radius: 14px; background: var(--card); display: flex; align-items: center; justify-content: center; color: var(--text2); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
   .wx-media-grid .wx-media-icon svg { width: 28px; height: 28px; display: block; }
   .wx-media-grid .wx-media-label { font-size: 11px; }
-  .wx-bubble img.wx-img { max-width: 180px; max-height: 220px; border-radius: 6px; display: block; }
   /* 微信聊天列表（主页面） */
   #wxListWrap, .wx-chat-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .wx-chat-list { flex: 1; overflow-y: auto; background: var(--bg); }
@@ -175,9 +172,6 @@
   .stage { position: absolute; inset: 0; background: var(--bg); }
   /* ── Q 版桌宠舞台：直接复用角色包单格待机图与预烤动图 ── */
   .pet-layer { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; z-index: 1; }
-  .pet-slot { position: relative; flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; transition: flex-grow 320ms cubic-bezier(.2,.8,.25,1), opacity 240ms ease, transform 320ms cubic-bezier(.2,.8,.25,1); }
-  /* 单角色模式：非当前角色收拢淡出，当前角色占满舞台 */
-  .stage:not(.both) .pet-slot[data-active="false"] { flex-grow: 0; opacity: 0; transform: translateY(5%); pointer-events: none; }
   .pet-figure { position: relative; }
   .pet-shadow { position: absolute; left: 25%; right: 25%; bottom: 2%; height: 7%; border-radius: 50%; background: radial-gradient(ellipse, rgba(53,39,67,.28), rgba(53,39,67,0)); filter: blur(3px); animation: chibi-shadow-breathe 4.1s ease-in-out infinite; pointer-events: none; }
   .pet-sprite { position: absolute; inset: 0; background-image: var(--pet-idle-url); background-repeat: no-repeat; background-size: contain; background-position: center bottom; filter: drop-shadow(0 8px 8px rgba(44,30,61,.22)); transform-origin: 50% 90%; animation: chibi-idle-breathe 4.1s ease-in-out infinite; transition: filter 160ms ease; }
@@ -190,9 +184,10 @@
   .pet-eyes { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; background-repeat: no-repeat; pointer-events: none; z-index: 2; }
   .pet-motion { position: absolute; inset: 0; opacity: 0; background-repeat: no-repeat; background-position: center bottom; background-size: contain; pointer-events: none; z-index: 3; transition: opacity 140ms ease; }
   .pet-motion.show { opacity: 1; }
-  .pet-bubble { position: absolute; display: none; max-width: 70%; padding: 9px 13px; border-radius: 16px; background: rgba(255,255,255,.92); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: var(--text); font-size: 13px; line-height: 1.5; word-break: break-word; box-shadow: 0 4px 16px rgba(0,0,0,.12); border: 0.5px solid var(--separator); z-index: 3; }
-  .pet-bubble::after { content: ''; position: absolute; bottom: -6px; left: 20px; width: 12px; height: 12px; background: rgba(255,255,255,.92); border-right: 0.5px solid var(--separator); border-bottom: 0.5px solid var(--separator); transform: rotate(45deg); }
+  .pet-bubble { position: absolute; top: 8%; left: 50%; translate: -50% 0; width: max-content; display: none; max-width: 76%; padding: 9px 13px; border-radius: 16px; background: var(--card); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: var(--text); font-size: 13px; line-height: 1.5; word-break: break-word; box-shadow: 0 4px 16px rgba(0,0,0,.12); border: 0.5px solid var(--separator); z-index: 3; }
+  .pet-bubble::after { content: ''; position: absolute; bottom: -6px; left: 20px; width: 12px; height: 12px; background: var(--card); border-right: 0.5px solid var(--separator); border-bottom: 0.5px solid var(--separator); transform: rotate(45deg); }
   .pet-bubble.show { display: block; animation: bubbleIn .25s ease; }
+  .pet-bubble span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
   @keyframes chibi-idle-breathe { 0%, 100% { transform: translateY(0) rotate(-.4deg); } 50% { transform: translateY(-1.8%) rotate(.5deg); } }
   @keyframes chibi-shadow-breathe { 0%, 100% { transform: scaleX(1); opacity: .72; } 50% { transform: scaleX(.88); opacity: .52; } }
   @keyframes chibi-happy-pop { 0% { transform: translateY(2%) scale(.95, 1.04); } 42% { transform: translateY(-6%) scale(1.05, .96) rotate(1.2deg); } 72% { transform: translateY(1%) scale(.98, 1.02) rotate(-.6deg); } 100% { transform: translateY(0) scale(1); } }
@@ -203,6 +198,10 @@
   @keyframes bubbleIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
   .chat-panel { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; background: transparent; z-index: 4; max-height: 100%; }
   .chat-panel.collapsed { display: none; }
+  .panel-grip { display: grid; place-items: center; width: 100%; flex: 0 0 26px; touch-action: none; cursor: ns-resize; border: 0; background: none; }
+  .panel-grip::before { content: ''; width: 42px; height: 4px; border-radius: 2px; background: var(--fill-strong); }
+  .panel-grip:active::before { background: var(--mobile-accent); }
+  .keyboard-open .panel-grip { display: none; }
   .direct-msgs { flex: 1 1 auto; min-height: 0; max-height: calc(100vh - 70px); overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; background: transparent; }
   .direct-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
   .direct-row.user { align-items: flex-end; }
@@ -216,7 +215,7 @@
   .direct-input-bar textarea { flex: 1; border: none; border-radius: 18px; padding: 7px 14px; font-size: 16px; resize: none; outline: none; min-height: 38px; max-height: 100px; font-family: inherit; line-height: 1.4; background: var(--fill); color: var(--text); }
   .direct-input-bar textarea:focus { background: var(--card); box-shadow: 0 0 0 2px var(--chat-accent); }
   .direct-input-bar button { flex-shrink: 0; width: 38px; height: 38px; border-radius: 50%; border: none; background: var(--ios-blue); color: #fff; font-size: 16px; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(10,132,255,.35); }
-  .direct-input-bar button svg { width: 18px; height: 18px; display: block; }
+  .direct-input-bar button svg { width: 20px; height: 20px; display: block; }
   .direct-input-bar button.stop { background: var(--danger); box-shadow: 0 2px 6px rgba(255,59,48,.3); }
 
   .list-view { padding: 12px 14px calc(2px + var(--sb)); display: flex; flex-direction: column; gap: 10px; }
@@ -311,14 +310,56 @@
 
   /* ── Toast：iOS 通知横幅 ── */
   .toast-container { position: fixed; top: calc(12px + var(--st)); left: 0; right: 0; z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; padding: 0 12px; }
-  .toast-item { background: var(--glass-bg); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); border: 0.5px solid var(--separator); border-radius: 16px; box-shadow: 0 8px 24px rgba(0,0,0,.12); padding: 12px 16px; width: 100%; max-width: 440px; animation: slideDown .3s cubic-bezier(.32,.72,0,1); font-size: 13px; pointer-events: auto; }
-  .toast-item .t-title { font-weight: 700; font-size: 14px; margin-bottom: 3px; }
-  .toast-item .t-body { color: var(--text); word-break: break-word; }
-  .toast-item.confirmation { border-color: rgba(255,149,0,.45); }
-  .toast-item .t-actions { display: flex; gap: 8px; margin-top: 10px; }
-  .toast-item .t-btn { flex: 1; padding: 8px 0; border-radius: 10px; font-size: 13px; font-weight: 600; border: none; background: var(--fill); cursor: pointer; color: var(--text); }
-  .toast-item .t-btn.primary { background: var(--ios-blue); color: #fff; }
-  .toast-item .t-btn.warn { background: var(--warn); color: #fff; }
+  .toast-item {
+    --toast-blue: #4759af;
+    --toast-amber: #945008;
+    --toast-face: rgba(246,249,255,.75);
+    --toast-button: rgba(255,255,255,.45);
+    background: linear-gradient(128deg, #ffffff38, transparent 48%, #acbfe524), var(--toast-face);
+    color: var(--text);
+    -webkit-backdrop-filter: blur(24px) saturate(145%);
+    backdrop-filter: blur(24px) saturate(145%);
+    border: 1px solid #bac8e14d;
+    border-radius: 22px;
+    box-shadow: 0 10px 24px -8px #17294836, inset 1px 1px 2px #fffc, inset -1px -2px 4px #d2dfff66;
+    padding: 13px 17px;
+    width: 100%;
+    max-width: 440px;
+    animation: slideDown .3s cubic-bezier(.32,.72,0,1);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    pointer-events: auto;
+  }
+  .toast-item .t-title { color: var(--toast-blue); font-weight: 600; font-size: 14px; margin-bottom: 3px; }
+  .toast-item.confirmation .t-title { color: var(--toast-amber); }
+  .toast-item .t-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .toast-item .t-btn {
+    min-width: 0;
+    min-height: 42px;
+    flex: 1;
+    padding: 7px 5px;
+    border-radius: 20px;
+    font-size: 13px;
+    font-weight: 500;
+    border: 1px solid var(--separator);
+    box-shadow: inset 0 1px 2px #ffffff63;
+    background: var(--toast-button);
+    cursor: pointer;
+    color: inherit;
+  }
+  .toast-item .t-btn.primary { color: var(--toast-blue); }
+  .toast-item .t-btn.warn { color: var(--toast-amber); background: #ffb95324; }
+  @media (prefers-color-scheme: dark) {
+    .toast-item {
+      --toast-face: rgba(24,31,46,.8);
+      --toast-button: #d7e6ff13;
+      --toast-blue: #bfcaff;
+      --toast-amber: #ffce8a;
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) { .toast-item { background: var(--card); } }
+  @media (prefers-reduced-motion: reduce) { .toast-item { animation: none; } }
   @keyframes slideDown { from { transform: translateY(-24px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
   .confirm-modal { align-items: center; }
   .confirm-modal .modal { border-radius: 20px; }
@@ -391,13 +432,6 @@
   .wx-row.ai .wx-bubble { box-shadow: 0 2px 6px rgba(0,0,0,.06); }
   .wx-row.user .wx-bubble { box-shadow: 0 2px 6px rgba(60,120,40,.14); }
 
-  /* 发送按钮光泽 */
-  .wx-send-btn { position: relative; overflow: hidden; }
-  .wx-send-btn::after {
-    content: ''; position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(135deg, rgba(255,255,255,.35), transparent 50%);
-  }
-
   /* 卡片：更精致的层次 + 按压反馈 */
   .card { box-shadow: 0 2px 8px rgba(0,0,0,.05), 0 1px 2px rgba(0,0,0,.04); }
   .note-front:active { transform: scale(.985); }
@@ -421,8 +455,6 @@
 
   /* 手机布局：可见导航、独立滚动区域及软键盘安全高度。 */
   :root {
-    --bg: #F7F7FC; --text: #2D3046; --text2: #74788F;
-    --primary: #7370D9; --ios-blue: #7370D9; --green: #34836C;
     --app-height: 100dvh; --viewport-top: 0px; --panel-height: 80px;
   }
   body { overflow: hidden; }
@@ -430,28 +462,26 @@
   button { touch-action: manipulation; }
   button:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
   .app { height: var(--app-height); min-height: 0;  animation: none; }
-  .home-header { flex-shrink: 0; padding: calc(14px + var(--st)) 24px 10px; background: var(--bg); }
-  .character-switch { display: flex; gap: 4px; padding: 5px; max-width: 340px; margin: 0 auto; background: #EEEEF7; border: 1px solid rgba(110,105,180,.06); border-radius: 22px; }
-  .character-switch button { flex: 1; min-width: 0; min-height: 44px; border: none; background: transparent; color: var(--text2); border-radius: 17px; font-size: 13px; font-weight: 600; transition: background .18s ease, color .18s ease, box-shadow .18s ease; }
-  .character-switch button::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; margin-bottom: 1px; border-radius: 50%; background: var(--char-accent, #B7A4E8); }
-  .character-switch button[data-character="both"]::before { background: #98B9AE; }
-  .character-switch button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 3px 10px rgba(67,59,121,.08), 0 1px 2px rgba(67,59,121,.03); }
   .main { overflow: hidden; }
   .stage { background: radial-gradient(ellipse at 50% 35%, var(--stage-glow-2), transparent 65%), radial-gradient(ellipse at 90% 65%, var(--stage-glow-3), transparent 60%), linear-gradient(180deg, var(--bg), var(--stage-top)); }
   .pet-layer { bottom: calc(var(--panel-height) + 26px); }
   .pet-shadow { opacity: .6; }
   .pet-sprite { filter: drop-shadow(0 10px 14px rgba(79,62,121,.14)); }
-  .chat-panel { left: 12px; right: 12px; bottom: 8px; max-height: 55%; overflow: hidden; border-radius: 26px; background: var(--glass-bg); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border: 1px solid var(--glass-stroke); box-shadow: 0 8px 32px rgba(76,66,132,.055); }
-  .direct-msgs { max-height: none; padding: 18px 14px 12px; gap: 14px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent; }
-  .direct-msgs:empty { display: none; }
+  .chat-panel { left: 12px; right: 12px; bottom: 8px; max-height: max(150px, var(--chat-share, 55%)); overflow: hidden; border-radius: 26px; background: var(--glass-bg); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border: 1px solid var(--glass-stroke); box-shadow: 0 8px 32px rgba(76,66,132,.055); }
+  .chat-panel[data-resized] { height: max(150px, var(--chat-share)); }
+  .chat-panel:has(#directInput:not(:placeholder-shown)) { min-height: min(180px, 100%); }
+  .keyboard-open .chat-panel[data-resized] { height: auto; }
+  .keyboard-open .direct-msgs:empty { display: none; }
+  .direct-msgs { max-height: none; padding: 4px 14px 12px; gap: 14px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent; }
+  .chat-panel:not([data-resized]) .direct-msgs:empty { display: none; }
   .direct-bubble { max-width: 88%; padding: 10px 14px; line-height: 1.55; }
   .direct-row.ai .direct-bubble { box-shadow: none; }
   .direct-row.user .direct-bubble { background: var(--bubble-user); color: var(--bubble-user-text); box-shadow: none; }
-  .direct-meta { font-size: 10px; padding: 0 4px; color: var(--text2); }
+  .direct-meta { font-size: 11px; padding: 0 4px; color: var(--text2); max-width: 100%; overflow-wrap: anywhere; }
   .direct-input-bar { flex-shrink: 0; padding: 10px; align-items: flex-end; gap: 8px; border-top: 1px solid var(--separator); background: var(--glass-bg); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
   .direct-input-bar textarea { min-width: 0; min-height: 46px; padding: 12px 14px; border-radius: 18px; background: var(--fill); border: 1px solid transparent; color: var(--text); }
   textarea::placeholder { color: var(--text2); }
-  .direct-input-bar button { width: 46px; height: 46px; border-radius: 17px; background: var(--chat-accent); box-shadow: none; }
+  .direct-input-bar button { width: 46px; height: 46px; border-radius: 17px; background: var(--primary); box-shadow: none; }
   .direct-input-bar button:disabled { opacity: .45; box-shadow: none; }
 
 
@@ -462,7 +492,7 @@
   .page.open .page-body, .page.open .wx-chat { animation: none; }
   .page-header { flex-shrink: 0; padding: calc(12px + var(--st)) 16px 12px; background: var(--glass-bg); border-bottom: 0.5px solid var(--separator); }
   .back-btn { width: 44px; height: 44px; border-radius: 16px; background: var(--card); box-shadow: none; }
-  .page-title { font-size: 18px; margin-right: 44px; }
+  .page-title { font-size: 18px; margin-right: 44px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .page-body { min-height: 0; overscroll-behavior: contain; }
   .list-view { padding: 16px 16px 24px; gap: 14px; }
   .section-title { margin: 12px 0 2px; font-size: 12px; }
@@ -483,20 +513,26 @@
   .wx-bubble { overflow-wrap: anywhere; }
 
 
-  .wx-bubble img.wx-img { max-width: min(180px, 100%); }
   .wx-avatar, .wx-contact-avatar { border-radius: 50%; }
   .avatar-frame { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--fill); color: var(--chat-accent); font-size: 16px; font-weight: 700; }
   .avatar-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .wx-chat-list { background: var(--bg); padding: 12px; }
   .wx-contact { width: 100%; text-align: left; cursor: pointer; background: var(--card); padding: 14px; border-radius: 18px; margin-bottom: 10px; border: 0.5px solid var(--separator); }
+  .wx-contact-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .wx-contact-preview { color: var(--text2); }
   .wx-input-bar { flex-shrink: 0; padding: 10px 8px; gap: 4px; background: var(--glass-bg); }
-  .wx-input-bar textarea { min-height: 44px; border-radius: 18px; background: var(--fill); padding: 11px 38px 11px 14px; }
+  .wx-input-bar textarea { min-height: 44px; border-radius: 18px; background: var(--fill); padding: 11px 14px; }
   .wx-input-bar .wx-icon-btn, .wx-input-bar .wx-send-btn, .wx-input-bar button.stop { width: 44px; height: 44px; flex-shrink: 0; border-radius: 13px; }
   .wx-input-bar button.stop { border: 0; color: white; display: flex; align-items: center; justify-content: center; }
-  .wx-input-bar .wx-asr-btn { width: 36px; height: 44px; right: 0; }
-  .wx-input-bar .wx-hold-talk { min-height: 44px; }
-  .wx-drawer { flex-shrink: 0; }
+  .wx-input-bar .wx-hold-talk { min-height: 44px; touch-action: none; }
+  #wxMediaBtn, #wxVoiceToggle { background: var(--fill); color: var(--text); border-radius: 50%; }
+  #wxMediaBtn[aria-expanded="true"], #wxEmojiBtn[aria-expanded="true"] { color: var(--mobile-accent); background: var(--mobile-soft); }
+  #wxMediaBtn svg { transition: transform .18s ease; }
+  #wxMediaBtn[aria-expanded="true"] svg { transform: rotate(45deg); }
+  #wxAsrBtn { background: var(--danger); color: white; }
+  #wxStopBtn svg { fill: currentColor; }
+  .wx-drawer { flex-shrink: 0; overscroll-behavior: contain; }
+  .wx-drawer.closed { border: 0; }
   .wx-drawer:not(.closed) { padding-bottom: 8px; }
   .wx-emoji-grid { grid-template-columns: repeat(7, 1fr); }
   .wx-emoji-grid button { min-height: 44px; }
@@ -532,7 +568,6 @@
   @media (max-width: 359px) {
     .home-header { padding-left: 16px; padding-right: 16px; }
     .wx-input-bar { gap: 2px; padding-left: 4px; padding-right: 4px; }
-    .wx-input-bar .wx-icon-btn { width: 40px; }
     .wx-emoji-grid { grid-template-columns: repeat(6, 1fr); }
   }
   @media (max-height: 500px) and (orientation: landscape) {
@@ -553,8 +588,14 @@
 <div class="app" id="app">
 
   <header class="home-header">
-    <div class="character-switch" aria-label="对话角色">
-      <button data-character="both" aria-pressed="false" onclick="setBothMode(true)">一起聊</button>
+    <div class="character-switch">
+      <button id="stageSelect" type="button" aria-haspopup="dialog" aria-controls="characterPicker" disabled>
+        <span id="stageIdentity">正在加载角色…</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <button id="stagePrivate" type="button" disabled onclick="openPage(null,'wechat',currentCharId)">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.3-4.8A9 9 0 1 1 21 11.5Z"/><path d="M8 10h8m-8 4h5"/></svg>私聊
+      </button>
     </div>
   </header>
 
@@ -562,13 +603,23 @@
     <!-- 主页：直接对话 -->
     <div class="tab-content active" id="tabDirect">
       <div class="stage" id="petStage">
-        <div class="pet-layer" id="petLayer"></div>
+        <div class="pet-layer" id="petLayer">
+          <div class="pet-figure" id="petFigure" hidden>
+            <div class="pet-shadow"></div>
+            <div class="pet-sprite pose-idle" id="petSprite"></div>
+            <div class="pet-eyes" id="petEyes"></div>
+            <div class="pet-motion" id="petMotion"></div>
+          </div>
+        </div>
+        <div class="pet-bubble" id="petBubble"><span></span></div>
       </div>
       <div class="chat-panel" id="directPanel">
+        <button type="button" class="panel-grip" aria-label="调整聊天区高度" title="上下拖动调整高度，轻点切换大小" aria-controls="directMessages"></button>
         <div class="direct-msgs" id="directMessages"></div>
+        <div class="direct-audience">在场的角色都能听到</div>
         <div class="direct-input-bar">
-          <textarea id="directInput" rows="1" aria-label="发言" placeholder="说点什么，在场的大家都能听到..." onkeydown="onDirectKeydown(event)" oninput="resizeDirectInput()"></textarea>
-          <button id="directSendBtn" onclick="sendDirect()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
+          <textarea id="directInput" rows="1" aria-label="向在场的所有角色发言" enterkeyhint="send" placeholder="说点什么…" onkeydown="onDirectKeydown(event)" oninput="resizeDirectInput()"></textarea>
+          <button id="directSendBtn" disabled onclick="sendDirect()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
         </div>
       </div>
     </div>
@@ -581,43 +632,51 @@
     <div id="wxListWrap">
       <div class="page-header">
         <button class="back-btn" onclick="goHome()" aria-label="返回主页">‹</button>
-        <div class="page-title">微信</div>
+        <div class="page-title">聊天</div>
       </div>
+      <input class="line-search" type="search" id="wxFilter" placeholder="搜索联系人" aria-label="搜索联系人" oninput="filterWxContacts()">
       <div class="wx-chat-list" id="wxContactList"></div>
     </div>
-    <div class="wx-chat-wrap" id="wxChatWrap" style="display:none;">
+    <div class="wx-chat-wrap" id="wxChatWrap" hidden>
       <div class="page-header">
         <button class="back-btn" onclick="wxBackToList()" aria-label="返回列表">‹</button>
         <div class="page-title" id="wxChatTitle"></div>
+        <button class="line-find" aria-label="搜索聊天记录" aria-controls="wxFindBar" aria-expanded="false" onclick="toggleWxFind()">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 6 6"/></svg>
+        </button>
+      </div>
+      <div id="wxFindBar" hidden>
+        <input class="line-search" type="search" placeholder="搜索已加载的消息" aria-label="搜索已加载的消息" oninput="findWxMessage()" onkeydown="if(event.key==='Enter') findWxMessage(1); if(event.key==='Escape') toggleWxFind(false)">
+        <output></output>
+        <button aria-label="上一条" onclick="findWxMessage(-1)">↑</button>
+        <button aria-label="下一条" onclick="findWxMessage(1)">↓</button>
       </div>
       <div class="wx-chat">
         <div class="msgs" id="wxMessages"></div>
         <div class="wx-input-bar">
-          <button class="wx-icon-btn" id="wxVoiceToggle" onclick="toggleWxVoiceMode()" title="语音输入">
-            <svg id="wxVoiceToggleIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><g transform="translate(12 12) rotate(90) scale(0.58) translate(-12 -12)"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></g></svg>
-          </button>
-          <div class="wx-input-area">
-            <textarea id="wxInput" rows="1" placeholder="输入消息..." onkeydown="onWxKeydown(event)" oninput="onWxInput()"></textarea>
-            <button class="wx-hold-talk" id="wxHoldTalk" style="display:none;"
-              onpointerdown="wxHoldStart(event)" onpointerup="wxHoldEnd(event)" onpointerleave="wxHoldCancel(event)"
-              oncontextmenu="return false;">按住 说话</button>
-            <button class="wx-asr-btn" id="wxAsrBtn" onclick="wxAsrToText()" title="语音转文字">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/><path d="M8 22h8"/></svg>
-            </button>
-          </div>
-          <button class="wx-icon-btn" id="wxEmojiBtn" onclick="toggleWxDrawer('emoji')" title="表情">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
-          </button>
-          <button class="wx-icon-btn" id="wxMediaBtn" onclick="toggleWxDrawer('media')" title="更多">
+          <button class="wx-icon-btn" id="wxMediaBtn" aria-controls="wxMediaDrawer" aria-expanded="false" onclick="toggleWxDrawer('media')" title="更多">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
-          <button id="wxSendBtn" class="wx-send-btn" onclick="sendWx()" style="display:none;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
-          <button id="wxStopBtn" class="stop hidden" onclick="stopGeneration(wxActiveChar)" style="display:none;"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
+          <div class="wx-input-area">
+            <textarea id="wxInput" rows="1" enterkeyhint="send" placeholder="输入消息…" onkeydown="onWxKeydown(event)" oninput="onWxInput()" onfocus="closeWxDrawers()"></textarea>
+            <button class="wx-hold-talk" id="wxHoldTalk" hidden
+              onpointerdown="wxHoldStart(event)" onpointerup="wxHoldEnd()" onpointercancel="wxHoldCancel(event)"
+              oncontextmenu="return false;">按住 说话</button>
+          </div>
+          <button class="wx-icon-btn" id="wxEmojiBtn" aria-controls="wxEmojiDrawer" aria-expanded="false" onclick="toggleWxDrawer('emoji')" title="表情">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+          </button>
+          <button class="wx-icon-btn" id="wxVoiceToggle" onclick="toggleWxVoiceMode()" title="语音输入">
+            <svg id="wxVoiceToggleIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>
+          </button>
+          <button id="wxAsrBtn" class="wx-icon-btn" hidden onclick="wxAsrToText()" title="结束录音并转文字"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="4"/></svg></button>
+          <button id="wxSendBtn" class="wx-send-btn" onclick="sendWx()" hidden><svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 3Q2 1 4 2L22 11Q23 12 22 13L4 22Q2 23 2 21L6 12Z"/></svg></button>
+          <button id="wxStopBtn" class="stop" onclick="stopGeneration()" hidden><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>
         </div>
-        <div class="wx-drawer closed" id="wxEmojiDrawer">
+        <div class="wx-drawer closed" inert id="wxEmojiDrawer">
           <div class="wx-emoji-grid" id="wxEmojiGrid"></div>
         </div>
-        <div class="wx-drawer closed" id="wxMediaDrawer">
+        <div class="wx-drawer closed" inert id="wxMediaDrawer">
           <div class="wx-media-grid">
             <button class="wx-media-item" onclick="wxAsrToText(); closeWxDrawers()">
               <div class="wx-media-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></div>
@@ -733,7 +792,24 @@
     </div>
   </section>
 
+  <nav id="bottomNav" class="bottom-nav" aria-label="常用页面"></nav>
 </div>
+
+<dialog id="characterPicker" aria-labelledby="pickerTitle">
+  <div class="picker-sheet">
+    <header>
+      <h2 id="pickerTitle">切换角色</h2>
+      <button id="pickerClose" type="button" aria-label="关闭角色选择" autofocus>×</button>
+    </header>
+    <input id="pickerSearch" type="search" aria-label="搜索角色名称或 ID" placeholder="搜索角色名称或 ID" autocomplete="off">
+    <div id="pickerResults"></div>
+    <footer id="pickerPages">
+      <button id="pickerPrev" type="button">上一页</button>
+      <span id="pickerCount" role="status"></span>
+      <button id="pickerNext" type="button">下一页</button>
+    </footer>
+  </div>
+</dialog>
 
 <div class="navigation-drawer" id="navigationDrawer" role="dialog" aria-modal="true" aria-label="导航" aria-hidden="true" inert><button class="navigation-backdrop" aria-label="关闭导航" tabindex="-1"></button>  <nav class="mobile-nav" aria-label="主导航"><div class="nav-heading"><div><h2>导航</h2></div></div>
     <button data-page="home" aria-current="page" onclick="navigateMobile('home')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></svg><span>陪伴</span></button>
@@ -853,6 +929,14 @@ let currentConfirmId = null;
 let currentNoteId = null;
 let noteBlocksDirty = [];
 let wxLoading = false, directLoading = false;
+let wxTurn = null;
+function beginWxTurn(characterId) {
+  const streamId = globalThis.crypto?.randomUUID?.() ?? `wx-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  wxTurn = { character_id: characterId, stream_id: streamId, channel: 'wechat' };
+  wxLoading = true;
+  syncWxActions();
+  return wxTurn;
+}
 let noteOwnerId = '', noteEditingOwnerId = '', noteLoadRequest = 0, noteEditRequest = 0;
 
 async function api(path, opts = {}) {
@@ -870,7 +954,7 @@ function formatTime(ts) { if (!ts) return ''; const d = new Date(ts * 1000); ret
 function formatDate(ts) { if (!ts) return ''; const d = new Date(ts * 1000); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
 function formatDateTime(ts) { if (!ts) return ''; return formatDate(ts) + ' ' + formatTime(ts); }
 function extractLinks(text) { const re = /https?:\/\/[^\s<>"'）)]+/g; return (text || '').match(re) || []; }
-const characterNames = {};
+const characterNames = Object.create(null);
 function charName(id) { return characterNames[id] || id || 'AI'; }
 // 输入框占位使用当前角色的显示名
 function placeholderCharName(id) { return charName(id); }
@@ -885,7 +969,7 @@ function charAvatarHtml(id, className) {
 
 // ── 角色皮肤 ──
 // 角色包里带一套外观（presentation.accent / bubbleTheme），桌面与手机端共用它给气泡上色。
-const characterSkins = {};
+const characterSkins = Object.create(null);
 function registerCharacterSkin(character) {
   if (!character || !character.id) return;
   characterSkins[character.id] = character.skin || null;
@@ -909,38 +993,21 @@ function applyChatTheme(charId) {
 async function loadCharacters() {
   try {
     const data = await api('/api/characters');
-    for(const character of data.characters || []) { ensureStageCharacter(character); registerCharacterSkin(character); }
-    window.MemoryPresentation?.registerCharacters?.(data.characters || []);
-    availablePetIds = (data.characters || []).map(c=>c.id).filter(id=>PET_IDS[id]);
-    document.querySelectorAll('.character-switch [data-character]').forEach(button => { if(button.dataset.character !== 'both') button.hidden = !availablePetIds.includes(button.dataset.character); });
-    // 优先采用后端 active_id，否则回落到首个已加载角色
-    currentCharId = data.active_id || (data.characters && data.characters.length > 0 ? data.characters[0].id : '');
-    if (!currentCharId) return;
-    petActiveChar = currentCharId; // 同步舞台显示角色与当前角色，避免角色与占位符不一致
-    applyChatTheme(currentCharId);
-    memCharList = (data.characters || []).map(c => ({ id: c.id, name: charName(c.id) }));
-    memActiveChar = currentCharId;
-    loadWxHistory();
-    loadDirectHistory();
-    initPets();
-    updateChatForChar(currentCharId);
+    const characters = (data.characters || []).filter(c => /^[a-z0-9-]{1,48}$/.test(c.id));
+    for (const character of characters) {
+      characterNames[character.id] = character.name || character.id;
+      registerCharacterSkin(character);
+    }
+    window.MemoryPresentation?.registerCharacters?.(characters);
+    availablePetIds = characters.map(c => c.id);
+    memCharList = characters.map(c => ({id:c.id, name:charName(c.id)}));
+    const active = [currentCharId, data.active_id].find(id => availablePetIds.includes(id));
+    selectStageCharacter(active || availablePetIds[0] || '');
+    if (!availablePetIds.includes(memActiveChar)) memActiveChar = currentCharId;
     if (document.getElementById('pageMemory').classList.contains('open')) loadMemories();
     document.dispatchEvent(new Event('mobile:characters-ready'));
   } catch (e) { console.error('加载角色失败:', e); }
 }
-async function switchCharacter(charId) {
-  currentCharId = charId;
-  petActiveChar = charId;
-  applyChatTheme(charId);
-  petBothMode = false;
-  layoutPets();
-  updateChatForChar(charId);
-  document.getElementById('wxMessages').innerHTML = '';
-  document.getElementById('directMessages').innerHTML = '';
-  loadWxHistory();
-  loadDirectHistory();
-}
-
 // ── 主页 / 次级页导航 ──
 function updateNavigation(id) {
   document.querySelectorAll('.mobile-nav [data-page]').forEach(button => {
@@ -949,7 +1016,7 @@ function updateNavigation(id) {
     else button.removeAttribute('aria-current');
   });
 }
-function openPage(el, id) {
+function openPage(el, id, privateId) {
   document.activeElement?.blur();
   const rect = el ? el.getBoundingClientRect() : null;
   closeNavigation();
@@ -964,7 +1031,7 @@ function openPage(el, id) {
     page.classList.add('open');
     updateNavigation(id);
   }
-  if (id === 'wechat') { showWxList(); }
+  if (id === 'wechat') { if (privateId) openWxChat(privateId); else showWxList(); }
   else if (id === 'memory') loadMemories();
   else if (id === 'notes') loadNotes();
   else if (id === 'todo') { loadTodos(); loadTasks(); window.MobileAgreements?.load(); }
@@ -977,42 +1044,98 @@ function goHome() {
   document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
   const t = document.getElementById('tabDirect');
   if (t) t.classList.add('active');
+  applyChatTheme(currentCharId);
   updateNavigation('home');
   document.dispatchEvent(new CustomEvent('mobile:pagechange', { detail: 'home' }));
 }
 
 // ── 微信对话 ──
 // 显示聊天列表主页面
+function filterWxContacts() {
+  const query = document.getElementById('wxFilter').value.trim().toLowerCase();
+  for (const row of document.querySelectorAll('.wx-contact')) row.hidden = !row.dataset.contact.includes(query);
+}
+function toggleWxFind(open = document.getElementById('wxFindBar').hidden) {
+  const bar = document.getElementById('wxFindBar');
+  bar.hidden = !open;
+  document.querySelector('.line-find').setAttribute('aria-expanded', String(open));
+  const input = bar.querySelector('input');
+  input.value = '';
+  findWxMessage();
+  if (open) {
+    closeWxDrawers();
+    input.focus();
+  }
+}
+function findWxMessage(step = 0) {
+  const bar = document.getElementById('wxFindBar');
+  const query = bar.querySelector('input').value.trim().toLowerCase();
+  const current = document.querySelector('#wxMessages .line-hit');
+  current?.classList.remove('line-hit');
+  const matches = query ? [...document.querySelectorAll('#wxMessages .wx-bubble')]
+    .filter(el => el.textContent.toLowerCase().includes(query)) : [];
+  const n = matches.length;
+  const index = step && matches.includes(current) ? (matches.indexOf(current) + step + n) % n : n - 1;
+  bar.querySelector('output').textContent = query ? (index + 1) + '/' + n : '';
+  if (!n) return;
+  matches[index].classList.add('line-hit');
+  matches[index].scrollIntoView({ block: 'center' });
+}
 function showWxList() {
-  document.getElementById('wxChatWrap').style.display = 'none';
+  leaveWxChat();
+  document.getElementById('wxChatWrap').hidden = true;
   document.getElementById('wxListWrap').style.display = 'flex';
   loadWxContacts();
 }
 // 返回聊天列表
 function wxBackToList() {
-  document.getElementById('wxChatWrap').style.display = 'none';
-  document.getElementById('wxListWrap').style.display = 'flex';
-  loadWxContacts();
+  showWxList();
 }
+const wxDrafts = new Map();
+let wxChatVersion = 0;
+function leaveWxChat() {
+  if (!wxActiveChar) return;
+  toggleWxFind(false);
+  wxChatVersion++;
+  wxDrafts.set(wxActiveChar, document.getElementById('wxInput').value);
+  wxActiveChar = '';
+  if (wxAsrRecording || wxHoldActive) {
+    void wxStopRecording();
+    for (const stream of [wxAsrStream, wxHoldStream]) stream?.getTracks().forEach(track => track.stop());
+    wxAsrStream = wxHoldStream = null;
+    wxAsrRecording = wxHoldActive = false;
+    const hold = document.getElementById('wxHoldTalk');
+    hold.classList.remove('recording');
+    hold.textContent = '按住 说话';
+  }
+  if (wxVoiceMode) toggleWxVoiceMode();
+  closeWxDrawers();
+}
+document.addEventListener('mobile:pagechange', event => {
+  if (event.detail !== 'wechat') leaveWxChat();
+});
 // 进入某角色私聊
 function openWxChat(charId) {
+  leaveWxChat();
   wxActiveChar = charId;
   applyChatTheme(charId);
   document.getElementById('wxChatTitle').textContent = placeholderCharName(charId);
   document.getElementById('wxListWrap').style.display = 'none';
-  document.getElementById('wxChatWrap').style.display = 'flex';
+  document.getElementById('wxChatWrap').hidden = false;
   const input = document.getElementById('wxInput');
-  input.placeholder = '对' + placeholderCharName(charId) + '说...';
-  const msgs = document.getElementById('wxMessages');
-  msgs.innerHTML = '';
-  delete msgs.dataset.loaded; // 允许重新加载该角色历史
+  input.placeholder = '对' + placeholderCharName(charId) + '说…';
+  input.value = wxDrafts.get(charId) || '';
+  onWxInput();
   loadWxHistory();
 }
+let wxContactsRequest = 0;
 async function loadWxContacts() {
+  const request = ++wxContactsRequest;
   const el = document.getElementById('wxContactList');
   el.innerHTML = '<div class="loading">加载中...</div>';
   try {
     const data = await api('/api/characters');
+    if (request !== wxContactsRequest) return;
     el.innerHTML = '';
     for (const c of data.characters) {
       let preview = '', lastTs = 0;
@@ -1021,8 +1144,11 @@ async function loadWxContacts() {
         const last = (h.history || []).filter(x => x.role !== 'system').pop();
         if (last) { preview = last.content; lastTs = last.timestamp; }
       } catch (e) {}
+      if (request !== wxContactsRequest) return;
       const row = document.createElement('button');
       row.className = 'wx-contact';
+      row.dataset.contact = (c.name + " " + c.id).toLowerCase();
+      row.hidden = !row.dataset.contact.includes(document.getElementById("wxFilter").value.trim().toLowerCase());
       row.type = 'button';
       row.onclick = () => openWxChat(c.id);
       row.innerHTML =
@@ -1034,7 +1160,9 @@ async function loadWxContacts() {
         '<div class="wx-contact-time">' + (lastTs ? formatTime(lastTs) : '') + '</div>';
       el.appendChild(row);
     }
-  } catch (e) { el.innerHTML = '<div class="error">加载失败: ' + escapeHtml(e.message) + '</div>'; }
+  } catch (e) {
+    if (request === wxContactsRequest) el.innerHTML = '<div class="error">加载失败: ' + escapeHtml(e.message) + '</div>';
+  }
 }
 function wxTimeRow(ts) {
   const d = document.createElement('div');
@@ -1072,6 +1200,7 @@ function wxGroupWithPrevious(msgs, isUser, ts) {
 }
 /** 把新气泡接进消息流：连发时收掉头像、给上一格补 is-group-next。 */
 function appendWxMessage(msgs, row, isUser, ts) {
+  msgs.querySelector('.loading, .empty')?.remove();
   const grouped = wxGroupWithPrevious(msgs, isUser, ts);
   row._ts = ts || 0;
   if (grouped) {
@@ -1186,12 +1315,20 @@ function wxMessageRow(message, isUser) {
   return renderWxRow(message.role, message.content, isUser, isUser ? [] : extractLinks(message.content));
 }
 
+function syncWxActions() {
+  const typing = !!document.getElementById('wxInput').value.trim();
+  const busy = wxLoading || wxAsrRecording;
+  document.getElementById('wxVoiceToggle').hidden = busy || typing;
+  document.getElementById('wxEmojiBtn').hidden = busy || wxVoiceMode;
+  document.getElementById('wxSendBtn').hidden = busy || !typing;
+  document.getElementById('wxStopBtn').hidden = !wxLoading || wxTurn?.character_id !== wxActiveChar;
+  document.getElementById('wxAsrBtn').hidden = !wxAsrRecording;
+  document.getElementById('wxMediaBtn').disabled = busy;
+}
 function onWxInput() {
   const input = document.getElementById('wxInput');
-  const sendBtn = document.getElementById('wxSendBtn');
-  const hasText = input.value.trim().length > 0;
-  sendBtn.style.display = hasText ? 'flex' : 'none';
-  if (hasText) closeWxDrawers();
+  syncWxActions();
+  if (input.value.trim()) closeWxDrawers();
   // 自动增高（最多 100px）
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 100) + 'px';
@@ -1199,7 +1336,7 @@ function onWxInput() {
 async function sendWx() {
   const input = document.getElementById('wxInput');
   const text = input.value.trim();
-  if (!text || wxLoading || !wxActiveChar) return;
+  if (!text || wxLoading || wxAsrRecording || !wxActiveChar) return;
   input.value = '';
   input.style.height = 'auto';
   onWxInput();
@@ -1209,15 +1346,15 @@ async function sendWx() {
 async function sendWxText(text) {
   text = text.trim();
   if (!text || wxLoading || !wxActiveChar) return;
-  wxLoading = true;
-  document.getElementById('wxStopBtn').style.display = 'flex';
+  const turn = beginWxTurn(wxActiveChar);
   const msgs = document.getElementById('wxMessages');
   const now = Date.now() / 1000;
   maybeAppendTime(msgs, now);
   appendWxMessage(msgs, wxMessageRow({ role: 'user', content: text }, true), true, now);
   msgs.scrollTop = msgs.scrollHeight;
   try {
-    const data = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, character_id: wxActiveChar, channel: 'wechat' }) });
+    const data = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, ...turn }) });
+    if (turn.character_id !== wxActiveChar || data.cancelled) return;
     const repliedAt = Date.now() / 1000;
     const hasBody = !!(data.reply || data.sticker || data.voice_audio_path);
     if (hasBody) {
@@ -1230,10 +1367,12 @@ async function sendWxText(text) {
     }
     if (data.reply) speakPet(wxActiveChar, data.reply, data.expression, data.motion);
   } catch (e) {
+    if (turn.character_id !== wxActiveChar) return;
     const s = document.createElement('div'); s.className='wx-time'; s.textContent='错误: ' + e.message; msgs.appendChild(s);
   } finally {
+    wxTurn = null;
     wxLoading = false;
-    document.getElementById('wxStopBtn').style.display = 'none';
+    syncWxActions();
   }
 }
 function onWxKeydown(e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); sendWx(); } }
@@ -1276,26 +1415,31 @@ let wxDrawerOpen = null; // 'emoji' | 'media' | null
 let wxVoiceMode = false;
 function toggleWxDrawer(type) {
   if (wxVoiceMode) toggleWxVoiceMode();
-  wxDrawerOpen = (wxDrawerOpen === type) ? null : type;
-  document.getElementById('wxEmojiDrawer').classList.toggle('closed', wxDrawerOpen !== 'emoji');
-  document.getElementById('wxMediaDrawer').classList.toggle('closed', wxDrawerOpen !== 'media');
-  if (wxDrawerOpen) document.getElementById('wxMessages').scrollTop = document.getElementById('wxMessages').scrollHeight;
+  setWxDrawer(wxDrawerOpen === type ? null : type);
 }
-function closeWxDrawers() {
-  wxDrawerOpen = null;
-  document.getElementById('wxEmojiDrawer').classList.add('closed');
-  document.getElementById('wxMediaDrawer').classList.add('closed');
+function setWxDrawer(type) {
+  wxDrawerOpen = type;
+  for (const name of ['Emoji', 'Media']) {
+    const open = name.toLowerCase() === type;
+    const drawer = document.getElementById('wx' + name + 'Drawer');
+    drawer.classList.toggle('closed', !open);
+    drawer.inert = !open;
+    document.getElementById('wx' + name + 'Btn').setAttribute('aria-expanded', String(open));
+  }
 }
-const WX_VOICE_ICON = '<circle cx="12" cy="12" r="10"/><g transform="translate(12 12) rotate(90) scale(0.58) translate(-12 -12)"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></g>';
+function closeWxDrawers() { setWxDrawer(null); }
+const WX_VOICE_ICON = '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>';
 const WX_KEYBOARD_ICON = '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01"/><path d="M6 15h12"/>';
 function toggleWxVoiceMode() {
   wxVoiceMode = !wxVoiceMode;
   const input = document.getElementById('wxInput');
   const hold = document.getElementById('wxHoldTalk');
-  const asrBtn = document.getElementById('wxAsrBtn');
   input.style.display = wxVoiceMode ? 'none' : 'block';
-  hold.style.display = wxVoiceMode ? 'flex' : 'none';
-  asrBtn.style.display = wxVoiceMode ? 'none' : 'flex';
+  hold.hidden = !wxVoiceMode;
+  const toggle = document.getElementById('wxVoiceToggle');
+  toggle.title = wxVoiceMode ? '键盘输入' : '语音输入';
+  toggle.setAttribute('aria-label', toggle.title);
+  syncWxActions();
   document.getElementById('wxVoiceToggleIcon').innerHTML = wxVoiceMode ? WX_KEYBOARD_ICON : WX_VOICE_ICON;
   closeWxDrawers();
 }
@@ -1387,30 +1531,40 @@ async function wxRecognize(blob) {
   return (data.text || '').trim();
 }
 
-// 语音转文字（输入框内）：点击开始/结束录音，结束后把识别文本填入输入框
+// 从更多面板开始录音，输入栏保留结束按钮。
 let wxAsrRecording = false;
 let wxAsrStream = null;
 async function wxAsrToText() {
   if (wxLoading) return;
-  const btn = document.getElementById('wxAsrBtn');
+  const version = wxChatVersion;
   if (!wxAsrRecording) {
     try {
-      wxAsrStream = await getWxMediaStream();
+      const stream = await getWxMediaStream();
+      if (version !== wxChatVersion || wxLoading || wxAsrRecording || wxVoiceMode) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      wxAsrStream = stream;
+      wxRecordUntilStop(stream);
       wxAsrRecording = true;
-      btn.style.color = 'var(--danger)';
-      wxRecordUntilStop(wxAsrStream);
-      toast('正在录音，再次点击结束');
-    } catch (e) { toast('无法录音: ' + e.message); }
+      syncWxActions();
+      toast('正在录音，点右侧红色按钮结束');
+    } catch (e) {
+      wxAsrStream?.getTracks().forEach(track => track.stop());
+      wxAsrStream = null;
+      toast('无法录音: ' + e.message);
+    }
     return;
   }
-  btn.style.color = '';
   wxAsrRecording = false;
+  syncWxActions();
   const stream = wxAsrStream;
   wxAsrStream = null;
   const blob = await wxStopRecording();
   if (stream) stream.getTracks().forEach(t => t.stop());
   try {
     const text = await wxRecognize(blob);
+    if (version !== wxChatVersion) return;
     if (text) {
       const input = document.getElementById('wxInput');
       input.value = input.value + (input.value && !input.value.endsWith(' ') ? ' ' : '') + text;
@@ -1427,18 +1581,30 @@ let wxHoldActive = false;
 let wxHoldStream = null;
 async function wxHoldStart(e) {
   e.preventDefault();
-  if (wxLoading) return;
+  if (wxLoading || !e.isPrimary) return;
+  const version = wxChatVersion;
   const btn = document.getElementById('wxHoldTalk');
+  btn.setPointerCapture(e.pointerId);
   try {
-    wxHoldStream = await getWxMediaStream();
+    const stream = await getWxMediaStream();
+    if (version !== wxChatVersion || !btn.hasPointerCapture(e.pointerId)) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    wxHoldStream = stream;
+    wxRecordUntilStop(stream);
     wxHoldActive = true;
     btn.classList.add('recording');
     btn.textContent = '松开 结束';
-    wxRecordUntilStop(wxHoldStream);
-  } catch (err) { toast('无法录音: ' + err.message); }
+  } catch (err) {
+    wxHoldStream?.getTracks().forEach(track => track.stop());
+    wxHoldStream = null;
+    toast('无法录音: ' + err.message);
+  }
 }
-async function wxHoldEnd() {
+async function wxHoldEnd(cancelled = false) {
   if (!wxHoldActive) return;
+  const version = wxChatVersion;
   wxHoldActive = false;
   const btn = document.getElementById('wxHoldTalk');
   btn.classList.remove('recording');
@@ -1447,14 +1613,15 @@ async function wxHoldEnd() {
   wxHoldStream = null;
   const blob = await wxStopRecording();
   if (stream) stream.getTracks().forEach(t => t.stop());
-  if (blob && wxActiveChar && !wxLoading) {
+  if (!cancelled && blob && version === wxChatVersion && wxActiveChar && !wxLoading) {
     try {
       const text = await wxRecognize(blob);
+      if (version !== wxChatVersion) return;
       if (text) sendWxText(text); else toast('未识别到内容');
     } catch (err) { toast('识别失败: ' + err.message); }
   }
 }
-function wxHoldCancel() { if (wxHoldActive) wxHoldEnd(); }
+function wxHoldCancel() { void wxHoldEnd(true); }
 
 // ── 媒体抽屉：图片 / 拍照 ──
 let wxImageCapture = false;
@@ -1482,10 +1649,11 @@ function readFileAsDataURL(file) {
 }
 async function wxSendImageFile(file) {
   if (!wxActiveChar || wxLoading) return;
+  const character = wxActiveChar;
   let dataUrl;
   try { dataUrl = await readFileAsDataURL(file); } catch (e) { toast(e.message); return; }
-  wxLoading = true;
-  document.getElementById('wxStopBtn').style.display = 'flex';
+  if (wxLoading || character !== wxActiveChar) return;
+  const turn = beginWxTurn(character);
   const msgs = document.getElementById('wxMessages');
   const now = Date.now() / 1000;
   maybeAppendTime(msgs, now);
@@ -1494,38 +1662,44 @@ async function wxSendImageFile(file) {
   try {
     const data = await api('/api/characters/' + wxActiveChar + '/chat/image', {
       method: 'POST',
-      body: JSON.stringify({ image_data: dataUrl, character_id: wxActiveChar, channel: 'wechat' })
+      body: JSON.stringify({ image_data: dataUrl, ...turn })
     });
+    if (turn.character_id !== wxActiveChar || data.cancelled) return;
     const repliedAt = Date.now() / 1000;
     if (data.reply) {
       appendWxMessage(msgs, wxMessageRow({ role: 'assistant', content: data.reply, sticker: data.sticker }, false), false, repliedAt);
       msgs.scrollTop = msgs.scrollHeight;
     }
   } catch (e) {
+    if (turn.character_id !== wxActiveChar) return;
     const s = document.createElement('div'); s.className='wx-time'; s.textContent='错误: ' + e.message; msgs.appendChild(s);
   } finally {
+    wxTurn = null;
     wxLoading = false;
-    document.getElementById('wxStopBtn').style.display = 'none';
+    syncWxActions();
   }
 }
 async function loadWxHistory() {
   if (!wxActiveChar) return;
+  const version = wxChatVersion;
   const msgs = document.getElementById('wxMessages');
-  if (msgs.dataset.loaded) return;
   msgs.innerHTML = '<div class="loading">加载中...</div>';
   try {
     const data = await api('/api/characters/' + wxActiveChar + '/history?channel=wechat&limit=50');
+    if (version !== wxChatVersion) return;
+    if (!msgs.querySelector('.loading')) return;
     msgs.innerHTML = '';
-    if (!data.history || data.history.length === 0) { msgs.innerHTML = '<div class="empty">暂无聊天记录</div>'; msgs.dataset.loaded='1'; return; }
-    data.history.forEach(h => {
+    if (!data.history || data.history.length === 0) { msgs.innerHTML = '<div class="empty">暂无聊天记录</div>'; return; }
+    data.history.sort((a,b) => a.timestamp - b.timestamp).forEach(h => {
       if (h.role === 'system') { const s=document.createElement('div'); s.className='wx-time'; s.textContent=h.content; msgs.appendChild(s); return; }
       const isUser = h.role === 'user';
       maybeAppendTime(msgs, h.timestamp);
       appendWxMessage(msgs, wxMessageRow(h, isUser), isUser, h.timestamp);
     });
-    msgs.dataset.loaded='1';
     msgs.scrollTop = msgs.scrollHeight;
-  } catch (e) { msgs.innerHTML = '<div class="error">加载失败: ' + escapeHtml(e.message) + '</div>'; }
+  } catch (e) {
+    if (version === wxChatVersion && msgs.querySelector('.loading')) msgs.innerHTML = '<div class="error">加载失败: ' + escapeHtml(e.message) + '</div>';
+  }
 }
 
 // ── 直接对话 ──
@@ -1535,14 +1709,14 @@ function renderDirectNote(text) {
   el.textContent = text;
   return el;
 }
-function renderDirectRow(role, content, isUser, ts) {
+function renderDirectRow(role, content, isUser, ts, speaker = currentCharId) {
   const row = document.createElement('div');
   row.className = 'direct-row ' + (isUser ? 'user' : 'ai');
   // 元信息：位于气泡外，智能体消息在气泡左上显示「角色名 + 时间」，用户消息在气泡右上只显示时间
   let meta = '';
   if (ts) {
     const t = formatTime(ts);
-    const label = isUser ? t : (charName(currentCharId) + '  ' + t);
+    const label = isUser ? t : (charName(speaker) + '  ' + t);
     meta = '<div class="direct-meta">' + escapeHtml(label) + '</div>';
   }
   row.innerHTML = meta + '<div class="direct-bubble">' + escapeHtml(content) + '</div>';
@@ -1551,19 +1725,21 @@ function renderDirectRow(role, content, isUser, ts) {
 async function sendDirect() {
   const input = document.getElementById('directInput');
   const text = input.value.trim();
-  if (!text || directLoading) return;
+  if (!text || directLoading || !currentCharId) return;
+  input.focus();
   input.value = '';
   resizeDirectInput();
   directLoading = true;
   document.getElementById('directSendBtn').disabled = true;
   const msgs = document.getElementById('directMessages');
+  msgs.querySelector('.loading')?.remove();
   msgs.appendChild(renderDirectRow('user', text, true, null));
   msgs.scrollTop = msgs.scrollHeight;
   try {
     const data = await api('/api/chat', { method:'POST', body:JSON.stringify({message:text,channel:'broadcast'}) });
     for (const response of data.replies || []) {
       if (!response.reply?.trim()) continue;
-      msgs.appendChild(renderDirectRow('ai', charName(response.character_id)+': '+response.reply, false, Date.now()/1000));
+      msgs.appendChild(renderDirectRow('ai', response.reply, false, Date.now()/1000, response.character_id));
       speakPet(response.character_id, response.reply, response.expression, response.motion);
     }
     msgs.scrollTop = msgs.scrollHeight;
@@ -1571,8 +1747,7 @@ async function sendDirect() {
     const s = document.createElement('div'); s.className='direct-time'; s.textContent='错误: ' + e.message; msgs.appendChild(s);
   } finally {
     directLoading = false;
-    document.getElementById('directSendBtn').disabled = false;
-    input.focus();
+    document.getElementById('directSendBtn').disabled = !currentCharId;
   }
 }
 function onDirectKeydown(e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); sendDirect(); } }
@@ -1581,17 +1756,18 @@ function resizeDirectInput() {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 100) + 'px';
 }
+let directHistoryRequest = 0;
 async function loadDirectHistory() {
   if (!currentCharId) return;
   const msgs = document.getElementById('directMessages');
-  if (msgs.dataset.loaded) return;
+  const request = ++directHistoryRequest;
   msgs.innerHTML = '<div class="loading">加载中...</div>';
   try {
     const data = await api('/api/characters/' + currentCharId + '/history?channel=direct&limit=50');
+    if (request !== directHistoryRequest || !msgs.querySelector('.loading')) return;
     msgs.innerHTML = '';
-    if (!data.history || data.history.length === 0) { msgs.innerHTML = ''; msgs.dataset.loaded='1'; return; }
     const history = data.history || [];
-    // 后端返回旧→新，倒序渲染使最新消息位于底部
+    // 服务先返回最新记录，按时间顺序显示。
     history.slice().reverse().forEach(h => {
       if (h.role === 'system') { const s=document.createElement('div'); s.className='direct-time'; s.textContent=h.content; msgs.appendChild(s); return; }
       // 贴纸/语音/图片在当面对话里没有正文，留一个空气泡不如不画
@@ -1605,11 +1781,19 @@ async function loadDirectHistory() {
       const isUser = h.role === 'user';
       msgs.appendChild(renderDirectRow(h.role, h.content, isUser, h.timestamp));
     });
-    msgs.dataset.loaded='1';
     msgs.scrollTop = msgs.scrollHeight;
-  } catch (e) { msgs.innerHTML = '<div class="error">加载失败: ' + escapeHtml(e.message) + '</div>'; }
+  } catch (e) {
+    if (request === directHistoryRequest && msgs.querySelector('.loading')) msgs.innerHTML = '<div class="error">加载失败: ' + escapeHtml(e.message) + '</div>';
+  }
 }
-async function stopGeneration(charId) { try { await api('/api/characters/' + (charId || currentCharId) + '/stop', { method: 'POST' }); } catch (e) {} }
+async function stopGeneration() {
+  const turn = wxTurn;
+  if (!turn || turn.character_id !== wxActiveChar) return;
+  try {
+    await api('/api/characters/' + encodeURIComponent(turn.character_id) + '/stop?stream_id='
+      + encodeURIComponent(turn.stream_id), { method: 'POST' });
+  } catch (error) { toast(error.message); }
+}
 
 // ── 笔记 ──
 async function loadNotes() {
@@ -2050,11 +2234,7 @@ document.querySelectorAll('.modal-overlay').forEach(ov => {
   ov.addEventListener('click', (e) => { if (e.target === ov) hideModal(ov.id); });
 });
 
-// ── Q 版桌宠渲染（主页舞台：单角色 / 双生）──
-// 资源与桌面同一套：3×2 六态主图集、按动作预烤的动图、眼区眨眼补丁，全部经 /remote/model/ 下发。
-const PET_ASSET = {};
-const PET_IDS = {};
-const PET_CHARS = [];
+// ── 陪伴页共用一套舞台和动画层 ──
 let availablePetIds = [];
 // 眨眼补丁：整张 `-blink-eyes.webp` 是「每行 5 格、每格 168×112」的眼区重绘，
 // 按角色姿态所在行取，叠在图集格位之上。它不是整帧动画 —— 手机端早先当成整帧图集切，
@@ -2067,33 +2247,13 @@ const BLINK_MIN_DELAY_MS = 3200;
 const BLINK_DELAY_RANGE_MS = 4300;
 const PET_CELL = 512;
 
-let petInitStarted = false;
-const petSpriteInitialized = new Set();
-let petBothMode = false;        // 同屏模式（同时显示多个角色）
-let petActiveChar = '';         // 当前发言对象
-const petPose = {};
-const petPoseTimer = {};
-const petBlinkTimer = {};
-const petBlinkToken = {};
-
-function ensureStageCharacter(character) {
-  const id=character.id;
-  if(!/^[a-z0-9-]{1,48}$/.test(id))return;
-  characterNames[id]=character.name || id;
-  if(PET_IDS[id])return;
-  const suffix=/^[A-Za-z0-9]+$/.test(character.name || '')?character.name:id;
-  PET_IDS[id]={slot:'petSlot'+suffix,figure:'fig'+suffix,sprite:'pet'+suffix,eyes:'petEyes'+suffix,motion:'petMotion'+suffix};
-  PET_ASSET[id]={idle:(character.skin && character.skin.idle_asset) || ('/remote/model/chibi/'+id+'-idle-sheet.webp'),blink:'/remote/model/chibi/'+id+'-blink-eyes.webp'};
-  PET_CHARS.push(id);petPose[id]='idle';petPoseTimer[id]=0;petBlinkTimer[id]=0;petBlinkToken[id]=0;
-  const slot=document.createElement('div');slot.className='pet-slot';slot.id=PET_IDS[id].slot;
-  const figure=document.createElement('div');figure.className='pet-figure';figure.id=PET_IDS[id].figure;
-  const shadow=document.createElement('div');shadow.className='pet-shadow';
-  const sprite=document.createElement('div');sprite.className='pet-sprite pose-idle';sprite.id=PET_IDS[id].sprite;
-  figure.append(shadow,sprite);slot.append(figure);document.getElementById('petLayer').append(slot);
-  const bubble=document.createElement('div');bubble.className='pet-bubble';bubble.id='bubble'+suffix;document.getElementById('petStage').append(bubble);
-  const button=document.createElement('button');button.dataset.character=id;button.textContent=charName(id);button.setAttribute('aria-pressed','false');if(character.skin?.accent)button.style.setProperty('--char-accent',character.skin.accent);button.onclick=()=>selectStageCharacter(id);
-  document.querySelector('.character-switch').insertBefore(button,document.querySelector('[data-character="both"]'));
-}
+const figure = document.getElementById('petFigure');
+const sprite = document.getElementById('petSprite');
+const eyes = document.getElementById('petEyes');
+const motionLayer = document.getElementById('petMotion');
+const stageBubble = document.getElementById('petBubble');
+let poseTimer, blinkTimer, bubbleTimer, motionTimer;
+let motionRequest = 0;
 
 /** 表情名 → 六态姿态。动图不可用时用它兜底。 */
 function expressionToPose(name) {
@@ -2106,113 +2266,46 @@ function expressionToPose(name) {
   return 'idle';
 }
 
-/** 眼区补丁与动图层：两者都叠在 sprite 之上，缺了就地创建。 */
-function petOverlays(charId) {
-  const ids = PET_IDS[charId];
-  const figure = ids && document.getElementById(ids.figure);
-  if (!figure) return null;
-  let eyes = document.getElementById(ids.eyes);
-  if (!eyes) {
-    eyes = document.createElement('div');
-    eyes.id = ids.eyes;
-    eyes.className = 'pet-eyes';
-    figure.appendChild(eyes);
-  }
-  let motion = document.getElementById(ids.motion);
-  if (!motion) {
-    motion = document.createElement('div');
-    motion.id = ids.motion;
-    motion.className = 'pet-motion';
-    figure.appendChild(motion);
-  }
-  return { eyes, motion };
-}
-
-function petScale(charId) {
-  const ids = PET_IDS[charId];
-  const figure = ids && document.getElementById(ids.figure);
-  return (figure ? figure.clientWidth || PET_CELL : PET_CELL) / PET_CELL;
-}
-
-/** 中断眨眼：清掉补丁，令牌自增让还在跑的帧序列自己退出。 */
-function clearBlinkFrames(charId) {
-  petBlinkToken[charId] += 1;
-  const ids = PET_IDS[charId];
-  const eyes = ids && document.getElementById(ids.eyes);
-  if (eyes) {
-    eyes.style.width = '';
-    eyes.style.height = '';
-    eyes.style.backgroundImage = '';
-    eyes.style.backgroundPosition = '';
-    eyes.style.opacity = '0';
-  }
-}
-
-/** 切换姿态；durationMs > 0 时到点自动回 idle。 */
 function setPose(charId, pose, durationMs) {
-  const sprite = document.getElementById(PET_IDS[charId].sprite);
-  if (!sprite) return;
-  petPose[charId] = pose;
-  clearBlinkFrames(charId);
+  if (charId !== currentCharId) return;
+  clearTimeout(poseTimer);
+  eyes.style.opacity = '0';
   sprite.className = 'pet-sprite pose-' + pose;
-  clearTimeout(petPoseTimer[charId]);
-  petPoseTimer[charId] = 0;
-  if (durationMs > 0) {
-    petPoseTimer[charId] = setTimeout(() => setPose(charId, 'idle', 0), durationMs);
-  }
+  if (durationMs > 0) poseTimer = setTimeout(() => setPose(charId, 'idle', 0), durationMs);
 }
 
-/** 眨眼：在眼区位置上叠 5 格补丁逐帧播完，再排下一次。 */
+function scheduleBlink() {
+  clearTimeout(blinkTimer);
+  const id = currentCharId;
+  if (!characterSkins[id]?.blink?.rows) return;
+  blinkTimer = setTimeout(() => playBlink(id), BLINK_MIN_DELAY_MS + Math.random() * BLINK_DELAY_RANGE_MS);
+}
+
 function playBlink(charId) {
-  const skin = characterSkins[charId];
-  const spec = skin && skin.blink;
-  const overlays = petOverlays(charId);
-  if (!spec || !spec.rows || !overlays) {
-    scheduleBlink(charId);
-    return;
-  }
-  if (petPose[charId] !== 'idle') {
-    scheduleBlink(charId);
-    return;
-  }
-  const scale = petScale(charId);
-  const { eyes } = overlays;
+  if (charId !== currentCharId) return;
+  clearTimeout(blinkTimer);
+  const spec = characterSkins[charId]?.blink;
+  if (!spec?.rows || !sprite.classList.contains('pose-idle')) return scheduleBlink();
+  const scale = (figure.clientWidth || PET_CELL) / PET_CELL;
   eyes.style.left = (spec.x || 0) * scale + 'px';
   eyes.style.top = (spec.y || 0) * scale + 'px';
   eyes.style.width = BLINK_PATCH_WIDTH * scale + 'px';
   eyes.style.height = BLINK_PATCH_HEIGHT * scale + 'px';
-  eyes.style.backgroundImage = 'url(' + PET_ASSET[charId].blink + ')';
-  // 5 列 × rows 行的补丁网格，格子正好铺满 eyes 盒子
+  eyes.style.backgroundImage = 'url(/remote/model/chibi/' + charId + '-blink-eyes.webp)';
   eyes.style.backgroundSize = (BLINK_PATCH_FRAMES * 100) + '% ' + (spec.rows * 100) + '%';
   eyes.style.opacity = '1';
-  const token = ++petBlinkToken[charId];
-  const row = spec.row || 0;
+  const y = spec.rows > 1 ? (spec.row || 0) / (spec.rows - 1) * 100 : 0;
   let frame = 0;
   const step = () => {
-    if (petBlinkToken[charId] !== token || petPose[charId] !== 'idle') {
-      scheduleBlink(charId);
-      return;
+    if (frame >= BLINK_PATCH_FRAMES || !sprite.classList.contains('pose-idle')) {
+      eyes.style.opacity = '0';
+      return scheduleBlink();
     }
-    if (frame >= BLINK_PATCH_FRAMES) {
-      clearBlinkFrames(charId);
-      scheduleBlink(charId);
-      return;
-    }
-    const x = (frame / (BLINK_PATCH_FRAMES - 1)) * 100;
-    const y = spec.rows > 1 ? (row / (spec.rows - 1)) * 100 : 0;
+    const x = (frame++ / (BLINK_PATCH_FRAMES - 1)) * 100;
     eyes.style.backgroundPosition = x + '% ' + y + '%';
-    frame += 1;
-    setTimeout(step, BLINK_PATCH_STEP_MS);
+    blinkTimer = setTimeout(step, BLINK_PATCH_STEP_MS);
   };
   step();
-}
-
-function scheduleBlink(charId) {
-  clearTimeout(petBlinkTimer[charId]);
-  petBlinkTimer[charId] = setTimeout(
-    () => playBlink(charId),
-    BLINK_MIN_DELAY_MS + Math.random() * BLINK_DELAY_RANGE_MS,
-  );
 }
 
 /**
@@ -2226,8 +2319,8 @@ async function playPetMotion(charId, motion) {
   const name = String(motion || '').toLowerCase();
   const meta = ((characterSkins[charId] || {}).motions || {})[name];
   if (!name || !meta || !meta.clip) return false;
-  const overlays = petOverlays(charId);
-  if (!overlays) return false;
+  if (charId !== currentCharId) return false;
+  const request = ++motionRequest;
   const url = '/remote/model/chibi/' +
     encodeURIComponent(charId) + '-' + encodeURIComponent(name) + '-animated.webp';
   const loaded = await new Promise(resolve => {
@@ -2236,20 +2329,21 @@ async function playPetMotion(charId, motion) {
     probe.onerror = () => resolve(false);
     probe.src = url;
   }).catch(() => false);
-  if (!loaded) return false;
-  const { motion: layer } = overlays;
-  const sprite = document.getElementById(PET_IDS[charId].sprite);
-  layer.style.backgroundImage = 'url(' + url + ')';
-  layer.classList.add('show');
-  if (sprite) sprite.style.opacity = '0';
-  clearTimeout(layer._timer);
+  if (!loaded || request !== motionRequest) return false;
+  motionLayer.style.backgroundImage = 'url(' + url + ')';
+  motionLayer.classList.add('show');
+  sprite.style.opacity = '0';
+  clearTimeout(motionTimer);
   const holdMs = Math.max(400, Math.min(Number(meta.ms) || 1200, 8000));
-  layer._timer = setTimeout(() => {
-    layer.classList.remove('show');
-    layer.style.backgroundImage = '';
-    if (sprite) sprite.style.opacity = '';
-  }, holdMs);
+  motionTimer = setTimeout(stopMotion, holdMs);
   return true;
+}
+
+function stopMotion() {
+  clearTimeout(motionTimer);
+  motionLayer.classList.remove('show');
+  motionLayer.style.backgroundImage = '';
+  sprite.style.opacity = '';
 }
 
 // 角色使用聊天面板上方的舞台空间，消息和输入栏不遮挡角色。
@@ -2257,109 +2351,115 @@ function petUsableHeight() {
   const stageEl = document.getElementById('petStage');
   if (!stageEl) return window.innerHeight;
   const panel = document.querySelector('.chat-panel');
-  const panelH = panel && !panel.classList.contains('collapsed') ? panel.getBoundingClientRect().height : 0;
+  const panelH = panel.getBoundingClientRect().height;
   stageEl.style.setProperty('--panel-height', panelH + 'px');
   return Math.max(0, stageEl.getBoundingClientRect().height - panelH - 26);
 }
 
-/** 按可用高度与槽位宽度摆放角色：单角色占满舞台，双生各占半宽。 */
 function layoutPets() {
-  const layer = document.getElementById('petLayer');
-  if (!layer) return;
-  const usableH = petUsableHeight();
-  const layerW = layer.clientWidth || window.innerWidth;
-  const slotW = petBothMode ? layerW / Math.max(1, availablePetIds.length) : layerW;
-  document.getElementById('petStage')?.classList.toggle('both', petBothMode);
-  const size = Math.max(
-    72,
-    Math.min(slotW * (petBothMode ? 0.96 : 0.88), usableH * (petBothMode ? 0.96 : 0.9)),
-  );
-  for (const cid of PET_CHARS) {
-    const slot = document.getElementById(PET_IDS[cid].slot);
-    const figure = document.getElementById(PET_IDS[cid].figure);
-    if (slot) { slot.hidden = !availablePetIds.includes(cid); slot.dataset.active = String(availablePetIds.includes(cid) && (petBothMode || cid === petActiveChar)); }
-    if (figure) {
-      figure.style.width = size + 'px';
-      figure.style.height = size + 'px';
-    }
+  const width = document.getElementById('petLayer').clientWidth;
+  const size = Math.min(width * .88, petUsableHeight() * .9);
+  figure.style.width = figure.style.height = size + 'px';
+}
+if (window.ResizeObserver) {
+  const observer = new ResizeObserver(layoutPets);
+  observer.observe(document.getElementById('petStage'));
+  observer.observe(document.getElementById('directPanel'));
+}
+
+function selectStageCharacter(id) {
+  const changed = id !== currentCharId;
+  currentCharId = id;
+  const select = document.getElementById('stageSelect');
+  const identity = document.getElementById('stageIdentity');
+  select.disabled = availablePetIds.length < 2;
+  document.getElementById('stagePrivate').disabled = !id;
+  document.getElementById('directSendBtn').disabled = !id || directLoading;
+  select.setAttribute('aria-label', id ? '切换角色，当前为' + charName(id) : '暂无角色');
+  identity.innerHTML = id ? charAvatarHtml(id, 'stage-avatar') + '<strong>' + escapeHtml(charName(id)) + '</strong>' : '暂无角色';
+  // 同一个舞台复用时，中断上一位的计时器和仍在下载的动作。
+  motionRequest++;
+  stopMotion();
+  clearTimeout(bubbleTimer);
+  stageBubble.classList.remove('show');
+  stageBubble.firstElementChild.textContent = '';
+  eyes.style.backgroundImage = '';
+  setPose(id, 'idle', 0);
+  scheduleBlink();
+  figure.hidden = !id;
+  figure.dataset.characterId = id;
+  if (!id) {
+    sprite.style.removeProperty('--pet-idle-url');
+    directHistoryRequest++;
+    document.getElementById('directMessages').replaceChildren();
+    return;
   }
-}
-
-function updateChatForChar(charId) {
-  document.querySelectorAll('[data-character]').forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.character === (petBothMode ? 'both' : charId)));
-  });
-  const input = document.getElementById('directInput');
-  if (!input) return;
-  input.placeholder = '说点什么，在场的大家都能听到...';
-}
-
-function selectStageCharacter(charId) {
-  if (!availablePetIds.includes(charId)) return;
-  void switchCharacter(charId);
-  petActiveChar = charId;
-  currentCharId = charId;
-  petBothMode = false;
-  updateChatForChar(charId);
+  const idle = characterSkins[id]?.idle_asset || '/remote/model/chibi/' + id + '-idle-sheet.webp';
+  sprite.style.setProperty('--pet-idle-url', 'url(' + idle + ')');
+  applyChatTheme(id);
   layoutPets();
+  if (changed) loadDirectHistory();
 }
 
-function setBothMode(on) {
-  petBothMode = !!on;
-  layoutPets();
-  updateChatForChar(petActiveChar || currentCharId);
-}
-
-/** 初始化 Q 版舞台：挂图集、启动眨眼循环、按舞台尺寸完成首次布局。 */
-function initPets() {
-  const stage = document.getElementById('petStage');
-  for (const cid of PET_CHARS) {
-    if (petSpriteInitialized.has(cid)) continue;
-    petSpriteInitialized.add(cid);
-    const sprite = document.getElementById(PET_IDS[cid].sprite);
-    if (sprite) sprite.style.setProperty('--pet-idle-url', 'url(' + PET_ASSET[cid].idle + ')');
-    scheduleBlink(cid);
-  }
-  layoutPets();
-  if (petInitStarted) return;
-  petInitStarted = true;
-  if (window.ResizeObserver && stage) {
-    const observer = new ResizeObserver(() => layoutPets());
-    observer.observe(stage);
-    observer.observe(document.querySelector('.chat-panel'));
-  }
-  window.addEventListener('resize', layoutPets);
-}
-
-// 聊天面板状态；角色只通过按钮切换。
-let chatPanelCollapsed = false;
 function toggleChatPanel() {
-  chatPanelCollapsed = !chatPanelCollapsed;
-  const panel = document.querySelector('.chat-panel');
-  if (panel) panel.classList.toggle('collapsed', chatPanelCollapsed);
+  document.getElementById('directPanel').classList.toggle('collapsed');
   layoutPets();
 }
-function showBubble(charId, text) {
-  const id = PET_IDS[charId]?.sprite.replace(/^pet/,'bubble');
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = text;
-  // 双生时两个槽位各占半宽，气泡分别落在各自的槽位中心（1/4、3/4）
-  el.style.left = petBothMode ? ((availablePetIds.indexOf(charId) + .5) * 100 / availablePetIds.length) + '%' : '50%';
-  el.style.transform = 'translateX(-50%)';
-  el.style.top = petBothMode ? '18%' : '24%';
-  el.classList.add('show');
-  showBubble._timers ||= {};
-  clearTimeout(showBubble._timers[charId]);
-  showBubble._timers[charId] = setTimeout(() => el.classList.remove('show'), Math.min(text.length * 120 + 2000, 6000));
-}
-
-/** 说话：弹气泡 + 播动作（没有动图时按表情名切六态），结束后自动回 idle。 */
+// 只改变当前页面的面板比例，横竖屏和软键盘高度由布局计算。
+(() => {
+  const panel = document.getElementById('directPanel');
+  const grip = panel.querySelector('.panel-grip');
+  let startY, startHeight, dragged = false;
+  function resize(percent) {
+    panel.dataset.resized = '';
+    panel.style.setProperty('--chat-share', Math.max(28, Math.min(78, percent)) + '%');
+  }
+  grip.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    grip.setPointerCapture(event.pointerId);
+    startY = event.clientY;
+    startHeight = panel.offsetHeight;
+    dragged = false;
+  };
+  grip.onpointermove = event => {
+    if (!grip.hasPointerCapture(event.pointerId)) return;
+    const delta = startY - event.clientY;
+    if (!dragged && Math.abs(delta) < 5) return;
+    dragged = true;
+    resize(100 * (startHeight + delta) / panel.parentElement.clientHeight);
+  };
+  grip.onclick = event => {
+    if (dragged && event.detail) return;
+    resize(panel.offsetHeight / panel.parentElement.clientHeight > .6 ? 42 : 72);
+  };
+})();
+// 其他角色的公开回复只进入消息列表，不抢占舞台。
 function speakPet(charId, text, expression, motion) {
-  showBubble(charId, text);
+  if (charId !== currentCharId) return;
+  stageBubble.firstElementChild.textContent = text;
+  stageBubble.classList.add('show');
+  clearTimeout(bubbleTimer);
+  bubbleTimer = setTimeout(() => stageBubble.classList.remove('show'), Math.min(text.length * 120 + 2000, 6000));
   const pose = expressionToPose(expression);
   setPose(charId, pose === 'idle' ? 'talk' : pose, 1600);
   void playPetMotion(charId, motion);
+}
+
+// 键盘、抽屉和图片加载改变可见高度时，只有原本在底部的对话跟随最新一条。
+for (const messages of document.querySelectorAll('#wxMessages, #directMessages')) {
+  let atEnd = true, lastTop = 0;
+  messages.addEventListener('scroll', () => {
+    // When a drawer animates, the scroll event may precede the resize observer.
+    if (messages.scrollTop < lastTop || !atEnd) {
+      atEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 16;
+    }
+    lastTop = messages.scrollTop;
+  }, {passive:true});
+  const followEnd = () => {
+    if (atEnd && messages.clientHeight) messages.scrollTop = messages.scrollHeight;
+  };
+  messages.addEventListener('load', followEnd, true);
+  if (window.ResizeObserver) new ResizeObserver(followEnd).observe(messages);
 }
 
 // ── 初始化 ──
@@ -2393,7 +2493,7 @@ window.addEventListener('resize', syncMobileViewport);
 document.addEventListener('focusin', syncMobileViewport);
 document.addEventListener('focusout', syncMobileViewport);
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || document.getElementById('characterPicker').open) return;
   const modal = document.querySelector('.modal-overlay:not(.hidden)');
   if (modal) { hideModal(modal.id); return; }
   goHome();

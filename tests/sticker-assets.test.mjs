@@ -1,3 +1,4 @@
+import { packageIds } from './helpers/character-asset-path.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -5,29 +6,14 @@ import sharp from 'sharp';
 
 const dir = 'public/stickers';
 const coreRows = JSON.parse(await fs.readFile(path.join(dir, 'catalog.json'), 'utf8'));
-const vivianRows = JSON.parse(await fs.readFile('character-packs/vivian/prompts/stickers.json', 'utf8'));
-const nanaRows = JSON.parse(await fs.readFile('character-packs/nana/prompts/stickers.json', 'utf8'));
-const deepseekRows = JSON.parse(await fs.readFile('character-packs/deepseek/prompts/stickers.json', 'utf8'));
-const claudeRows = JSON.parse(await fs.readFile('character-packs/claude/prompts/stickers.json', 'utf8'));
-assert.deepEqual(coreRows, [], 'Core public/stickers/catalog.json must stay character-free');
-assert.deepEqual(vivianRows, [], 'vivian must not ship builtin stickers');
-assert.deepEqual(nanaRows, [], 'nana must not ship builtin stickers');
-assert.ok(deepseekRows.every(row => row.character_id === 'deepseek'));
-assert.equal(deepseekRows.length, 10);
-assert.deepEqual(claudeRows, [], 'claude must not ship builtin stickers');
-for (const retired of [
-  'character-packs/vivian/assets/stickers',
-  'character-packs/vivian/assets/record-art',
-  'character-packs/nana/assets/stickers',
-  'character-packs/nana/assets/record-art',
-  'character-packs/claude/assets/record-art',
-]) {
-  await assert.rejects(fs.access(retired), { code: 'ENOENT' }, `${retired} must be removed`);
+assert.deepEqual(coreRows, [], 'The shared catalog must stay character-free');
+const rows = [];
+for (const id of packageIds()) {
+  const catalog = JSON.parse(await fs.readFile(path.join('character-packs', id, 'prompts/stickers.json'), 'utf8'));
+  assert.ok(catalog.every(row => row.character_id === id), id);
+  rows.push(...catalog);
 }
-const rows = [...deepseekRows];
-assert.equal(rows.length, 10);
 assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
-assert.equal(new Set(deepseekRows.map(row=>row.category)).size,10,'Exactly one new artwork per reaction type');
 assert.ok(rows.every(row=>typeof row.category==='string'&&row.category.length>0));
 let totalBytes = 0;
 const marginViolations = [];

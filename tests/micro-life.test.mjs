@@ -84,12 +84,12 @@ near(quieted.nextAt, 6000);
 
 // ── 角色包可覆盖导演节奏 ────────────────────────────────────────────────────
 
-const base = profileFor('vivian');
+const base = profileFor('custom-a');
 assert.equal(base.glowMotion, 'smug');
-assert.equal(profileFor('nana').glowMotion, 'happy');
-assert.equal(profileFor('chatgpt').glowMotion, 'happy');
+assert.deepEqual(profileFor('custom-b'), base, 'all characters share the same neutral baseline without pack overrides');
+assert.equal(profileFor('custom-b', { glowMotion: 'happy' }).glowMotion, 'happy');
 
-const custom = profileFor('vivian', {
+const custom = profileFor('custom-a', {
   peekDelayMs: 1234,
   patience: 2,
   glowMotion: '  Happy ',
@@ -104,11 +104,11 @@ assert.equal(custom.peekMs, base.peekMs, 'non-positive numbers fall back');
 assert.equal(custom.calmMotion, base.calmMotion, 'blank motion names fall back');
 assert.equal(custom.warmthHalfLifeMs, base.warmthHalfLifeMs, 'non-finite numbers fall back');
 
-const overridden = new PetDirector('claude', 0, { peekDelayMs: 1000 });
+const overridden = new PetDirector('custom-c', 0, { peekDelayMs: 1000 });
 overridden.notePoke(0, true);
 assert.equal(overridden.next(1500, true)?.kind, 'peek', 'director applies pack overrides');
-const nana = new PetDirector('nana', 0);
-nana.notePraise(0, 1);
-assert.equal(nana.next(profileFor('nana').glowDelayMs, true)?.motion, 'happy', 'per-character glow motion is used');
+const glowing = new PetDirector('custom-b', 0, { glowMotion: 'happy' });
+glowing.notePraise(0, 1);
+assert.equal(glowing.next(profileFor('custom-b', { glowMotion: 'happy' }).glowDelayMs, true)?.motion, 'happy', 'pack-level glow motion override is used');
 
 console.log('Micro life: tempo, seed, idle saccades, quieting and pack-level director overrides passed');

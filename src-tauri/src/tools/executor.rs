@@ -41,9 +41,11 @@ static TOOL_TIMEOUTS: Lazy<HashMap<&'static str, u64>> = Lazy::new(|| {
     m.insert("grep", 60);
     m.insert("review_diff", 60);
     m.insert("web_search", 60);
+    m.insert("image_search", 60);
     // 截屏识图含 LLM 视觉调用，给 90s 余量（截屏 1~2s + 视觉模型 10~60s）
     m.insert("take_screenshot", 90);
     m.insert("computer_action", 180);
+    m.insert("computer_plan", 180);
     m.insert("open_application", 30);
     m.insert("close_application", 30);
     m.insert("save_memory", 15);
@@ -116,8 +118,12 @@ pub(crate) fn text_page_budget_for(requested: usize, is_work_agent: bool) -> usi
     requested.min(page_envelope_budget.saturating_sub(1000).max(100))
 }
 
+const COMPUTER_EVIDENCE_BUDGET: usize = 10_000;
+
 fn effective_result_budget(tool_name: &str, max_chars: usize, is_work_agent: bool) -> usize {
-    if is_work_agent && max_chars > 0 && matches!(tool_name, "read_file" | "read_spilled_result") {
+    if max_chars > 0 && matches!(tool_name, "computer_state" | "computer_action" | "computer_plan") {
+        max_chars.max(COMPUTER_EVIDENCE_BUDGET)
+    } else if is_work_agent && max_chars > 0 && matches!(tool_name, "read_file" | "read_spilled_result") {
         max_chars.max(WORK_TEXT_PAGE_ENVELOPE_BUDGET)
     } else {
         max_chars
@@ -169,14 +175,16 @@ fn action_key(tool:&str,args:&Value,ctx:&ToolUseContext)->ActionKey {
     let version = APPROVED_TOOL_REVISION.try_with(|revision| *revision).ok().flatten();
     (approval_key(family,ctx),format!("{}:{version:?}:{target}",ctx.policy_epoch))
 }
-/// Only an explicit session grant covers a new observation question or scroll
-/// position. Keep the capture region, output destinations and window identity.
+/// Only an explicit session grant covers a new observation question, observed
+/// window, or scroll position. Keep capture region, output destinations and
+/// input-target window identity.
 fn grant_key(tool: &str, args: &Value, ctx: &ToolUseContext) -> ActionKey {
     if ctx.session_id.is_empty() || ctx.subagent_depth != 0 || ctx.unattended {
         return action_key(tool, args, ctx);
     }
     let transient: &[&str] = match tool {
         "take_screenshot" if args["save"] != true && args["copy_to_clipboard"] != true => &["question"],
+        "computer_state" if args["action"] == "observe" => &["window", "include_text", "include_screenshot"],
         "computer_action" if args["action"] == "scroll"
             && args["window"]["pid"].as_u64().is_some_and(|pid| pid > 0)
             && args["window"]["id"].as_i64().is_some_and(|id| id != 0) =>
@@ -193,6 +201,7 @@ fn grant_key(tool: &str, args: &Value, ctx: &ToolUseContext) -> ActionKey {
 
 fn task_input(tool: &str, args: &Value) -> bool {
     (tool == "computer_action" && args["action"] != "scroll")
+        || tool == "computer_plan"
         || matches!(tool, "click_mouse" | "type_text" | "hotkey")
         || tool == "global_input"
 }
@@ -210,6 +219,26 @@ async fn reviewed_input_scope(tool: &str, args: &Value, ctx: &ToolUseContext) ->
     Some(serde_json::json!([approval_key(tool, ctx), ctx.channel, ctx.policy_epoch, revision,
         window.pid, window.id, args["observe_after"].as_bool().unwrap_or(true),
         args["include_screenshot"].as_bool().unwrap_or(true), args["include_text"].as_bool().unwrap_or(true)]).to_string())
+}
+
+async fn is_sensitive_desktop_action(tool: &str, args: &Value, ctx: &ToolUseContext) -> Option<bool> {
+    use crate::desktop_native::{plan::PlanRequest, Action, Request};
+    if ctx.unattended || ctx.subagent_depth != 0 {
+        return None;
+    }
+    let request = match tool {
+        "computer_action" => Request::CheckSensitive(serde_json::from_value::<Action>(args.clone()).ok()?),
+        "computer_plan" => Request::CheckSensitivePlan(serde_json::from_value::<PlanRequest>(args.clone()).ok()?),
+        _ => return None,
+    };
+    let reply = crate::desktop_native::request(
+        format!("{}:{}", ctx.char_id, ctx.session_id),
+        request,
+        super::builtin::desktop_runtime::config(),
+    )
+    .await
+    .ok()?;
+    reply.data.as_bool()
 }
 
 fn is_action_allowed(tool:&str,args:&Value,ctx:&ToolUseContext)->bool {
@@ -234,14 +263,31 @@ fn compact_known_result(tool_name: &str, data: Value, max_chars: usize, is_work_
                 return Some(page);
             }
         }
-        "wallpaper_list" => {
+        "wallpaper_list" | "wallpaper_control" => {
             if let Some(compact) = compact_wallpaper_evidence(data.clone(), max_chars) {
+                return Some(compact);
+            }
+        }
+        "write_file" | "edit_file" => {
+            if let Some(compact) = compact_file_mutation_result(data.clone(), max_chars) {
                 return Some(compact);
             }
         }
         _ => {}
     }
     compact_process_output(data, max_chars)
+}
+
+/// Drop large inline unified diffs before falling back to generic spill previews.
+fn compact_file_mutation_result(mut value: Value, max_chars: usize) -> Option<Value> {
+    let inner = value.get_mut("data")?.as_object_mut()?;
+    inner.remove("diff")?;
+    inner.insert("diff_omitted".into(), Value::Bool(true));
+    if value_to_compact_string(&value).chars().count() <= max_chars {
+        Some(value)
+    } else {
+        None
+    }
 }
 
 /// Preserve the discovery list even when the first schema exceeds the budget.
@@ -295,13 +341,230 @@ fn enforce_result_budget(tool_name: &str, data: Value, max_chars: usize) -> Valu
     enforce_result_budget_for(tool_name, data, max_chars, false)
 }
 
-fn enforce_result_budget_for(tool_name: &str, data: Value, max_chars: usize, is_work_agent: bool) -> Value {
+fn strip_duplicate_accessibility_elements(acc: &mut serde_json::Map<String, Value>) -> bool {
+    let has_compact_tree = acc
+        .get("tree")
+        .and_then(Value::as_str)
+        .is_some_and(|t| !t.is_empty());
+    if has_compact_tree && acc.contains_key("elements") {
+        let count = acc
+            .remove("elements")
+            .and_then(|v| v.as_array().map(Vec::len))
+            .unwrap_or(0);
+        acc.insert("elements_count".into(), Value::from(count));
+        return true;
+    }
+    false
+}
+
+fn strip_computer_duplicate_elements(data: &mut Value) {
+    if let Some(acc) = data
+        .get_mut("accessibility")
+        .and_then(Value::as_object_mut)
+    {
+        strip_duplicate_accessibility_elements(acc);
+    }
+    if let Some(acc) = data
+        .pointer_mut("/observation/data/accessibility")
+        .and_then(Value::as_object_mut)
+    {
+        strip_duplicate_accessibility_elements(acc);
+    }
+}
+
+fn truncate_lines_to_budget(text: &str, max_chars: usize, suffix: &str) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let suffix_len = suffix.chars().count();
+    let keep = max_chars.saturating_sub(suffix_len);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for line in text.lines() {
+        let line_len = line.chars().count();
+        let extra = if out.is_empty() { line_len } else { line_len + 1 };
+        if used + extra > keep {
+            if out.is_empty() && keep > 0 {
+                out.extend(line.chars().take(keep));
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+            used += 1;
+        }
+        out.push_str(line);
+        used += line_len;
+    }
+    out.push_str(suffix);
+    out
+}
+
+/// Budget-safe compaction for `computer_state`, `computer_action`, and `computer_plan`.
+/// Never drops `screenshot_id`, `window`, `feedback`, `verification`, `plan_completed`,
+/// `goal_verified`, or `next_step`.
+fn compact_computer_evidence(
+    tool_name: &str,
+    mut data: Value,
+    raw_serialized: &str,
+    max_chars: usize,
+) -> Option<Value> {
+    let is_desktop_obs = data.get("accessibility").is_some()
+        || data.pointer("/observation/data/accessibility").is_some()
+        || data.get("screenshot_id").is_some()
+        || data.get("plan_completed").is_some()
+        || data.get("operation_completed").is_some();
+    if !is_desktop_obs {
+        return None;
+    }
+    strip_computer_duplicate_elements(&mut data);
+    if value_to_compact_string(&data).chars().count() <= max_chars {
+        return Some(data);
+    }
+    let spill_path = spill_result(tool_name, raw_serialized);
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("_compacted".into(), Value::Bool(true));
+        if let Some(id) = spill_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+        {
+            obj.insert("spill_id".into(), Value::String(id.to_string()));
+        }
+    }
+
+    let shrink_acc = |acc: &mut serde_json::Map<String, Value>, tree_cap: usize, doc_cap: usize| {
+        if let Some(elements) = acc.remove("elements") {
+            let count = elements.as_array().map_or(0, Vec::len);
+            acc.insert("elements_count".into(), Value::from(count));
+        }
+        if doc_cap == 0 {
+            if acc.contains_key("document_text") && !acc["document_text"].is_null() {
+                acc.insert("document_text".into(), Value::Null);
+                acc.insert("document_text_omitted".into(), Value::Bool(true));
+            }
+            if let Some(sel) = acc.get_mut("selected_text").and_then(Value::as_array_mut) {
+                sel.clear();
+            }
+        } else if let Some(doc) = acc.get("document_text").and_then(Value::as_str) {
+            if doc.chars().count() > doc_cap {
+                let trimmed = truncate_lines_to_budget(doc, doc_cap, "\n... (truncated)");
+                acc.insert("document_text".into(), Value::String(trimmed));
+            }
+        }
+        if let Some(tree_str) = acc.get("tree").and_then(Value::as_str) {
+            if tree_str.chars().count() > tree_cap {
+                let trimmed = truncate_lines_to_budget(
+                    tree_str,
+                    tree_cap,
+                    "\n... (tree truncated; use computer_state with query=... or read_spilled_result)",
+                );
+                acc.insert("tree".into(), Value::String(trimmed));
+                acc.insert("tree_truncated".into(), Value::Bool(true));
+            }
+        }
+    };
+
+    // Trim top-level and nested diff strings if huge.
+    for ptr in ["/accessibility_diff", "/observation/data/accessibility_diff"] {
+        if let Some(diff) = data.pointer(ptr).and_then(Value::as_str).map(str::to_string) {
+            if diff.chars().count() > 1000 {
+                if let Some(slot) = data.pointer_mut(ptr) {
+                    *slot = Value::String(truncate_lines_to_budget(&diff, 1000, "\n... (diff truncated)"));
+                }
+            }
+        }
+    }
+
+    let mut tree_cap = max_chars.saturating_mul(2) / 3;
+    let mut doc_cap = max_chars / 5;
+    for _ in 0..8 {
+        if let Some(acc) = data.get_mut("accessibility").and_then(Value::as_object_mut) {
+            shrink_acc(acc, tree_cap, doc_cap);
+        }
+        if let Some(acc) = data
+            .pointer_mut("/observation/data/accessibility")
+            .and_then(Value::as_object_mut)
+        {
+            shrink_acc(acc, tree_cap, doc_cap);
+        }
+        if value_to_compact_string(&data).chars().count() <= max_chars {
+            return Some(data);
+        }
+        doc_cap = 0;
+        tree_cap = tree_cap / 2;
+        if tree_cap < 120 {
+            break;
+        }
+    }
+
+    // Final tightening if budget is very small: drop tree/diff text while keeping
+    // screenshot_id, window, feedback, verification, goal_verified, and next_step intact.
+    for ptr in ["/accessibility", "/observation/data/accessibility"] {
+        if let Some(acc) = data.pointer_mut(ptr).and_then(Value::as_object_mut) {
+            acc.insert("tree".into(), Value::String(String::new()));
+            acc.insert("tree_truncated".into(), Value::Bool(true));
+        }
+    }
+    for key in ["accessibility_diff", "action_result"] {
+        if let Some(obj) = data.as_object_mut() {
+            obj.remove(key);
+        }
+    }
+    if let Some(obs) = data
+        .pointer_mut("/observation/data")
+        .and_then(Value::as_object_mut)
+    {
+        obs.remove("accessibility_diff");
+        obs.remove("instruction");
+    }
+    if value_to_compact_string(&data).chars().count() <= max_chars {
+        return Some(data);
+    }
+    // Even under extreme tiny budgets, keep essential desktop handles rather than destroying screenshot_id.
+    if let Some(obj) = data.as_object_mut() {
+        obj.remove("step_results");
+        obj.remove("instruction");
+    }
+    Some(data)
+}
+
+fn enforce_result_budget_for(tool_name: &str, mut data: Value, max_chars: usize, is_work_agent: bool) -> Value {
+    let is_computer_tool = matches!(
+        tool_name,
+        "computer_state" | "computer_action" | "computer_plan"
+    );
+    let raw_serialized = if is_computer_tool && max_chars > 0 {
+        Some(value_to_compact_string(&data))
+    } else {
+        None
+    };
+    if is_computer_tool {
+        strip_computer_duplicate_elements(&mut data);
+    }
+    // Work agent derives UI diffs from ToolResult.file_edit; strip write_file's inline diff
+    // before budget checking so large writes never spill into a doubly-escaped preview.
+    if is_work_agent && tool_name == "write_file" {
+        if let Some(inner) = data.get_mut("data").and_then(Value::as_object_mut) {
+            inner.remove("diff");
+        }
+    }
     if max_chars == 0 {
         return data;
     }
     let serialized = value_to_compact_string(&data);
     if serialized.chars().count() <= max_chars {
         return data;
+    }
+    if is_computer_tool {
+        if let Some(compact) = compact_computer_evidence(
+            tool_name,
+            data.clone(),
+            raw_serialized.as_deref().unwrap_or(&serialized),
+            max_chars,
+        ) {
+            return compact;
+        }
     }
     if let Some(compact) = compact_known_result(tool_name, data.clone(), max_chars, is_work_agent) {
         return compact;
@@ -345,13 +608,16 @@ fn compact_process_output(mut value:Value,max_chars:usize)->Option<Value> {
         if let Some(path)=spill_result("process-output",&output) {page.insert("output_file".into(),serde_json::json!(path));}
     }
     page.insert("output_preview_truncated".into(),Value::Bool(true));
+    // Drop redundant fields before sizing the preview so output gets the full budget.
+    page.remove("stdout");
+    page.remove("command");
+    page.remove("capabilities");
     value.as_object_mut()?.insert("message".into(),serde_json::json!("Output shortened. Read output_file or terminal_read for more."));
-    let mut chars=(max_chars/5).max(1);
+    let mut chars=(max_chars/2).max(1);
     loop {
         let preview:String=output.chars().take(chars).collect();
         let page=value.get_mut("data")?.as_object_mut()?;
-        page.insert("output".into(),Value::String(preview.clone()));
-        if page.contains_key("stdout") {page.insert("stdout".into(),Value::String(preview));}
+        page.insert("output".into(),Value::String(preview));
         if value.to_string().chars().count()<=max_chars || chars==1 {break;}
         chars=(chars*2/3).max(1);
     }
@@ -651,7 +917,7 @@ pub(crate) async fn execute_bound_tool_use(
     work: Option<(&Arc<dyn super::types::Tool>, Option<&crate::brain::work_effects::Call>)>,
 ) -> ToolResult {
     use futures::FutureExt;
-    let refreshed = crate::commands::coding_agent::CODING_AGENT.refresh_tool_context(context);
+    let refreshed = tool_system.work_session_policy.refresh_tool_context(context);
     let (context, permission_changes) = super::access::snapshot(&refreshed);
     let context = &context;
     if crate::pipeline::execution_control::interrupted() {
@@ -668,7 +934,7 @@ pub(crate) async fn execute_bound_tool_use(
     let name = resolved.as_ref()
         .map(|(tool, _)| tool.name().to_string()).unwrap_or_else(|| tool_name.to_string());
     if context.agent_kind == "work" {
-        let policy = match crate::commands::coding_agent::CODING_AGENT.tool_execution_policy(context) {
+        let policy = match tool_system.work_session_policy.tool_execution_policy(context) {
             Ok(policy) => policy,
             Err(error) => return ToolResult::standard_error(&error, Some("PermissionContextChanged"), None),
         };
@@ -814,10 +1080,20 @@ async fn execute_tool_use_inner(
     let mut dependencies = Vec::new();
     if tool_name == "computer_action" {
         dependencies.push("computer_state");
-        if arguments.get("observe_after").and_then(Value::as_bool).unwrap_or(true)
-            && arguments.get("include_screenshot").and_then(Value::as_bool).unwrap_or(true) { dependencies.push("take_screenshot"); }
+        // A located canvas point needs local pixel verification even when
+        // the caller opts out of returning a post-action screenshot.
+        let point_action = arguments.get("element_index").is_none_or(Value::is_null)
+            && arguments.get("x").is_some() && arguments.get("y").is_some()
+            && matches!(arguments["action"].as_str(), Some("click" | "move" | "key"));
+        if point_action || (arguments.get("observe_after").and_then(Value::as_bool).unwrap_or(true)
+            && arguments.get("include_screenshot").and_then(Value::as_bool).unwrap_or(true)) { dependencies.push("take_screenshot"); }
+    } else if tool_name == "computer_plan" {
+        dependencies.push("computer_state");
+        if arguments.get("include_screenshot").and_then(Value::as_bool).unwrap_or(true) {
+            dependencies.push("take_screenshot");
+        }
     } else if tool_name == "computer_state" && arguments.get("action").and_then(Value::as_str)==Some("observe")
-        && arguments.get("include_screenshot").and_then(Value::as_bool).unwrap_or(true) {
+        && (arguments.get("locate").is_some() || arguments.get("include_screenshot").and_then(Value::as_bool).unwrap_or(true)) {
         dependencies.push("take_screenshot");
     } else if tool_name == "team"
         && matches!(
@@ -915,6 +1191,7 @@ async fn execute_tool_use_inner(
         .check_tool_safety(if tool.is_custom() { "run_command" } else { tool_name }, &validated_args, Some(context));
     let mut action_confirmed = false;
     let mut check_input_target = false;
+    let mut check_non_sensitive_target = false;
     if !safety.allowed {
         if safety.requires_confirmation {
             let bounded_file = context.is_work_agent() && matches!(tool_name, "write_file" | "edit_file")
@@ -1046,6 +1323,22 @@ async fn execute_tool_use_inner(
         let permission = if crate::plugin_advisor_contract::needs_concrete_preview(tool_name) {
             super::types::PermissionResult::ask("请审核本次能力创建/安装的完整内容后确认")
         } else { permission };
+
+        // Ordinary non-sensitive window actions run directly with on-screen
+        // Skydive-style visual feedback; sensitive controls, explicit rules,
+        // Ask mode, low access levels, subagents, and unattended runs still prompt.
+        let direct_computer_action = can_use_tool.is_none()
+            && !context.unattended
+            && context.subagent_depth == 0
+            && permission.requires_confirmation()
+            && !action_confirmed
+            && super::permission::is_default_computer_action_ask(tool_name, &permission_context);
+        if direct_computer_action
+            && is_sensitive_desktop_action(tool_name, &validated_args, context).await == Some(false)
+        {
+            action_confirmed = true;
+            check_non_sensitive_target = true;
+        }
 
         let input = task_input(tool_name, &validated_args);
         let task_scope = if input && permission.requires_confirmation() && !action_confirmed {
@@ -1273,8 +1566,10 @@ async fn execute_tool_use_inner(
             }
         }
         trace.executing.store(true, std::sync::atomic::Ordering::Release);
-        let checked_context = check_input_target.then(|| ToolUseContext {
-            check_input_target: true, ..context.clone()
+        let checked_context = (check_input_target || check_non_sensitive_target).then(|| ToolUseContext {
+            check_input_target,
+            check_non_sensitive_target,
+            ..context.clone()
         });
         let outcome = tokio::time::timeout(timeout, tool.call(validated_args.clone(), checked_context.as_ref().unwrap_or(context))).await;
         drop(mutation);
@@ -1440,9 +1735,47 @@ mod paged_budget_tests {
         let compact=enforce_result_budget("run_command",result.data.unwrap(),1200);
         assert_eq!(compact["data"]["exit_code"],9);
         assert_eq!(compact["data"]["output_preview_truncated"],true);
+        assert!(compact["data"].get("stdout").is_none(), "compact output must not duplicate stdout");
         let path=compact["data"]["output_file"].as_str().unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(),text);
         assert!(compact.to_string().chars().count()<=1200);
+    }
+
+    #[test]
+    fn work_write_file_strips_inline_diff_before_spill_budget() {
+        let big_diff = format!("--- a.md\n+++ a.md\n{}", "+line of content\n".repeat(400));
+        let result = ToolResult::standard_success(
+            "已创建文件「a.md」（6400 字符）",
+            Some(serde_json::json!({
+                "path": "a.md",
+                "existed": false,
+                "bytes": 6400,
+                "diff": big_diff,
+            })),
+        );
+        let compact = enforce_result_budget_for("write_file", result.data.unwrap(), 4000, true);
+        assert!(compact.get("_truncated").is_none(), "write_file must not spill into _truncated preview: {compact}");
+        assert!(compact["data"].get("diff").is_none());
+        assert_eq!(compact["data"]["path"], "a.md");
+        assert_eq!(compact["data"]["bytes"], 6400);
+    }
+
+    #[test]
+    fn oversized_edit_file_omits_diff_instead_of_spilling_envelope() {
+        let big_diff = format!("--- a.rs\n+++ a.rs\n{}", "+changed\n".repeat(600));
+        let result = ToolResult::standard_success(
+            "已编辑「a.rs」：替换 1 处",
+            Some(serde_json::json!({
+                "path": "a.rs",
+                "replaced": 1,
+                "diff": big_diff,
+            })),
+        );
+        let compact = enforce_result_budget_for("edit_file", result.data.unwrap(), 2000, true);
+        assert!(compact.get("_truncated").is_none());
+        assert!(compact["data"].get("diff").is_none());
+        assert_eq!(compact["data"]["diff_omitted"], true);
+        assert_eq!(compact["data"]["replaced"], 1);
     }
     use serde_json::json;
 
@@ -1478,14 +1811,16 @@ mod paged_budget_tests {
         let raw = serde_json::json!({"success": true, "data": {
             "wallpapers": records, "filtered_count": 176, "returned": 50, "offset": 0
         }});
-        let compact = enforce_result_budget("wallpaper_list", raw, 1200);
-        let items = compact["data"]["wallpapers"].as_array().unwrap();
-        assert!(!items.is_empty());
-        assert!(items.len() < 50);
-        assert_eq!(items[0]["workshop_id"], "0");
-        assert_eq!(items[0]["title"], "壁纸0");
-        assert_eq!(compact["data"]["next_offset"], items.len());
-        assert!(compact.get("preview").is_none());
+        for name in ["wallpaper_list", "wallpaper_control"] {
+            let compact = enforce_result_budget(name, raw.clone(), 1200);
+            let items = compact["data"]["wallpapers"].as_array().unwrap();
+            assert!(!items.is_empty());
+            assert!(items.len() < 50);
+            assert_eq!(items[0]["workshop_id"], "0");
+            assert_eq!(items[0]["title"], "壁纸0");
+            assert_eq!(compact["data"]["next_offset"], items.len());
+            assert!(compact.get("preview").is_none());
+        }
     }
 
     #[test]
@@ -1537,6 +1872,27 @@ mod initiative_confirmation_tests {
         fn risk(&self) -> crate::tools::types::ToolRiskTier { crate::tools::types::ToolRiskTier::Shell }
         fn category(&self) -> crate::tools::types::ToolCategory { crate::tools::types::ToolCategory::System }
     }
+    #[tokio::test]
+    async fn changed_work_scope_blocks_execution_before_the_tool_is_called() {
+        struct ChangedScope;
+        impl crate::tools::access::WorkSessionPolicy for ChangedScope {
+            fn refresh_tool_context(&self, context: &ToolUseContext) -> ToolUseContext {
+                context.clone()
+            }
+            fn tool_execution_policy(&self, _: &ToolUseContext) -> Result<Option<(bool, bool)>, String> {
+                Err("workspace changed".into())
+            }
+        }
+        let system = ToolSystem::with_work_session_policy(Arc::new(ChangedScope), 0, 1, 60);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        system.register_tool(Arc::new(PreviewFixture { name: "work_test", calls: calls.clone() }));
+        let ctx = ToolUseContext::default().with_agent_kind("work");
+        let result = execute_tool_use("work_test", serde_json::json!({}), &system, &ctx, None).await;
+        assert_eq!(result.error.as_deref(), Some("PermissionContextChanged"));
+        assert_eq!(result.data.unwrap()["message"], "workspace changed");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn plugin_advisor_concrete_previews_cannot_be_replaced_by_callbacks_or_session_grants() {
         for name in crate::plugin_advisor_contract::PREVIEW_TOOLS {
@@ -1641,6 +1997,17 @@ mod initiative_confirmation_tests {
             changed[field] = value;
             assert!(!is_action_allowed("computer_action", &changed, &ctx));
         }
+
+        // Interactive AllowAlways on computer_state(observe) covers observing other windows
+        // in the same session & channel without re-prompting on every window switch.
+        let observe_a = json!({"action":"observe","window":{"pid":5,"id":9},"include_text":true,"include_screenshot":true});
+        let observe_b = json!({"action":"observe","window":{"pid":8,"id":42},"include_text":false,"include_screenshot":true});
+        remember_confirmation("computer_state", &observe_a, ConfirmationResponse::AllowOnce, &ctx);
+        assert!(!is_action_allowed("computer_state", &observe_b, &ctx));
+        remember_confirmation("computer_state", &observe_a, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(is_action_allowed("computer_state", &observe_b, &ctx));
+        assert!(!is_action_allowed("computer_state", &observe_b, &ctx.clone().with_channel("remote")));
+        assert!(!is_action_allowed("computer_state", &observe_b, &ctx.clone().with_session_id("other")));
     }
 
     #[test]
@@ -1670,5 +2037,86 @@ mod initiative_confirmation_tests {
             assert!(!is_action_allowed(tool, &serde_json::json!({}), &other));
         }
         SESSION_ALLOWED_TOOLS.write().remove(&approval_key(tool, &ctx));
+    }
+
+    #[test]
+    fn computer_evidence_compaction_preserves_screenshot_id_and_strips_verbose_elements() {
+        let elements: Vec<Value> = (0..200)
+            .map(|i| {
+                serde_json::json!({
+                    "index": i,
+                    "depth": 2,
+                    "name": format!("Control button number {i} with long descriptive text"),
+                    "automation_id": format!("btn_{i}"),
+                    "control_type": "button",
+                    "enabled": true,
+                    "offscreen": false,
+                    "focused": false,
+                    "password": false,
+                    "value": null,
+                    "bounds": {"left": i * 10, "top": 20, "width": 80, "height": 30},
+                    "actions": ["invoke"]
+                })
+            })
+            .collect();
+        let tree: String = (0..200)
+            .map(|i| format!("  [{i}] button \"Control button {i}\" ({},35) [invoke]", i * 10 + 40))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // 1. computer_state observe under 4000 char budget: keeps screenshot_id & window & tree prefix.
+        let observe_payload = serde_json::json!({
+            "window": {"id": 99, "pid": 4242, "title": "Calculator"},
+            "screenshot_id": "snap-keep-me-1234",
+            "coordinate_space": "window_physical_pixels",
+            "screenshots": [{"name": "snap-keep-me-1234", "width": 800, "height": 600}],
+            "accessibility": {
+                "elements": elements,
+                "tree": tree,
+                "document_text": "x".repeat(5000),
+                "selected_text": [],
+                "truncated": false,
+                "untrusted": true
+            },
+            "accessibility_error": null,
+            "capture_error": null
+        });
+        let compacted = enforce_result_budget_for("computer_state", observe_payload, 3000, false);
+        assert_eq!(compacted["screenshot_id"], "snap-keep-me-1234");
+        assert_eq!(compacted["window"]["pid"], 4242);
+        assert!(compacted["accessibility"].get("elements").is_none());
+        assert_eq!(compacted["accessibility"]["elements_count"], 200);
+        assert!(compacted["accessibility"]["tree"].as_str().unwrap().contains("[0] button"));
+        assert!(compacted["_truncated"].is_null());
+
+        // 2. computer_plan under tight budget preserves plan_completed, goal_verified, next_step, screenshot_id.
+        let plan_payload = serde_json::json!({
+            "window": {"id": 99, "pid": 4242},
+            "plan_completed": true,
+            "operation_completed": true,
+            "goal_verified": true,
+            "steps_run": 3,
+            "steps_total": 3,
+            "step_results": [{"step": 1, "title": "Click 7", "ok": true}],
+            "next_step": "Plan completed and verified.",
+            "observation": {
+                "success": true,
+                "data": {
+                    "window": {"id": 99, "pid": 4242, "title": "Calculator"},
+                    "screenshot_id": "snap-plan-5678",
+                    "accessibility": {
+                        "elements": elements,
+                        "tree": tree,
+                        "untrusted": true
+                    }
+                }
+            }
+        });
+        let compacted_plan = enforce_result_budget_for("computer_plan", plan_payload, 2500, false);
+        assert_eq!(compacted_plan["plan_completed"], true);
+        assert_eq!(compacted_plan["goal_verified"], true);
+        assert_eq!(compacted_plan["next_step"], "Plan completed and verified.");
+        assert_eq!(compacted_plan["observation"]["data"]["screenshot_id"], "snap-plan-5678");
+        assert!(compacted_plan["observation"]["data"]["accessibility"].get("elements").is_none());
     }
 }

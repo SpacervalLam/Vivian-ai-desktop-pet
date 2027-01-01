@@ -51,8 +51,7 @@ pub struct AppState {
     pub skill_service: Arc<crate::skills::SkillService>,
     /// 自治任务服务（ctx.tasks）：LLM 驱动的多步工具任务循环，注册进运行时
     pub task_service: Arc<crate::brain::TaskService>,
-    /// 按角色索引的生成取消标志（消除跨角色取消干扰）
-    pub generation_cancel: Arc<RwLock<HashMap<String, bool>>>,
+    pub(crate) generations: Arc<crate::generation::Generations>,
     pub asr: AsrManager,
     pub scheduler: Arc<Scheduler>,
     /// 文字输入快捷键跟踪：key 为角色标识（"vivian"/"nana"/"broadcast"），value 为已注册的快捷键字符串
@@ -209,7 +208,7 @@ impl AppState {
             browser_bridge,
             skill_service,
             task_service,
-            generation_cancel: Arc::new(RwLock::new(HashMap::new())),
+            generations: Default::default(),
             asr: AsrManager::new_with_config(asr_config),
             scheduler,
             text_shortcuts: parking_lot::Mutex::new(HashMap::new()),
@@ -280,13 +279,6 @@ impl AppState {
         (pc, manifest)
     }
 
-    /// 路由回退事件只在用户主动发起的请求期间转发到界面；后台主动对话保持静默。
-    pub(crate) fn forward_route_fallback_events(&self, enabled: bool) {
-        if let Some(router) = self.model_router.read().as_ref() {
-            router.set_emit_enabled(enabled);
-        }
-    }
-
     /// RAII 作用域守卫：进入时开启指定角色的路由回退转发，离开作用域（含提前返回）自动关闭。
     pub(crate) fn enter_route_fallback_scope(&self, char_id: &str) -> RouteFallbackScopeGuard {
         let router = self.model_router.read().clone();
@@ -311,15 +303,32 @@ impl AppState {
             .ok_or_else(|| format!("角色未找到: {}", id))
     }
 
-    /// 重置指定角色的生成取消标志
-    pub fn reset_generation_cancel(&self, char_id: &str) {
-        self.generation_cancel.write().insert(char_id.to_string(), false);
+    /// A queued request may have outlived the instance it was admitted against.
+    pub fn ensure_current_character(&self, instance: &CharacterInstance) -> Result<(), String> {
+        self.characters.read().get(&instance.id)
+            .filter(|live| Arc::ptr_eq(&live.think_lock, &instance.think_lock))
+            .map(|_| ()).ok_or_else(|| "角色已卸载或更新，请重新发送".to_string())
     }
 
-    /// 设置指定角色的生成取消标志
+    /// 重置指定角色的生成取消标志
+    pub fn reset_generation_cancel(&self, char_id: &str) {
+        self.generations.reset(char_id);
+    }
+
     pub fn set_generation_cancel(&self, char_id: &str, value: bool) {
-        self.generation_cancel.write().insert(char_id.to_string(), value);
-        if value { self.interrupt_companion_execution(char_id); }
+        if value { self.stop_generation(char_id, None); }
+        else { self.reset_generation_cancel(char_id); }
+    }
+
+    pub(crate) fn stop_generation(&self, char_id: &str, stream: Option<&str>) -> bool {
+        // Resolve the execution control outside the generation registry lock.
+        let control = self.get_character(Some(char_id)).ok().and_then(|instance| {
+            instance.brain.chat_chain.as_ref()?.tool_call_manager.as_ref()
+                .map(|manager| manager.execution_control.clone())
+        });
+        self.generations.stop(char_id, stream, || {
+            if let Some(control) = control { control.interrupt(); }
+        })
     }
 
     /// Called before waiting for think_lock, so queued corrections stop old tool decisions.
@@ -333,7 +342,7 @@ impl AppState {
 
     /// 查询指定角色的生成取消标志
     pub fn is_generation_cancelled(&self, char_id: &str) -> bool {
-        self.generation_cancel.read().get(char_id).copied().unwrap_or(false)
+        self.generations.cancelled(char_id)
     }
 
     /// 获取活跃角色的 Brain clone

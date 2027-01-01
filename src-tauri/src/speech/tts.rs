@@ -89,6 +89,7 @@ pub enum TtsEngine {
     ElevenLabs,
     /// Gemini 3.8 Expressive TTS(云端,Interactions API,情感风格标注)
     Gemini,
+    Moss,
     /// Windows 原生 WinRT(离线 fallback)
     Windows,
 }
@@ -464,6 +465,14 @@ pub struct TtsConfig {
     /// 风格提示(可选,与当前情绪共同写入 speech_metadata.style)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gemini_style_prompt: Option<String>,
+    #[serde(default)]
+    pub moss_key: Option<String>,
+    #[serde(default)]
+    pub moss_endpoint: Option<String>,
+    #[serde(default)]
+    pub moss_model: Option<String>,
+    #[serde(default)]
+    pub moss_voice: Option<String>,
 
     // ── Emotion Prosody 配置 ──
     /// 通用音高偏移(半音,-12 到 +12 为合理范围;正值升高,负值降低)
@@ -588,6 +597,10 @@ impl Default for TtsConfig {
             gemini_model: None,
             gemini_endpoint: None,
             gemini_style_prompt: None,
+            moss_key: None,
+            moss_endpoint: None,
+            moss_model: None,
+            moss_voice: None,
             pitch: None,
             emotion_voice_profile_map: None,
             current_emotion: None,
@@ -661,6 +674,7 @@ impl TtsConfig {
             "gpt-sovits" => self.gpt_sovits_cache_identity(),
             "elevenlabs" => self.elevenlabs_cache_identity(),
             "gemini" => self.gemini_cache_identity(),
+            "moss" => serde_json::json!([self.moss_endpoint, self.moss_model, self.moss_voice]).to_string(),
             _ => {
                 let mut value = serde_json::to_value(self).unwrap_or_default();
                 if let Some(fields) = value.as_object_mut() {
@@ -980,9 +994,14 @@ impl TtsManager {
             .map_err(|e| VivianError::Memory(format!("解析 TTS 配置失败: {e}")))
     }
 
-    fn save_to(&self) -> VivianResult<()> {
-        let config = self.config.read();
-        let mut value = serde_json::to_value(&*config).map_err(|e| VivianError::Speech(e.to_string()))?;
+    fn persist_config(
+        path: &std::path::Path,
+        current: &RwLock<TtsConfig>,
+        config: TtsConfig,
+    ) -> VivianResult<()> {
+        // Serialize writers and only publish the new configuration after atomic replacement.
+        let mut guard = current.write();
+        let mut value = serde_json::to_value(&config).map_err(|e| VivianError::Speech(e.to_string()))?;
         if let Some(fields) = value.as_object_mut() {
             for (key, value) in fields.iter_mut() {
                 if key.ends_with("_key") || key.ends_with("_token") {
@@ -994,8 +1013,9 @@ impl TtsManager {
         }
         let json = serde_json::to_string_pretty(&value)
             .map_err(|e| VivianError::Memory(format!("序列化 TTS 配置失败: {e}")))?;
-        crate::utils::fs::write_atomic(&self.persistence_path, &json)
+        crate::utils::fs::write_atomic(path, &json)
             .map_err(|e| VivianError::Memory(format!("持久化 TTS 配置失败: {e}")))?;
+        *guard = config;
         Ok(())
     }
 
@@ -1004,12 +1024,7 @@ impl TtsManager {
     }
 
     pub fn set_config(&self, config: TtsConfig) -> VivianResult<()> {
-        {
-            let mut guard = self.config.write();
-            *guard = config;
-        }
-        self.save_to()?;
-        Ok(())
+        Self::persist_config(&self.persistence_path, &self.config, config)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -1198,7 +1213,14 @@ impl TtsManager {
 
     /// 列出当前后端可用语音
     pub async fn list_voices(&self) -> VivianResult<Vec<VoiceInfo>> {
-        let config = self.config.read().clone();
+        self.list_voices_for(None).await
+    }
+
+    pub async fn list_voices_for(&self, draft: Option<TtsEngine>) -> VivianResult<Vec<VoiceInfo>> {
+        let mut config = self.get_config();
+        if let Some(engine) = draft {
+            config.engine = engine;
+        }
         let engine = match Self::resolve_engine(&config) {
             Ok(e) => e,
             Err(_) => return Ok(Vec::new()),
@@ -1341,6 +1363,17 @@ impl TtsManager {
         emotion: Option<&str>,
         context: Option<&super::planner::SpeechContext>,
     ) -> VivianResult<()> {
+        self.speak_config(text, emotion, context, None).await
+    }
+
+    pub async fn preview_moss(&self, text: &str, mut draft: TtsConfig) -> VivianResult<()> {
+        draft.engine = TtsEngine::Moss;
+        draft.fallback_engine = None;
+        self.speak_config(text, None, None, Some(draft)).await
+    }
+
+    async fn speak_config(&self, text: &str, emotion: Option<&str>,
+        context: Option<&super::planner::SpeechContext>, draft: Option<TtsConfig>) -> VivianResult<()> {
         if text.trim().is_empty() {
             return Ok(());
         }
@@ -1355,9 +1388,8 @@ impl TtsManager {
             return Ok(());
         }
 
-        let config = self
-            .config
-            .read()
+        let preview = draft.is_some();
+        let config = draft.unwrap_or_else(|| self.get_config())
             .with_emotion_overlay(emotion)
             .with_emotion_prosody(emotion)
             .with_speed_override(controls.speed)
@@ -1391,10 +1423,10 @@ impl TtsManager {
 
         // 获取或创建缓存的后端实例（复用 prewarm 建立的连接）
         let playback_cancel = self.cancel.read().clone();
-        let cached = tokio::select! {
+        let cached = if preview { Arc::new((engine.clone(), create_backend(&engine)?)) } else { tokio::select! {
             backend = self.get_cached_backend() => backend?,
             _ = super::session::cancelled(playback_cancel) => return Err(VivianError::Speech("朗读已取消".into())),
-        };
+        }};
         let backend: &dyn TtsBackend = cached.1.as_ref();
         let engine_name = backend.name().to_string();
 
@@ -1469,7 +1501,8 @@ impl TtsManager {
             }
             match &result {
                 Ok(()) => {
-                    if let Some(audio) = captured_audio.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    if let Some(mut audio) = captured_audio.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if engine == TtsEngine::Moss { super::tts_moss::finalize(&mut audio); }
                         let format = if mp3 { AudioFormat::Mp3 } else { AudioFormat::Wav };
                         let result = TtsSynthesisResult::new(audio, format).with_boundaries(boundaries.read().clone());
                         self.cache.put(&text, &identity, emotion, &engine_name, config.rate, config.volume, config.pitch, &result);
@@ -2329,6 +2362,23 @@ fn mci_set_volume(alias: &str, volume: u32) -> VivianResult<()> {
 #[cfg(test)]
 mod auto_start_tests {
     use super::{TtsConfig, TtsEngine};
+
+    #[test]
+    fn failed_config_write_keeps_the_previous_in_memory_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = super::RwLock::new(TtsConfig::default());
+        let old = current.read().enabled;
+        let mut next = TtsConfig::default();
+        next.enabled = !old;
+        let path = dir.path().join("config.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(super::TtsManager::persist_config(&path, &current, next.clone()).is_err());
+        assert_eq!(current.read().enabled, old);
+        std::fs::remove_dir(&path).unwrap();
+        super::TtsManager::persist_config(&path, &current, next).unwrap();
+        assert_eq!(current.read().enabled, !old);
+        assert_eq!(super::TtsManager::load_from(&path).unwrap().enabled, !old);
+    }
 
     #[test]
     fn model_language_and_auxiliary_reference_changes_invalidate_cache() {

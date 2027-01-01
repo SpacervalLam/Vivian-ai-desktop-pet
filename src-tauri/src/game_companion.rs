@@ -167,8 +167,23 @@ async fn observe_game(app: &tauri::AppHandle, state: &Arc<AppState>, window: &Fo
         if now - obs.last_comment < 180 { return; }
         obs.last_comment = now;
     }
-    let id = state.active_character_id.read().clone();
-    let Some(character) = state.characters.read().get(&id).cloned() else { return; };
+    let active_id = state.active_character_id.read().clone();
+    let character = {
+        let chars = state.characters.read();
+        chars
+            .get(&active_id)
+            .filter(|c| *c.online.read())
+            .cloned()
+            .or_else(|| {
+                chars
+                    .values()
+                    .filter(|c| *c.online.read())
+                    .min_by_key(|c| &c.id)
+                    .cloned()
+            })
+    };
+    let Some(character) = character else { return; };
+    let id = character.id.clone();
     if !*character.online.read() || !character.brain.proactive.autonomous_contact_allowed()
         || character.think_lock.try_lock().is_err() { return; }
     let Some(line) = crate::commands::pet_reaction::game_comment(state, &id, &description).await else { return; };

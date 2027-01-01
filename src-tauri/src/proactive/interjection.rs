@@ -121,18 +121,30 @@ impl Drop for OpportunityPermit {
 pub struct PendingInterjection {
     pub directive: String,
     /// The overheard user/roommate exchange. Persisted after delivery as a
-    /// system observation so future turns have the conversation context that
-    /// this character only witnessed.
+    /// system observation (for direct-mode non-broadcast turns) so future turns
+    /// have the conversation context that this character only witnessed.
     pub observed_exchange: String,
+    /// Final evaluated score after time & social-battery penalties. Used to
+    /// pick a single winner when multiple silent roommates want to chime in.
+    pub score: f64,
     permit: OpportunityPermit,
 }
 
 impl PendingInterjection {
     pub fn new(directive: String, permit: OpportunityPermit) -> Self {
-        Self { directive, observed_exchange: String::new(), permit }
+        Self {
+            directive,
+            observed_exchange: String::new(),
+            score: 0.0,
+            permit,
+        }
     }
     pub fn with_observed_exchange(mut self, exchange: impl Into<String>) -> Self {
         self.observed_exchange = exchange.into();
+        self
+    }
+    pub fn with_score(mut self, score: f64) -> Self {
+        self.score = score;
         self
     }
     pub fn mark_spoken(&mut self, now: f64, text: &str) {
@@ -143,6 +155,17 @@ impl PendingInterjection {
         state.last_spoken = Some(now);
         state.last_text = text.chars().take(500).collect();
     }
+}
+
+/// Select at most one highest-scoring bystander candidate for a single room turn,
+/// dropping all losing permits immediately so only the chosen pet holds a slot.
+pub fn select_winner<T>(candidates: Vec<(String, f64, T)>) -> Option<(String, f64, T)> {
+    candidates
+        .into_iter()
+        .filter(|(_, score, _)| score.is_finite())
+        .max_by(|(id_a, score_a, _), (id_b, score_b, _)| {
+            score_a.total_cmp(score_b).then_with(|| id_b.cmp(id_a))
+        })
 }
 
 #[cfg(test)]
@@ -223,5 +246,29 @@ mod tests {
         // Truly exceptional moment still breaks through even when tired
         let must_chime = Opportunity::new(0.98, 0.96, 0.96).unwrap();
         assert!(must_chime.evaluate_with_social_context(500.0, None, 0.15).accepted);
+    }
+
+    #[test]
+    fn select_winner_picks_single_best_candidate_and_releases_losing_permits() {
+        let state_b = Arc::new(Mutex::new(OpportunityState::default()));
+        let state_c = Arc::new(Mutex::new(OpportunityState::default()));
+        let permit_b = OpportunityPermit::reserve(&state_b, "turn-1".into(), 100.0).unwrap();
+        let permit_c = OpportunityPermit::reserve(&state_c, "turn-1".into(), 100.0).unwrap();
+        let pending_b = PendingInterjection::new("dir-b".into(), permit_b).with_score(0.72);
+        let pending_c = PendingInterjection::new("dir-c".into(), permit_c).with_score(0.86);
+
+        let (winner_id, winner_score, winner) =
+            select_winner(vec![("b".into(), pending_b.score, pending_b), ("c".into(), pending_c.score, pending_c)])
+                .unwrap();
+        assert_eq!(winner_id, "c");
+        assert!((winner_score - 0.86).abs() < 1e-9);
+        assert_eq!(winner.directive, "dir-c");
+        // Losing permit for B was immediately released and did not advance last_spoken.
+        assert!(!state_b.lock().in_flight);
+        assert!(state_b.lock().last_spoken.is_none());
+        // Winning permit for C remains reserved while in flight.
+        assert!(state_c.lock().in_flight);
+        drop(winner);
+        assert!(!state_c.lock().in_flight);
     }
 }

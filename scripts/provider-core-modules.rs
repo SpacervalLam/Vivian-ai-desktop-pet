@@ -19,6 +19,8 @@ pub mod message_format;
 pub mod openai_compat;
 #[path = "../src-tauri/src/providers/openai_responses.rs"]
 pub mod openai_responses;
+#[path = "../src-tauri/src/providers/responses_wire.rs"]
+mod responses_wire;
 #[path = "../src-tauri/src/providers/reasoning.rs"]
 pub mod reasoning;
 #[path = "../src-tauri/src/providers/reasoning_profiles.rs"]

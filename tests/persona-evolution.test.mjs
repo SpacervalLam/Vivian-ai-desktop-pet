@@ -1,3 +1,4 @@
+import { emptyPackageCatalog } from './helpers/rust-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,6 +34,7 @@ path="main.rs"
 `);
   await writeFile(path.join(dir, 'main.rs'), `
 #![allow(dead_code)]
+mod character_packages { ${emptyPackageCatalog} }
 mod error {
  #[derive(Debug,thiserror::Error)] pub enum VivianError {
   #[error("{0}")] Other(String),

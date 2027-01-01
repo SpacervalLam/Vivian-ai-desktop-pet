@@ -75,7 +75,7 @@ pub fn notify_desktop(char_id: &str, session_id: &str, title: &str) {
     use tauri::Emitter;
     let Some(kind) = desktop_attention_kind(title) else { return; };
     let Some(app) = NOTIFICATION_APP.read().clone() else { return; };
-    if crate::commands::inspector::is_viewing_work_page(&app) { return; }
+    if crate::inspector_attention::is_viewing_work_page(&app) { return; }
     let _ = app.emit("work:attention", serde_json::json!({
         "character_id": char_id, "session_id": session_id, "title": title, "kind": kind,
     }));
@@ -400,17 +400,76 @@ impl WorkNoticeStore {
     /// 刻意不在这里消费：生成可能失败，失败就该下个 tick 重试，
     /// 而不是把"必须转达"悄悄吞掉。
     pub fn next_alert_for(&self, char_id: &str) -> Option<WorkAlert> {
+        self.next_relayable_alert_for(char_id, |_| true)
+    }
+
+    /// 取该角色最早一条可立即转达的待通知事件（允许调用方跳过正由监工评估的会话）。
+    pub fn next_relayable_alert_for(
+        &self,
+        char_id: &str,
+        allow: impl Fn(&WorkAlert) -> bool,
+    ) -> Option<WorkAlert> {
         if char_id.is_empty() {
             return None;
         }
         let now = chrono::Local::now().timestamp() as f64;
         let mut alerts = self.alerts.write();
         Self::prune_alerts_locked(&mut alerts, now);
-        alerts.iter().find(|a| a.char_id == char_id && a.alert.required && terminal_notice(&a.alert.title))
-            .or_else(|| alerts.iter().find(|a| a.char_id == char_id && a.alert.required && a.alert.title == "任务等待你的决定"))
-            .or_else(|| alerts.iter().find(|a| a.char_id == char_id && a.alert.required))
-            .or_else(|| alerts.iter().find(|a| a.char_id == char_id))
+        alerts
+            .iter()
+            .find(|a| {
+                a.char_id == char_id
+                    && a.alert.required
+                    && terminal_notice(&a.alert.title)
+                    && allow(&a.alert)
+            })
+            .or_else(|| {
+                alerts.iter().find(|a| {
+                    a.char_id == char_id
+                        && a.alert.required
+                        && a.alert.title == "任务等待你的决定"
+                        && allow(&a.alert)
+                })
+            })
+            .or_else(|| {
+                alerts
+                    .iter()
+                    .find(|a| a.char_id == char_id && a.alert.required && allow(&a.alert))
+            })
+            .or_else(|| {
+                alerts
+                    .iter()
+                    .find(|a| a.char_id == char_id && allow(&a.alert))
+            })
             .map(|a| a.alert.clone())
+    }
+
+    pub fn has_alert_for_session(&self, char_id: &str, session_id: &str) -> bool {
+        let now = chrono::Local::now().timestamp() as f64;
+        let mut alerts = self.alerts.write();
+        Self::prune_alerts_locked(&mut alerts, now);
+        alerts
+            .iter()
+            .any(|a| a.char_id == char_id && a.alert.session_id == session_id)
+    }
+
+    /// 清除指定角色和会话的待转达告警与陈旧完成报告（监工已自主接力下一轮时消费陈旧中间回调）。
+    pub fn clear_session_alerts(&self, char_id: &str, session_id: &str) {
+        let alerts_changed = {
+            let mut alerts = self.alerts.write();
+            let before = alerts.len();
+            alerts.retain(|a| !(a.char_id == char_id && a.alert.session_id == session_id));
+            alerts.len() != before
+        };
+        let reports_changed = {
+            let mut entries = self.entries.write();
+            let before = entries.len();
+            entries.retain(|e| !(e.char_id == char_id && e.report.session_id == session_id));
+            entries.len() != before
+        };
+        if alerts_changed || reports_changed {
+            self.persist();
+        }
     }
 
     pub fn has_alert(&self, notice_id: &str) -> bool {
@@ -446,13 +505,24 @@ impl WorkNoticeStore {
     /// 这里只是让 tick 判断"值不值得给一次搭话机会"。已领取但还没确认的条目也算在内，
     /// 因为那份报告确实还没说出去。
     pub fn has_report_for(&self, char_id: &str) -> bool {
+        self.has_relayable_report_for(char_id, |_| true)
+    }
+
+    /// 该角色是否还有可立即转告的完成报告（允许调用方跳过正由监工评估的会话）。
+    pub fn has_relayable_report_for(
+        &self,
+        char_id: &str,
+        allow: impl Fn(&WorkReport) -> bool,
+    ) -> bool {
         if char_id.is_empty() {
             return false;
         }
         let now = chrono::Local::now().timestamp() as f64;
         let mut entries = self.entries.write();
         Self::prune_locked(&mut entries, now);
-        entries.iter().any(|e| e.char_id == char_id)
+        entries
+            .iter()
+            .any(|e| e.char_id == char_id && allow(&e.report))
     }
 
     /// Non-destructive transport view. Receiving is independent of presenting a callback.

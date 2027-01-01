@@ -16,7 +16,6 @@ pub struct SettingsPackage {
     pub character_settings: BTreeMap<String, CharacterSettings>,
     pub extra_settings: BTreeMap<String, Value>,
     pub chat_partners: Vec<crate::sns_store::ContactInput>,
-    pub user_avatar: Option<String>,
     #[serde(default)]
     pub sticker_images: BTreeMap<String, String>,
 }
@@ -312,7 +311,7 @@ mod tests {
     #[test]
     fn share_codec_rejects_backups_versions_and_unlisted_data() {
         let package = json!({"format":FORMAT,"version":VERSION,"settings":{},"character_settings":{},
-            "extra_settings":{},"chat_partners":[],"user_avatar":null});
+            "extra_settings":{},"chat_partners":[]});
         assert!(decode(&serde_json::to_vec(&package).unwrap()).is_ok());
         assert!(decode(b"ALTNBAK1").is_err());
         let mut invalid = package.clone();

@@ -38,7 +38,7 @@ pub fn set_app_handle(handle: AppHandle) {
 pub fn resume_worker(app: AppHandle, state: &AppState, session_id: &str, job_id: &str,
     continuation: crate::brain::work_jobs::WorkerContinuation<'_>) -> Result<(), String> {
     let router = state.model_router.read().clone().ok_or("模型路由尚未就绪")?;
-    let session = crate::commands::coding_agent::CODING_AGENT.get_session(session_id).ok_or("会话不存在")?;
+    let session = crate::brain::coding_agent::CODING_AGENT.get_session(session_id).ok_or("会话不存在")?;
     let jobs = global_work_job_registry();
     let request = jobs.resume_worker(session_id, job_id, continuation, |request| {
         if request.access_level > crate::brain::coding_agent::permission_to_access_level(&session.permission) {

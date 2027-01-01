@@ -51,6 +51,7 @@ mod pipeline {
 }
 mod i18n { pub fn get_language() -> String { "zh".into() } }
 mod memory {
+    #[path=${JSON.stringify(abs('src-tauri/src/memory/provenance.rs'))}] pub mod provenance;
     pub mod fact_time {
         use chrono::NaiveDate;
         use serde_json::Value;
@@ -109,6 +110,10 @@ mod guard_tests {
     fn near_duplicate_keeps_distinct_short_replies() {
         assert!(!near_duplicate("嗯", "嗯嗯"));
         assert!(!near_duplicate("好的", "晚安"));
+        assert!(near_duplicate("欢迎回来呀！", "欢迎回来～"));
+        assert!(near_duplicate("今天辛苦了呢", "今天辛苦啦"));
+        assert!(!near_duplicate("你吃饭了吗", "你吃饭了"));
+        assert!(!near_duplicate("下一班车会在下午 3 点钟出发哦", "下一班车会在下午 4 点钟出发哦"));
     }
 
     #[test]
@@ -122,8 +127,8 @@ mod guard_tests {
 
     #[test]
     fn recall_labels_share_local_boundary_and_language() {
-        use chrono::Local;
-        let now = Local::now();
+        use chrono::{Local, TimeZone};
+        let now = Local.with_ymd_and_hms(2026, 6, 18, 14, 30, 0).single().unwrap();
         let mut item = crate::memory::MemoryItem {
             id: "m1".into(), content: "用户计划看电影".into(),
             timestamp: (now - chrono::Duration::hours(3)).timestamp() as f64,
@@ -144,6 +149,10 @@ mod guard_tests {
         item.timestamp = (now - chrono::Duration::days(1)).timestamp() as f64;
         let old = memory_time_label(&item, now, "zh");
         assert!(old.contains("昨天") || old.contains("天前"), "{old}");
+        item.timestamp = Local.with_ymd_and_hms(2026, 6, 17, 20, 0, 0).single().unwrap().timestamp() as f64;
+        assert!(memory_time_label(&item, now, "zh").contains("昨晚"));
+        assert!(memory_time_label(&item, now, "en").contains("last night"));
+        assert!(memory_time_label(&item, now, "ja").contains("昨夜"));
     }
 
     #[test]

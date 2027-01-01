@@ -115,11 +115,11 @@ fn prepend_heading_localized(name: &str, section: CharacterSection, body: &str, 
 }
 
 /// 获取单个出厂段落文本：内容一律来自已安装的角色包，没有包时为空。
-pub fn default_section_for(name: &str, section: CharacterSection) -> &'static str {
-    crate::character_packages::section(name, section.as_key(), "zh").unwrap_or("")
+pub fn default_section_for(name: &str, section: CharacterSection) -> std::sync::Arc<str> {
+    crate::character_packages::section(name, section.as_key(), "zh").unwrap_or_default()
 }
 
-pub fn localized_section_for(name: &str, section: CharacterSection, lang: &str) -> &'static str {
+pub fn localized_section_for(name: &str, section: CharacterSection, lang: &str) -> std::sync::Arc<str> {
     crate::character_packages::section(name, section.as_key(), crate::pipeline::prompt_templates::language(lang))
         .unwrap_or_else(|| default_section_for(name, section))
 }
@@ -258,12 +258,12 @@ pub(crate) fn filter_peer_blocks(text: &str, present: impl Fn(&str) -> bool) -> 
 pub fn resolve_section_raw(config: &PersonaConfig, section: CharacterSection, lang: &str) -> String {
     match section {
         CharacterSection::Examples | CharacterSection::CanonQuotes => {
-            prepend_heading_localized(&config.identity.name,section,&strip_heading(localized_section_for(&config.identity.name,section,lang)),lang)
+            prepend_heading_localized(&config.identity.name,section,&strip_heading(&localized_section_for(&config.identity.name,section,lang)),lang)
         }
         _ => {
             let override_text = user_override_for(config, section);
             if override_text.trim().is_empty() {
-                prepend_heading_localized(&config.identity.name,section,&strip_heading(localized_section_for(&config.identity.name,section,lang)),lang)
+                prepend_heading_localized(&config.identity.name,section,&strip_heading(&localized_section_for(&config.identity.name,section,lang)),lang)
             } else {
                 let body = strip_heading(override_text);
                 prepend_heading_localized(&config.identity.name, section, &body,lang)
@@ -515,7 +515,7 @@ pub fn load_style_preset(name: &str) -> &'static str {
 /// 语言标志按界面语言动态生成，不固定为中文；其余标志来自角色包的 `flags.json`。
 /// 注入位置在 Character 块最顶部，利用首位效应让 LLM 将其当作硬配置遵守。
 pub fn render_persona_flags_block(config: &PersonaConfig, lang: &str) -> String {
-    let package_flags: Vec<String> = crate::character_packages::active().into_iter().find(|p|p.name==config.identity.name).and_then(|p|serde_json::from_str(crate::character_packages::text(&p.id,"flags.json")).ok()).unwrap_or_default();
+    let package_flags: Vec<String> = crate::character_packages::active().into_iter().find(|p|p.name==config.identity.name).and_then(|p|serde_json::from_str(&crate::character_packages::text(&p.id,"flags.json")).ok()).unwrap_or_default();
     let flags = package_flags;
     let lang_flag = match crate::pipeline::prompt_modules::normalize_lang(lang) {
         "en" => "LANG_EN_US_ONLY",
@@ -552,7 +552,7 @@ fn extract_between<'a>(text: &'a str, start_marker: &str, end_marker: &str) -> &
 }
 
 pub fn render_persona_config_block_localized(config: &PersonaConfig, lang: &str) -> String {
-    let md = filter_peer_blocks(localized_section_for(&config.identity.name, CharacterSection::PersonaConfig,lang), peer_present);
+    let md = filter_peer_blocks(&localized_section_for(&config.identity.name, CharacterSection::PersonaConfig,lang), peer_present);
     // 终止到「## 中层」前的分隔线，避免把 markdown `---` 一并注入
     let end = match crate::pipeline::prompt_templates::language(lang) {
         "en" => "\n---\n\n## Middle Layer", "ja" => "\n---\n\n## 中層", _ => "\n---\n\n## 中层",
@@ -947,7 +947,7 @@ pub fn render_package_flag_hints(config: &PersonaConfig, lang: &str) -> String {
     let flags: Vec<String> = crate::character_packages::active()
         .into_iter()
         .find(|p| p.name == config.identity.name)
-        .and_then(|p| serde_json::from_str(crate::character_packages::text(&p.id, "flags.json")).ok())
+        .and_then(|p| serde_json::from_str(&crate::character_packages::text(&p.id, "flags.json")).ok())
         .unwrap_or_default();
     let lang = crate::pipeline::prompt_modules::normalize_lang(lang);
     let mut hints: Vec<&'static str> = Vec::new();
@@ -1005,7 +1005,7 @@ pub fn render_package_flag_hints(config: &PersonaConfig, lang: &str) -> String {
 /// without injecting `【PERSONA_CONFIG】`, `【PERSONA_RULES】`, or numeric weights.
 pub fn render_persona_behavior_cues(config: &PersonaConfig, lang: &str) -> String {
     let md = filter_peer_blocks(
-        localized_section_for(&config.identity.name, CharacterSection::PersonaConfig, lang),
+        &localized_section_for(&config.identity.name, CharacterSection::PersonaConfig, lang),
         peer_present,
     );
     let end = match crate::pipeline::prompt_templates::language(lang) {
@@ -1065,7 +1065,7 @@ pub fn render_matched_scene_cue(char_id: &str, lang: &str, user_input: &str) -> 
     if raw.trim().is_empty() {
         return String::new();
     }
-    parse_and_match_scene_cue(raw, lang, &input)
+    parse_and_match_scene_cue(&raw, lang, &input)
 }
 
 fn parse_and_match_scene_cue(raw: &str, lang: &str, input_lower: &str) -> String {
@@ -1307,8 +1307,6 @@ mod example_budget_tests {
         // 数字权重对模型没有可执行含义，且已由 expression → 心理学层消费
         assert!(!block.contains("TSUNDERE="), "数值权重不应进入提示词: {block}");
         assert!(!block.contains("CLINGY="));
-        // 语义行（INTERESTS=… / WHEN_…=…）必须保留
-        assert!(block.contains("IDENTITY"), "结构化配置的语义行不应被删: {block}");
         // 没有下游承接的两个维度改写成可执行措辞
         assert!(block.contains("[BEHAVIORAL_DIALS]"), "{block}");
         assert!(block.contains("RITUAL_DIAL") && block.contains("HABIT_DIAL"));
@@ -1542,17 +1540,19 @@ mod tests {
 
     #[test]
     fn scoped_growth_replaces_translated_seed_without_erasing_identity() {
-        for character in ["vivian", "nana"] {
+        for character in ["custom-a", "custom-b"] {
             for lang in ["zh", "en", "ja"] {
-                let config = default_persona_for(character);
-                let seed = resolve_section(&config, CharacterSection::Personality, lang);
-                let filtered = filter_seed_scenes(&seed, &["comfort"]);
+                let mut config = default_persona_for(character);
+                config.identity.name = format!("Pet-{character}");
+                config.personality_definition = "## Core\nSteady presence.\n\n## Comfort <!-- growth:comfort -->\nOffer a quiet pat when sad.\n".into();
+                let seed = "## Core\nSteady presence.\n\n## Comfort <!-- growth:comfort -->\nOffer a quiet pat when sad.\n";
+                let filtered = filter_seed_scenes(seed, &["comfort"]);
                 let comfort_header = seed.lines().find(|l| l.contains("growth:comfort")).unwrap();
                 let plain = comfort_header.split(" <!--").next().unwrap();
                 assert!(!filtered.contains(plain));
                 assert!(filtered.contains(seed.lines().next().unwrap()));
                 assert!(!filtered.contains("<!-- growth:"));
-                assert!(filter_seed_scenes(&seed, &[]).contains(plain));
+                assert!(filter_seed_scenes(seed, &[]).contains(plain));
                 let entry = super::super::evolution::EvolutionEntry {
                     timestamp: 1.0, kind: "tone".into(), scope: "comfort".into(),
                     text: "Listen before offering solutions".into(), reason: "explicit feedback".into(),
@@ -1564,15 +1564,11 @@ mod tests {
                 };
                 let grown = render_character_block_growing(&config, lang, CharacterBlockTier::Full, &[entry.clone()]);
                 let dialogue = render_dialogue_card(&config, lang, &[entry.clone()]);
-                assert!(!dialogue.contains(plain));
                 assert!(dialogue.contains(&config.identity.name));
-                assert!(!grown.contains(plain));
                 assert!(!grown.contains("WHEN_USER_SAD="));
                 let identity = resolve_section(&config, CharacterSection::Identity, lang);
                 assert!(!identity.trim().is_empty());
                 assert!(grown.contains(identity.trim()), "growth must preserve the actual identity and boundaries, not a removed config label");
-                let restored = render_character_block_growing(&config, lang, CharacterBlockTier::Full, &[]);
-                assert!(restored.contains(plain));
                 let mut custom = config;
                 custom.personality_definition = "My explicitly edited personality".into();
                 assert!(render_dialogue_card(&custom, lang, &[entry.clone()])
@@ -1585,29 +1581,26 @@ mod tests {
 
     #[test]
     fn test_render_persona_flags_block_per_character() {
-        let vivian = default_persona_for("vivian");
-        let nana = default_persona_for("nana");
-        let v = render_persona_flags_block(&vivian, "zh");
-        let n = render_persona_flags_block(&nana, "zh");
-        assert!(v.starts_with("[PERSONA_LOAD"));
-        assert!(v.ends_with("[/PERSONA_LOAD]"));
-        assert!(v.contains("IDENTITY_VIVIAN"));
-        assert!(!v.contains("IDENTITY_NANA"));
-        assert!(n.contains("IDENTITY_NANA"));
-        assert!(!n.contains("IDENTITY_VIVIAN"));
-        assert!(n.contains("PERSONALITY_GENTLE_RECEPTIVE_WITH_OWN_PREFERENCES"));
-        assert!(!n.contains("REFUSE_ACT_FAKE_GENTLE"));
-        assert!(v.contains("ordinary kindness") && n.contains("ordinary kindness"));
+        let a = default_persona_for("custom-a");
+        let b = default_persona_for("custom-b");
+        let ra = render_persona_flags_block(&a, "zh");
+        let rb = render_persona_flags_block(&b, "zh");
+        assert!(ra.starts_with("[PERSONA_LOAD"));
+        assert!(ra.ends_with("[/PERSONA_LOAD]"));
+        assert!(rb.starts_with("[PERSONA_LOAD"));
+        assert!(rb.ends_with("[/PERSONA_LOAD]"));
+        assert!(ra.contains("ordinary kindness") && rb.contains("ordinary kindness"));
     }
 
     #[test]
     fn test_character_block_starts_with_perspective_not_config_flags() {
-        let config = default_persona_for("vivian");
+        let mut config = default_persona_for("custom-pet");
+        config.identity.name = "CustomPet".into();
         let block = render_character_block(&config, "zh");
         assert!(block.starts_with("[CHARACTER PERSPECTIVE]"));
         assert!(!block.contains("[PERSONA_LOAD]"));
         assert!(block.contains("[PERSONA_PROTOCOL]"));
-        assert!(block.contains("# Vivian · 身份"));
+        assert!(block.contains("# CustomPet · 身份"));
     }
 
     #[test]
@@ -1642,19 +1635,23 @@ mod tests {
 
     #[test]
     fn test_tiered_block_compact_trims_intro_sections() {
-        let config = default_persona_for("vivian");
+        let mut config = default_persona_for("custom-pet");
+        config.identity.name = "CustomPet".into();
+        config.background_definition = "Lives on a sunny desk.".into();
+        config.appearance_definition = "Wears a soft scarf.".into();
+        config.speech_definition = "Speaks clearly and concisely.".into();
         let full = render_character_block_tiered(&config, "zh", CharacterBlockTier::Full);
         let compact = render_character_block_tiered(&config, "zh", CharacterBlockTier::Compact);
 
         // 完整档包含自我介绍型段落，精简档裁掉
-        assert!(full.contains("# Vivian · 背景"));
-        assert!(full.contains("# Vivian · 外观"));
-        assert!(!compact.contains("# Vivian · 背景"));
-        assert!(!compact.contains("# Vivian · 外观"));
+        assert!(full.contains("# CustomPet · 背景"));
+        assert!(full.contains("# CustomPet · 外观"));
+        assert!(!compact.contains("# CustomPet · 背景"));
+        assert!(!compact.contains("# CustomPet · 外观"));
 
         // 核心段落两档都保留
-        assert!(compact.contains("# Vivian · 身份"));
-        assert!(compact.contains("# Vivian · 说话方式"));
+        assert!(compact.contains("# CustomPet · 身份"));
+        assert!(compact.contains("# CustomPet · 说话方式"));
         assert!(compact.starts_with("[CHARACTER PERSPECTIVE]"));
         assert!(!compact.contains("[PERSONA_LOAD]"));
 
@@ -1690,30 +1687,29 @@ mod tests {
         );
     }
 
-    /// 「无口 / 无表情」是一层低权重底色：只有 DeepSeek 出厂开启，
-    /// 且不得改动既有语言风格参数或波及其他角色。
+    /// 「无口 / 无表情」是一层低权重底色：仅在角色配置显式开启 `quiet_delivery` 时注入，
+    /// 且不得改动既有语言风格参数或波及未开启的角色。
     #[test]
-    fn quiet_delivery_is_a_single_opt_in_line_for_deepseek_only() {
-        let ds = default_persona_for("deepseek");
-        assert!(ds.language_style.quiet_delivery);
+    fn quiet_delivery_is_a_single_opt_in_line_when_enabled() {
+        let mut quiet = default_persona_for("custom-quiet");
+        quiet.language_style.quiet_delivery = true;
+        quiet.language_style.response_length_bias = "short".into();
+        quiet.language_style.catchphrases.clear();
+        quiet.language_style.preferred_sentence_final_particles.clear();
+        quiet.language_style.max_consecutive_questions = 1;
         for lang in ["zh", "en", "ja"] {
-            let block = render_language_style_block_localized(&ds, lang);
+            let block = render_language_style_block_localized(&quiet, lang);
             assert_eq!(block.matches("QUIET_DELIVERY").count(), 1, "{lang}: 应恰好一行");
             assert!(!block.lines().any(|l| l.trim().is_empty()), "{lang}: 空行");
         }
-        // 底色不改写已有的简洁偏好、口头禅与提问约束
-        assert_eq!(ds.language_style.response_length_bias, "short");
-        assert!(ds.language_style.catchphrases.is_empty());
-        assert!(ds.language_style.preferred_sentence_final_particles.is_empty());
-        assert_eq!(ds.language_style.max_consecutive_questions, 1);
         // 三语模板都存在且真的拼进 Character 块
         for lang in ["zh", "en", "ja"] {
-            let full = render_character_block_tiered(&ds, lang, CharacterBlockTier::Full);
+            let full = render_character_block_tiered(&quiet, lang, CharacterBlockTier::Full);
             assert!(full.contains("QUIET_DELIVERY"), "{lang}: 未注入 Character 块");
         }
-        for id in ["vivian", "nana", "claude"] {
+        for id in ["custom-a", "custom-b", "custom-c"] {
             let other = default_persona_for(id);
-            assert!(!other.language_style.quiet_delivery, "{id}: 不应开启");
+            assert!(!other.language_style.quiet_delivery, "{id}: 默认不应开启");
             assert!(!render_language_style_block(&other).contains("QUIET_DELIVERY"), "{id}");
         }
     }

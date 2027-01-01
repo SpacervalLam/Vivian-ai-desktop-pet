@@ -263,14 +263,17 @@ impl MemoryRetrievalStrategy for AutoStrategy {
         if ctx.prepared_arms.is_some() || ctx.entries.len() >= 3 {
             let qemb = ctx.embed_query(query);
             let candidate_k = limit.saturating_mul(4).max(20);
+            // 保留更宽的重排候选池，让五因子重排与时间衰减在截断到 limit 之前生效
+            let rerank_pool = limit.saturating_mul(2).max(24).min(candidate_k);
             let hits = hybrid_search_with_arms(
                 ctx.entries, query, qemb.as_deref(), Some(ctx.vector_store), ctx.graph,
-                candidate_k, limit, ctx.prepared_arms,
+                candidate_k, rerank_pool, ctx.prepared_arms,
             );
             if !hits.is_empty() {
                 let attached = attach_items_with_weights(hits, ctx.entries, ctx.effective_weights(), query);
                 let mut items: Vec<MemoryItem> = attached.into_iter().map(|h| h.item).collect();
                 apply_temporal_decay(&mut items);
+                items.truncate(limit);
                 return items;
             }
             return search_keyword_impl(ctx.entries, query, limit);

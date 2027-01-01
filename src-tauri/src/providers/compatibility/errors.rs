@@ -146,6 +146,9 @@ pub(crate) fn classify(error: &VivianError) -> Option<Rejection> {
         | "responseschema"
         | "response_schema"
         | "generationconfig.responseschema"
+        | "responsejsonschema"
+        | "response_json_schema"
+        | "generationconfig.responsejsonschema"
         | "structured_output" => Schema,
         "response_format" | "text.format" | "json_object" | "responsemimetype" => Format,
         _ => return None,

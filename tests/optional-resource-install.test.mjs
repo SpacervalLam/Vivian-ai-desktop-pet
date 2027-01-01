@@ -1,3 +1,4 @@
+// @test-requires assets
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, writeFile, access } from 'node:fs/promises';
 import { resolve, join } from 'node:path';

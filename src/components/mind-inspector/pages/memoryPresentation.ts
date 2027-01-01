@@ -1,6 +1,45 @@
 import { CHARACTER_IDS, characterName, isCharacterId, type CharacterId } from '../../../characters.js';
 import { recordText } from '../../../i18n/records.js';
 
+const SPEAKER_PREFIX_RE = /^\[[^\]\r\n]{1,40}\s+says?\s+to\s+[^\]\r\n]{1,40}\]\s*/i;
+const INTERNAL_CONTEXT_PREFIX_RE = /^[（(]\s*你从忙碌状态下被用户呼唤\s*[）)]\s*/;
+const MEMORY_ANCHOR_MARKERS = [
+  '[近期你们的话题]',
+  '[请基于上述记忆自然地回应]',
+  '[Current conversation thread:',
+  '[交接上下文：',
+  '[共同观察]',
+  '[Peer exchange]',
+  '[Natural closing]',
+  '[Conversation rhythm]',
+];
+
+/** 剥离仅用于模型上下文的说话者路由前缀、忙碌呼唤提示和尾部记忆锚点，不展示在记忆页。 */
+export function cleanMemoryDisplayText(text: string): string {
+  if (!text) return '';
+  let result = text.trimStart();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const withoutSpeaker = result.replace(SPEAKER_PREFIX_RE, '');
+    if (withoutSpeaker !== result) {
+      result = withoutSpeaker;
+      changed = true;
+    }
+    const withoutContext = result.replace(INTERNAL_CONTEXT_PREFIX_RE, '');
+    if (withoutContext !== result) {
+      result = withoutContext;
+      changed = true;
+    }
+  }
+  let end = result.length;
+  for (const marker of MEMORY_ANCHOR_MARKERS) {
+    const pos = result.indexOf(marker);
+    if (pos >= 0 && pos < end) end = pos;
+  }
+  return result.slice(0, end).trim();
+}
+
 export type MemoryRecord = {
   id: string;
   content: string;
@@ -85,14 +124,103 @@ export const ongoingLabel = (value: string, language = 'zh'): string => {
 };
 export const ongoingSearchText = (item: MemoryRecord): string => {
   const task = ongoingTaskOf(item);
-  return task ? [task.title, task.goal, task.trigger,
-    ...task.entries.flatMap(entry => [entry.label, entry.detail, entry.evidence.quote])].join(' ') : '';
+  return task ? [cleanMemoryDisplayText(task.title), cleanMemoryDisplayText(task.goal), cleanMemoryDisplayText(task.trigger),
+    ...task.entries.flatMap(entry => [entry.label, cleanMemoryDisplayText(entry.detail), cleanMemoryDisplayText(entry.evidence.quote)])].join(' ') : '';
+};
+
+export type WorkRecordView = {
+  session_id: string;
+  title: string;
+  objective: string;
+  status: 'completed' | 'dropped' | 'partial' | 'blocked' | 'canceled' | 'running';
+  working_directory?: string;
+  turns?: number;
+  auto_turns?: number;
+  deliverables: string[];
+  milestones: string[];
+  review_notes: string[];
+  lessons: string[];
+  summary: string;
+  remaining_work: string[];
+  verified_count?: number;
+  updated_at: number;
+};
+
+const WORK_RECORD_STATUSES = new Set(['completed', 'dropped', 'partial', 'blocked', 'canceled', 'running']);
+
+export const workRecordOf = (item: MemoryRecord): WorkRecordView | undefined => {
+  if (item.metadata?.record_kind !== 'work_record') return undefined;
+  const raw = item.metadata?.work_record as Record<string, unknown> | undefined;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const status = typeof raw.status === 'string' && WORK_RECORD_STATUSES.has(raw.status)
+    ? (raw.status as WorkRecordView['status'])
+    : undefined;
+  if (!title || !status) return undefined;
+  const toStrings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && !!entry.trim()) : [];
+  return {
+    session_id: typeof raw.session_id === 'string' ? raw.session_id : String(item.metadata?.session_id ?? ''),
+    title,
+    objective: typeof raw.objective === 'string' ? raw.objective : '',
+    status,
+    working_directory: typeof raw.working_directory === 'string' ? raw.working_directory : undefined,
+    turns: typeof raw.turns === 'number' ? raw.turns : undefined,
+    auto_turns: typeof raw.auto_turns === 'number' ? raw.auto_turns : undefined,
+    deliverables: toStrings(raw.deliverables),
+    milestones: toStrings(raw.milestones),
+    review_notes: toStrings(raw.review_notes),
+    lessons: toStrings(raw.lessons),
+    summary: typeof raw.summary === 'string' ? raw.summary : '',
+    remaining_work: toStrings(raw.remaining_work),
+    verified_count: typeof raw.verified_count === 'number' ? raw.verified_count : undefined,
+    updated_at: typeof raw.updated_at === 'number' ? raw.updated_at : item.created_at,
+  };
+};
+
+export const isVisibleWorkRecord = (item: MemoryRecord): boolean => !!workRecordOf(item)
+  && !item.consolidated && !['system_seed', 'environment_preset', 'quiet_control'].includes(String(item.metadata?.source ?? ''));
+
+export const workRecordLabel = (value: string, language = 'zh'): string => {
+  const labels: Record<string, [string, string, string]> = {
+    work_record: ['工作记录', 'Work record', '作業記録'],
+    completed: ['已完成', 'Completed', '完了'],
+    dropped: ['无需改动', 'No change needed', '変更不要'],
+    partial: ['部分完成', 'Partial', '一部完了'],
+    blocked: ['待处理', 'Blocked', '保留中'],
+    canceled: ['已取消', 'Canceled', 'キャンセル'],
+    running: ['进行中', 'Running', '進行中'],
+    process: ['过程与产物', 'Process & deliverables', '経過と成果物'],
+    objective: ['目标', 'Objective', '目標'],
+    deliverables: ['产物', 'Deliverables', '成果物'],
+    milestones: ['执行过程', 'Milestones', '実行経過'],
+    review_notes: ['验收记录', 'Review history', '検収履歴'],
+    lessons: ['工作经验', 'Lessons learned', '作業の教訓'],
+    remaining: ['待继续', 'Remaining', '残課題'],
+    verified: ['已核验', 'Verified', '検証済み'],
+  };
+  return labels[value]?.[language.startsWith('en') ? 1 : language.startsWith('ja') ? 2 : 0] ?? value;
+};
+
+export const workRecordSearchText = (item: MemoryRecord): string => {
+  const record = workRecordOf(item);
+  return record ? [
+    cleanMemoryDisplayText(record.title),
+    cleanMemoryDisplayText(record.objective),
+    cleanMemoryDisplayText(record.summary),
+    record.session_id,
+    ...record.deliverables,
+    ...record.milestones.map(cleanMemoryDisplayText),
+    ...record.review_notes.map(cleanMemoryDisplayText),
+    ...record.lessons.map(cleanMemoryDisplayText),
+    ...record.remaining_work.map(cleanMemoryDisplayText),
+  ].join(' ') : '';
 };
 /** 识图结果是「对这一张图的观察」，不是关于用户的事实：无论落在哪层都不进事实卡。 */
 const isImageObservation = (item: MemoryRecord): boolean => item.metadata?.kind === 'image';
 export const isVisibleMemoryFact = (item: MemoryRecord): boolean =>
   !['system_seed', 'environment_preset'].includes(String(item.metadata?.source ?? ''))
-  && !!item.content.trim() && !item.consolidated && !isImageObservation(item)
+  && !!cleanMemoryDisplayText(item.content) && !item.consolidated && !isImageObservation(item)
   && !['subjective', 'observation', 'internal'].includes(String(item.metadata?.record_kind ?? ''))
   && isMemoryFact(item);
 
@@ -118,14 +246,23 @@ export const sharedEventTimeline = (items: MemoryRecord[], records: Conversation
           || typeof event.source_quote !== 'string' || !event.source_quote.trim()
           || !['planned', 'started', 'progressed', 'completed', 'cancelled'].includes(event.phase)) continue;
         const source = originals.get(event.source_message_id);
-        if (!source || source.turn.speaker !== 'user' || !source.turn.text.includes(event.source_quote)) continue;
+        const cleanQuote = cleanMemoryDisplayText(event.source_quote);
+        if (!source || source.turn.speaker !== 'user' || !cleanQuote
+          || (!source.turn.text.includes(event.source_quote) && !cleanMemoryDisplayText(source.turn.text).includes(cleanQuote))) continue;
         let group = groups.get(event.id);
         if (!group) {
-          group = { id: event.id, title: event.title, progress: [], conversationIds: [], time: 0, searchText: '' };
+          group = { id: event.id, title: cleanMemoryDisplayText(event.title), progress: [], conversationIds: [], time: 0, searchText: '' };
           groups.set(event.id, group);
         }
         if (group.progress.some((p) => p.source_message_id === event.source_message_id)) continue;
-        group.progress.push({ ...event, recorded_at: source.turn.timestamp, conversationId: source.conversationId });
+        group.progress.push({
+          ...event,
+          title: cleanMemoryDisplayText(event.title),
+          detail: cleanMemoryDisplayText(event.detail),
+          source_quote: cleanQuote,
+          recorded_at: source.turn.timestamp,
+          conversationId: source.conversationId,
+        });
       }
     }
   }
@@ -149,7 +286,7 @@ export function conversationTitle(record: ConversationRecord, character: Charact
   const originalNames = others.map(name => name === 'user' ? '你' : characterName(name));
   // Only the server-generated default is localized; custom titles remain original.
   const room = isRoomConversation(record);
-  if (record.title !== `与${originalNames.join('、')}的对话` && !(room && ['房间闲聊', '多人闲聊'].includes(record.title))) return record.title;
+  if (record.title !== `与${originalNames.join('、')}的对话` && !(room && ['房间闲聊', '多人闲聊'].includes(record.title))) return cleanMemoryDisplayText(record.title);
   if (room) return recordText(record.participants.length > 2 ? 'gatheringConversation' : 'roomConversation', language);
   if (record.channels.length > 0 && record.channels.every(channel => channel.startsWith('wechat'))) {
     return recordText(record.channels.some(channel => channel.startsWith('wechat_group')) ? 'gatheringConversation' : 'wechatConversation', language);
@@ -163,7 +300,7 @@ const turnImage = (turn: ConversationRecord['turns'][number]): MemoryImage | und
   return { path: turn.image_path, description: description || undefined };
 };
 const turnText = (turn: ConversationRecord['turns'][number]): string =>
-  turn.visual_description?.trim() || turn.text;
+  cleanMemoryDisplayText(turn.visual_description?.trim() || turn.text);
 
 export const conversationThreads = (records: ConversationRecord[], character: Character, language = 'zh-CN'): RecentThread[] => records.map((record) => {
   const title = conversationTitle(record, character, language);
@@ -173,7 +310,7 @@ export const conversationThreads = (records: ConversationRecord[], character: Ch
     turns: record.turns.map(turn => ({ id: turn.id, speaker: speakerName(turn.speaker, character),
       audience: turn.channel === 'cross_character' && !isPublicTurn(turn) ? speakerName(turn.listener, character) : undefined,
       text: turnText(turn), timestamp: turn.timestamp, sticker: turn.sticker, image: turnImage(turn) })),
-    items: [], searchText: [title, record.title, ...participants, ...record.turns.map(turnText)].join(' '),
+    items: [], searchText: [title, cleanMemoryDisplayText(record.title), ...participants, ...record.turns.map(turnText)].join(' '),
   };
 }).sort((a, b) => b.time - a.time);
 

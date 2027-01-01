@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import './PluginsPanel.css';
 import PluginInstallPanel from './PluginInstallPanel';
+import PluginSuggestionsPanel from './PluginSuggestionsPanel';
 import OptionalResourceSettings from '../settings/OptionalResourceSettings';
 import SkillsManager, { type SkillEntry } from './SkillsManager';
 
@@ -28,7 +29,7 @@ interface PluginEntry {
 }
 
 /** 内置插件（播种体系所有，禁删；改内置的正确方式是复制为新插件） */
-const BUILTIN_PLUGIN_NAMES = ['llm-providers', 'plugin-authoring', '3d-apartment'];
+const BUILTIN_PLUGIN_NAMES = ['llm-providers', 'plugin-authoring'];
 
 /** 插件运行时诊断（对齐后端 commands::plugins::plugin_diagnostics） */
 interface PluginDiagnostics {
@@ -63,6 +64,7 @@ const PluginsPanel: React.FC = () => {
   const zh = i18n.language.startsWith('zh');
   const ja = i18n.language.startsWith('ja');
   const kindLabels: Record<string, string> = zh ? {executable:'可执行扩展', data:'配置数据包', guidance:'使用指导包', mixed:'可执行扩展 · 附带指导'} : ja ? {executable:'実行機能',data:'設定データ',guidance:'利用ガイド',mixed:'実行機能・ガイド付き'} : {executable:'Executable extension',data:'Configuration data',guidance:'Usage guidance',mixed:'Executable extension with guidance'};
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [plugins, setPlugins] = useState<PluginEntry[] | null>(null);
   const [skills, setSkills] = useState<SkillEntry[] | null>(null);
   const [diag, setDiag] = useState<PluginDiagnostics | null>(null);
@@ -322,7 +324,7 @@ const PluginsPanel: React.FC = () => {
                     {t('config.plugins.trust')}
                   </button>
                 )}
-                {p.name !== '3d-apartment' && <button
+                <button
                   disabled={busy || !p.enabled || p.trust !== 'trusted'}
                   onClick={() => onReload(p.key)}
                   style={{
@@ -336,7 +338,7 @@ const PluginsPanel: React.FC = () => {
                   }}
                 >
                   {t('config.plugins.reload')}
-                </button>}
+                </button>
                 {!BUILTIN_PLUGIN_NAMES.includes(p.name) && (
                   <button
                     disabled={busy}
@@ -386,6 +388,12 @@ const PluginsPanel: React.FC = () => {
       <OptionalResourceSettings scope="published" />
       </div>
       <PluginInstallPanel onInstalled={refresh} />
+      <details onToggle={event => setSuggestionsOpen(event.currentTarget.open)}>
+        <summary className="plugins-section-title" style={{ ...sectionTitle, cursor: 'pointer' }}>
+          {zh ? '能力发现与插件建议' : ja ? '機能の検索とプラグインの提案' : 'Capability discovery and plugin suggestions'}
+        </summary>
+        {suggestionsOpen && <PluginSuggestionsPanel onInstalled={refresh} />}
+      </details>
 
       <div className="plugins-section-title" style={sectionTitle}>{t('config.plugins.section_diag')}</div>
       <div

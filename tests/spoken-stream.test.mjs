@@ -8,7 +8,15 @@ const bundle = await build({ entryPoints: ['src/controllers/ChatController.ts'],
     b.onResolve({ filter: /@tauri-apps\/api|useAppStore|BubbleController|TtsStreamQueue|characterContext|\/i18n$|companionLatency/ }, args => ({ path: args.path, namespace: 'fixture' }));
     b.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents:
       path.includes('/core') ? `export const invoke=async(name,args)=>{globalThis.__speech.calls.push({name,args});return [{reply:'reply'}]};` :
-      path.includes('/event') ? `export const emit=async()=>{},listen=async(name,callback)=>{globalThis.__speech.events[name]=callback;return()=>{}};` :
+      path.includes('/event') ? `export const emit=async()=>{},listen=async(name,callback)=>{
+        const state = globalThis.__speech;
+        state.events[name]=callback;
+        if (state.delay) await state.delay;
+        return () => {
+          state.released++;
+          if (state.events[name]===callback) delete state.events[name];
+        };
+      };` :
       path.includes('BubbleController') ? `export const BubbleController=new Proxy({}, {get:(_,name)=>(...args)=>{globalThis.__speech.bubbles.push({name,args});return()=>{}}});` :
       path.includes('TtsStreamQueue') ? `export const TtsStreamQueue=new Proxy({}, {get:(_,name)=>name==='isEnabled'?()=>false:()=>{}});` :
       path.includes('useAppStore') ? `export const useAppStore={getState:()=>({setLastUserEmotion:()=>{}})};` :
@@ -21,7 +29,24 @@ const { ChatController } = await import(`data:text/javascript;base64,${Buffer.fr
 const fixture = globalThis.__speech;
 const event = async (name, payload) => fixture.events[name]({ payload });
 try {
+  let resolve;
+  fixture.released = 0;
+  fixture.delay = new Promise(done => { resolve = done; });
+  const first = ChatController.init();
+  const stale = fixture.events['chat:start'];
+  const firstCount = Object.keys(fixture.events).length;
+  assert(firstCount >= 9);
+  ChatController.cleanup();
+  fixture.delay = null;
   await ChatController.init();
+  const current = fixture.events['chat:start'];
+  resolve();
+  await first;
+  assert.equal(fixture.released, firstCount);
+  assert.equal(fixture.events['chat:start'], current, 'old initialization cannot dispose the replacement');
+  await stale({ payload: { source: 'spoken', stream_id: 'old', character_id: 'nana', channel: 'broadcast' } });
+  assert(!ChatController.isStreaming);
+
   ChatController.setHandlers({ onThinkingStarted: id => fixture.thinking.push(id), onResponseReceived: response => fixture.completed.push(response.text) });
   await ChatController.sendMessage('hello', 'vivian', 'direct');
   assert.deepEqual(fixture.calls, [{ name: 'send_spoken_message', args: { message: 'hello', fileMetadata: undefined } }]);
@@ -42,5 +67,6 @@ try {
   console.log('Public speech streams: one dispatch, character routing, final-only bubbles and silence settlement passed.');
 } finally {
   ChatController.cleanup();
+  assert.equal(Object.keys(fixture.events).length, 0);
   delete globalThis.__speech;
 }

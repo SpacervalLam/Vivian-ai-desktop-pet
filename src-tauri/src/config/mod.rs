@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod manager;
+pub mod moss_live;
 pub mod personalization;
 pub mod transfer;
 pub(crate) mod secret_store;

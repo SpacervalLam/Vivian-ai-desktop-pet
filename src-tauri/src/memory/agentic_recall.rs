@@ -211,11 +211,7 @@ fn merge_and_filter(batches: Vec<Vec<MemoryItem>>, char_id: &str) -> Vec<MemoryI
             if !kinds::recallable(&item) || !provenance::visible_to(&item.metadata, char_id) {
                 continue;
             }
-            if matches!(
-                item.metadata.get("source").and_then(|v| v.as_str()),
-                Some("system_seed" | "environment_preset")
-            ) || item.id.starts_with("seed_")
-            {
+            if provenance::authored_context(&item.id, &item.metadata) {
                 continue;
             }
             if !batch_ids.insert(item.id.clone()) { continue; }
@@ -298,12 +294,16 @@ mod tests {
         hidden.metadata = serde_json::json!({"known_by":["vivian"],"listener":"all","record_kind":"fact"});
         let mut seed = MemoryItem::new("种子人设".into(), Granularity::Turn, 1.0);
         seed.metadata = serde_json::json!({"source":"system_seed","record_kind":"fact"});
+        let mut orientation = MemoryItem::new("刚来桌面时我试过桌面的小工具".into(), Granularity::Turn, 0.7);
+        orientation.metadata = serde_json::json!({"source":"system_seed","seed_kind":"orientation",
+            "fictional_backstory":false,"record_kind":"fact","known_by":["nana"]});
         let mut duplicate = visible.clone();
         duplicate.id = "duplicate".into();
 
-        let merged = merge_and_filter(vec![vec![visible.clone()], vec![hidden, seed, duplicate]], "nana");
-        assert_eq!(merged.len(), 1);
+        let merged = merge_and_filter(vec![vec![visible.clone()], vec![hidden, seed, duplicate, orientation.clone()]], "nana");
+        assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].id, visible.id);
+        assert!(merged.iter().any(|m| m.id == orientation.id));
     }
 
     #[test]

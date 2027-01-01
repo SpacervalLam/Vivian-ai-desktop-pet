@@ -1,9 +1,9 @@
+import { packageIds } from './helpers/character-asset-path.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const FIVE_PACKS = ['vivian', 'nana', 'chatgpt', 'claude', 'deepseek'];
-const ALL_PACKS = [...FIVE_PACKS, 'grok'];
+const ALL_PACKS = packageIds();
 const PEER_PATTERNS = {
   vivian: /\bvivian\b|薇薇安|ヴィヴィアン/i,
   nana: /\bnana\b|娜娜|ナナ/i,
@@ -76,7 +76,7 @@ async function walkFiles(dir) {
 }
 
 // 1. Zero atlas images anywhere in character-packs or runtime/packaging code.
-for (const pack of FIVE_PACKS) {
+for (const pack of ALL_PACKS) {
   const chibiDir = path.join('character-packs', pack, 'assets', 'chibi');
   const chibiFiles = await fs.readdir(chibiDir);
   assert.deepEqual(
@@ -89,6 +89,11 @@ for (const pack of FIVE_PACKS) {
     `${pack} must provide idle-animated or idle-sheet without atlas`,
   );
   const manifest = JSON.parse(await fs.readFile(path.join('character-packs', pack, 'character.json'), 'utf8'));
+  for (const file of Object.keys(manifest.files ?? {})) {
+    if (file.startsWith('assets/record-art/') || file === 'prompts/example_revisions.json') {
+      assert.ok(await exists(path.join('character-packs', pack, file)), file);
+    }
+  }
   for (const field of ['files', 'anchors', 'scales']) {
     for (const key of Object.keys(manifest[field] ?? {})) {
       assert.equal(key.includes('-atlas.webp'), false, `${pack}/character.json ${field} still contains ${key}`);
@@ -114,8 +119,6 @@ for (const [file, pattern] of atlasCodeGuards) {
 
 // 2. Character assets, stickers, revisions, and chibi calibration tables are decoupled from core.
 assert.equal(await exists('public/record-art'), false, 'public/record-art must stay inside character packs');
-assert.equal(await exists('character-packs/vivian/assets/record-art/vivian-message-read-v32.webp'), true);
-assert.equal(await exists('character-packs/nana/assets/record-art/nana-train-diary-v32.webp'), true);
 
 assert.deepEqual(await fs.readdir('public/stickers'), ['catalog.json'], 'public/stickers must contain zero character stickers');
 assert.deepEqual(JSON.parse(await fs.readFile('public/stickers/catalog.json', 'utf8')), []);
@@ -140,8 +143,6 @@ for (const table of [
 }
 
 assert.equal(await exists('src-tauri/prompts/characters'), false, 'example_revisions.json should live inside character packs');
-assert.equal(await exists('character-packs/vivian/prompts/example_revisions.json'), true);
-assert.equal(await exists('character-packs/nana/prompts/example_revisions.json'), true);
 
 for (const lang of ['zh', 'en', 'ja']) {
   const presentation = JSON.parse(await fs.readFile(`src-tauri/prompts/presentation/${lang}.json`, 'utf8'));
@@ -166,8 +167,8 @@ const rustForbiddenPatterns = [
   ['src-tauri/src/tools/builtin/scheduler_tools.rs', /Vivian 会发送|Vivian sends|Vivianが/],
   ['src-tauri/src/tools/builtin/cross_character_tools.rs', /薇薇安|娜娜|"vivian"|"nana"|"deepseek"|"claude"/],
   ['src-tauri/src/persona/schemas.rs', /Do not claim to be Vivian|九尾妖狐/],
-  ['src-tauri/src/config/manager.rs', /你是Vivian|String::from\("Vivian"\)|"Vivian"\.to_string\(\)/],
-  ['src-tauri/src/config/catalog.rs', /Vivian\s*的|Nana\s*的|DeepSeek 文字快捷键|Claude 文字快捷键/],
+  ['src-tauri/src/config/manager.rs', /你是Vivian|String::from\("Vivian"\)|"Vivian"\.to_string\(\)|shortcut_(nana|deepseek|claude)/],
+  ['src-tauri/src/config/catalog.rs', /Vivian\s*的|Nana\s*的|DeepSeek 文字快捷键|Claude 文字快捷键|base\.shortcut_(nana|deepseek|claude)/],
   ['src-tauri/src/proactive/peer_social.rs', /"(vivian|nana|chatgpt|claude|deepseek)"\s*=>/],
   ['src-tauri/src/proactive/thought_trigger.rs', /"(vivian|nana|chatgpt|claude|deepseek)"\s*\|/i],
   ['src-tauri/src/pipeline/steps/prompt.rs', /"(vivian|nana|chatgpt|claude|deepseek)"\s*=>/],
@@ -201,13 +202,28 @@ const uiForbiddenPatterns = [
   ['src/components/settings/AboutTab.tsx', /resolveAvatarUrl\('vivian'\)/],
   ['src/components/mind-inspector/pages/CodeAgentPageNew.tsx', /Vivian\s*&\s*Nana/],
   ['src/i18n/records.js', /vivian|nana/i],
-  ['src/i18n/index.ts', /routing_companion_(vivian|nana|chatgpt|claude|deepseek)|field_shortcut_(nana|deepseek|claude)|char_(vivian|nana|deepseek|claude)/],
+  ...['index', 'windows', 'catalogs', 'locales/zh-CN', 'locales/en', 'locales/ja'].map(name => [
+    `src/i18n/${name}.ts`,
+    /routing_companion_(vivian|nana|chatgpt|claude|deepseek)|field_shortcut_(nana|deepseek|claude)|shortcut_(deepseek|claude)_help|partner_name_deepseek|char_(vivian|nana|deepseek|claude)|\b(vivian|nana)\s*:\s*['"](Vivian|Nana)['"]/,
+  ]),
+  ['src/chibi/petDirector.ts', /\b(vivian|nana|chatgpt|claude|deepseek)\b/i],
+  ['src-tauri/prompts/execution/spoken-assignment.en.md', ANY_FIVE_RE],
+  ['scripts/package-characters.py', /SETUP_CHARACTERS|\b(nana|chatgpt|claude|deepseek)\b|['"]vivian['"]/i],
+  ['scripts/package-small.mjs', /SETUP_(VIVIAN|NANA|CHATGPT|CLAUDE|DEEPSEEK)_ZIP/],
   ['src-tauri/src/remote/frontend/index.html', /petSlotVivian|border-vivian|characterNames=\{vivian|PET_CHARS\s*=\s*\['vivian'|Vivian\s*&amp;\s*Nana|Vivian&Nana|data-character="nana"/],
   ['src-tauri/src/remote/frontend/manifest.webmanifest', /Vivian\s*&\s*Nana|Vivian&Nana/],
   ['src-tauri/src/remote/frontend/companion-ui.css', /owner-(vivian|nana)/],
   ['src-tauri/src/remote/frontend/companion-ui.js', /owner-(vivian|nana)|===\s*'nana'|'vivian'/],
   ['src-tauri/src/remote/frontend/memory-presentation.js', /diaryVivianCaption|vivianThoughtLabel/],
 ];
+// The optional developer preview is ignored by Git. Check it when present
+// without requiring it for a fresh checkout with installed character packs.
+const preview = 'src/tauriStubPreview.tsx';
+try {
+  assert.doesNotMatch(await fs.readFile(preview, 'utf8'), /\b(vivian|nana|chatgpt|claude|deepseek)\b/i, preview);
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
 for (const [file, pattern] of uiForbiddenPatterns) {
   const src = await fs.readFile(file, 'utf8');
   assert.equal(pattern.test(src), false, `${file} still matches forbidden character UI pattern ${pattern}`);
@@ -228,7 +244,7 @@ for (const pack of ALL_PACKS) {
   for (const name of entries) {
     if (!name.endsWith('.md')) continue;
     const fullPath = path.join(promptDir, name);
-    const raw = await fs.readFile(fullPath, 'utf8');
+    const raw = (await fs.readFile(fullPath, 'utf8')).replaceAll('\r\n', '\n');
     if (name.startsWith('seed_memories')) {
       if (name.includes('.legacy.')) continue;
       const jsonText = raw.trimStart().startsWith('{')
@@ -273,4 +289,4 @@ if (await exists('dist')) {
   assert.deepEqual(distFiles.filter(f => f.includes('record-art')), [], 'dist must contain zero record-art files');
 }
 
-console.log('character-decoupling: all 5-character and atlas-free assertions passed');
+console.log('character-decoupling: package discovery and atlas-free assertions passed');

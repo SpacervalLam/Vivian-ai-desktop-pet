@@ -1,12 +1,12 @@
-//! 检索预算（Search Budget）——单次工具循环内只读检索工具的确定性上限。
+//! 检索预算（Search Budget）——单次工具循环内检索工具的确定性上限。
 //!
 //! [`DoomLoopTracker`](super::doom_loop::DoomLoopTracker) 只在「工具 + 参数 + 结果」完全
 //! 重复时命中；模型换措辞、换角度的串行检索永远不重复，能把一轮对话拖成十几次调用。
-//! 本模块按两个维度封顶：检索调用次数（`web_search` / `platform_search`）与查询条数
+//! 本模块按两个维度封顶：检索调用次数（`web_search` / `platform_search` / `image_search`）与查询条数
 //! （一次 `web_search` 可并发携带最多 4 条 `queries`）。超限的检索调用不执行，调用方
 //! 停止开新检索，用已有回执收尾。
 //!
-//! 只约束只读检索类，不动全局 `max_rounds`：换壁纸、放歌等动作类流程含确认与多步
+//! 只约束检索类，不动全局 `max_rounds`：换壁纸、放歌等动作类流程含确认与多步
 //! 操作，本来就需要更多轮。
 
 use serde_json::Value;
@@ -16,9 +16,9 @@ pub const DEFAULT_MAX_SEARCH_CALLS: u32 = 2;
 /// 单次循环内最多允许的查询条数（2 次调用 × 每次最多 4 条并发 query）。
 pub const DEFAULT_MAX_SEARCH_QUERIES: u32 = 8;
 
-/// 是否是受检索预算约束的只读检索工具。
+/// 是否是受检索预算约束的检索工具。
 pub fn is_search_tool(tool_name: &str) -> bool {
-    matches!(tool_name, "web_search" | "platform_search")
+    matches!(tool_name, "web_search" | "platform_search" | "image_search")
 }
 
 /// 单次调用消耗的查询条数。
@@ -218,6 +218,12 @@ mod tests {
         let second = budget.admit(calls(&[("web_search", json!({"queries": ["d", "e"]}))]));
         assert!(second.exceeded && second.allowed == vec![false]);
         assert_eq!(budget.used(), (1, 3));
+    }
+
+    #[test]
+    fn image_search_counts_once_per_request() {
+        assert!(is_search_tool("image_search"));
+        assert_eq!(query_count("image_search", &json!({"count": 6})), 1);
     }
 
     #[test]

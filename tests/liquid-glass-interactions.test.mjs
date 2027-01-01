@@ -43,14 +43,14 @@ try {
   const light = locator => locator.evaluate(el => Number(getComputedStyle(el, '::after').opacity));
   const galleryButton = page.getByRole('button', { name: 'Import', exact: true });
   await galleryButton.locator('span').hover();
-  assert.equal(await galleryButton.getAttribute('data-glass-hovered'), null, 'gallery controls do not use system glass');
+  assert.equal(await galleryButton.getAttribute('data-glass-hovered'), '', 'gallery controls retain glass highlights');
   assert.equal(await galleryButton.getAttribute('data-glass-pressed'), null, 'hover alone does not press a gallery button');
   await page.getByRole('button', { name: 'Disabled', exact: true }).hover();
   assert.equal(await page.getByRole('button', { name: 'Disabled', exact: true }).getAttribute('data-glass-hovered'), null);
   const library = page.getByRole('button', { name: 'Library', exact: true });
   await library.hover();
-  assert.equal(await library.getAttribute('data-glass-hovered'), null, 'app tabs stay flat');
-  assert.equal(await page.locator('.phone-gallery-tabbar').getAttribute('data-glass-hovered'), null, 'app tab bars stay flat');
+  assert.equal(await library.getAttribute('data-glass-hovered'), '', 'the hovered gallery tab lights up');
+  assert.equal(await page.locator('.phone-gallery-tabbar').getAttribute('data-glass-hovered'), null, 'the tab bar does not light up twice');
   await page.locator('#plain').hover();
   assert.equal(await page.locator('#plain').getAttribute('data-glass-hovered'), null);
   await galleryButton.dispatchEvent('pointerover', { pointerType: 'touch' });

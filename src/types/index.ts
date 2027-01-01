@@ -666,6 +666,8 @@ export interface ProactiveTickContext {
 
 /** 主动对话消息 */
 export interface ProactiveMessage {
+  /** 仅气泡随发言使用，后台会按动作词表校验。 */
+  expression?: string;
   /** 消息文本内容（对应后端 PendingMessage.content） */
   content: string;
   trigger: string;

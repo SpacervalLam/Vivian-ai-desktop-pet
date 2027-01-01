@@ -234,15 +234,22 @@ impl Belief {
         let w_other = (other.reinforcement_count as f64).max(1.0);
         self.confidence = (self.confidence * w_self + other.confidence * w_other)
             / (w_self + w_other);
-        // 数值型度量：加权平均 value
-        if self.metric.is_some() && other.metric.is_some() {
-            self.value = Some(match (self.value, other.value) {
-                (Some(v_self), Some(v_other)) => {
-                    (v_self * w_self + v_other * w_other) / (w_self + w_other)
-                }
-                (None, Some(v)) | (Some(v), None) => v,
-                (None, None) => 0.0,
-            });
+        // 数值型度量：仅当 metric 一致时才加权平均 value，绝不混合不同单位/指标
+        match (&self.metric, &other.metric) {
+            (Some(m_self), Some(m_other)) if m_self == m_other => {
+                self.value = match (self.value, other.value) {
+                    (Some(v_self), Some(v_other)) => {
+                        Some((v_self * w_self + v_other * w_other) / (w_self + w_other))
+                    }
+                    (None, Some(v)) | (Some(v), None) => Some(v),
+                    (None, None) => None,
+                };
+            }
+            (None, Some(m_other)) => {
+                self.metric = Some(m_other.clone());
+                self.value = other.value;
+            }
+            _ => {}
         }
         self.reinforcement_count += other.reinforcement_count.max(1);
         self.last_reinforced_at = now.max(self.last_reinforced_at).max(other.last_reinforced_at);
@@ -350,24 +357,52 @@ impl BeliefStore {
     /// 3. **证据兜底**：证据交集 ≥ `threshold`（下限 1，原阈值 2 使单证据信念永不合并），
     ///    且要求 `subject` 与 `category` 相同，以避免不同信念碰巧共享一条记忆被误并。
     pub fn upsert_with_merge(&mut self, draft: Belief, threshold: usize, now: i64) -> String {
-        // 1. 精确（归一化）statement 匹配
-        let draft_norm = normalize_statement(&draft.statement);
-        if !draft_norm.is_empty() {
-            if let Some(idx) = self
-                .beliefs
-                .iter()
-                .position(|b| normalize_statement(&b.statement) == draft_norm)
-            {
+        let metric_compatible = |existing: &Belief| -> bool {
+            match (&existing.metric, &draft.metric) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+        };
+
+        // 0. 同主体 + 同类别 + 同定量 metric 精确主键合并（避免不同习惯指标被证据兜底混并）
+        if let Some(ref draft_metric) = draft.metric {
+            if let Some(idx) = self.beliefs.iter().position(|b| {
+                b.status != BeliefStatus::Superseded
+                    && b.subject == draft.subject
+                    && b.category == draft.category
+                    && b.metric.as_deref() == Some(draft_metric.as_str())
+            }) {
                 self.beliefs[idx].merge_with(&draft, now);
                 return self.beliefs[idx].id.clone();
             }
         }
 
-        // 2. embedding 语义相似度匹配（取相似度最高者）
+        // 1. 精确（归一化）statement 匹配（校验未取代、同主体、metric 兼容）
+        let draft_norm = normalize_statement(&draft.statement);
+        if !draft_norm.is_empty() {
+            if let Some(idx) = self.beliefs.iter().position(|b| {
+                b.status != BeliefStatus::Superseded
+                    && b.subject == draft.subject
+                    && metric_compatible(b)
+                    && normalize_statement(&b.statement) == draft_norm
+            }) {
+                self.beliefs[idx].merge_with(&draft, now);
+                return self.beliefs[idx].id.clone();
+            }
+        }
+
+        // 2. embedding 语义相似度匹配（取相似度最高者，校验未取代、同主体、同类别、metric 兼容）
         let draft_emb = belief_embedder().embed(&draft.statement).ok();
         if let Some(de) = &draft_emb {
             let mut best: Option<(usize, f32)> = None;
             for (i, b) in self.beliefs.iter().enumerate() {
+                if b.status == BeliefStatus::Superseded
+                    || b.subject != draft.subject
+                    || b.category != draft.category
+                    || !metric_compatible(b)
+                {
+                    continue;
+                }
                 if let Ok(be) = belief_embedder().embed(&b.statement) {
                     let s = belief_cosine(de, &be);
                     if s >= BELIEF_SEMANTIC_MERGE_THRESHOLD {
@@ -383,11 +418,15 @@ impl BeliefStore {
             }
         }
 
-        // 3. 证据交集兜底（要求 subject+category 相同以抑制误并，阈值下限 1）
+        // 3. 证据交集兜底（要求未取代 + 同 subject/category + metric 兼容，禁止将不同 metric 习惯强行并成一条）
         let ev_thresh = threshold.max(1);
         let mut best_idx: Option<(usize, usize)> = None;
         for (i, existing) in self.beliefs.iter().enumerate() {
-            if existing.subject != draft.subject || existing.category != draft.category {
+            if existing.status == BeliefStatus::Superseded
+                || existing.subject != draft.subject
+                || existing.category != draft.category
+                || !metric_compatible(existing)
+            {
                 continue;
             }
             let overlap = existing.evidence_overlap(&draft);
@@ -410,14 +449,21 @@ impl BeliefStore {
     }
 
 
-    /// 按类别过滤
+    /// 按类别过滤（排除已被取代的旧信念）
     pub fn by_category(&self, cat: BeliefCategory) -> Vec<&Belief> {
-        self.beliefs.iter().filter(|b| b.category == cat).collect()
+        self.beliefs
+            .iter()
+            .filter(|b| b.category == cat && b.status != BeliefStatus::Superseded)
+            .collect()
     }
 
-    /// 取置信度 Top-N（prompt 注入用）
+    /// 取置信度 Top-N（prompt 注入用，排除已被取代的旧信念）
     pub fn top_n_by_confidence(&self, n: usize) -> Vec<&Belief> {
-        let mut v: Vec<&Belief> = self.beliefs.iter().collect();
+        let mut v: Vec<&Belief> = self
+            .beliefs
+            .iter()
+            .filter(|b| b.status != BeliefStatus::Superseded)
+            .collect();
         v.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
         v.truncate(n);
         v

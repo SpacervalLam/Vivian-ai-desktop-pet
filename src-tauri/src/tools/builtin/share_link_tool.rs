@@ -285,6 +285,13 @@ pub async fn share_link_to_wechat(
     source: &str,
     follow_up: &str,
 ) {
+    share_card(app_handle, char_id, url, title, description, source, follow_up, None).await;
+}
+
+pub(super) async fn share_card(
+    app_handle: &AppHandle, char_id: &str, url: &str, title: &str,
+    description: &str, source: &str, follow_up: &str, pictures: Option<&Value>,
+) {
     let now = chrono::Local::now().to_rfc3339();
 
     // 写入对话历史（通过 character 的 brain.dialogue.add_message_with_metadata）
@@ -320,6 +327,7 @@ pub async fn share_link_to_wechat(
                     "title": title,
                     "description": description,
                     "source": source,
+                    "pictures": pictures,
                 }
             }));
 
@@ -350,7 +358,7 @@ pub async fn share_link_to_wechat(
         }
     }
 
-    crate::commands::chat::emit_channel_activity(app_handle, char_id, "wechat");
+    crate::chat_delivery::emit_channel_activity(app_handle, char_id, "wechat");
     // 发送链接卡片事件（前端实时插入卡片）
     let _ = app_handle.emit(
         "chat:link_card",
@@ -359,6 +367,7 @@ pub async fn share_link_to_wechat(
             "title": title,
             "description": description,
             "source": source,
+            "pictures": pictures,
             "timestamp": now,
             "character_id": char_id,
             "channel": "wechat",
@@ -377,7 +386,7 @@ pub async fn share_link_to_wechat(
             title.to_string()
         };
         // 走统一出口：横幅窗口空闲时被冻结，emit 前需先解冻
-        crate::commands::window::emit_message_banner(
+        crate::webview_lifecycle::emit_message_banner(
             app_handle,
             json!({
                 "character_id": char_id,

@@ -195,22 +195,24 @@ impl PersonaProfile {
         }
     }
 
+    /// 根据当前特质计算 Needs 稳态基线（不修改自身，供饥饿感回落时作为锚点）。
+    pub fn baseline_need_set_points(&self) -> NeedSetPoints {
+        NeedSetPoints {
+            belonging: (0.40 + self.traits.sociability * 0.30).clamp(0.1, 0.85),
+            autonomy: (0.35 + self.traits.independence * 0.30).clamp(0.1, 0.85),
+            security: (0.30 + self.attachment.anxious * 0.30 - self.attachment.secure * 0.10)
+                .clamp(0.1, 0.85),
+            novelty: (0.35 + self.traits.curiosity * 0.30).clamp(0.1, 0.85),
+            expression: (0.35 + self.traits.expressiveness * 0.30).clamp(0.1, 0.85),
+        }
+    }
+
     /// 根据当前特质调制 set_points 和 recovery_rates
     ///
     /// 这在初始化后调用，也在 Persona 微调后调用以保持一致性。
     pub fn apply_trait_modulation(&mut self) {
         // Needs set points
-        // 社交性高 → 归属需求目标高
-        self.need_set_points.belonging = 0.40 + self.traits.sociability * 0.30;
-        // 独立性高 → 自主需求目标高
-        self.need_set_points.autonomy = 0.35 + self.traits.independence * 0.30;
-        // 安全型依恋高 → 安全需求目标低（已满足基线低）；焦虑型高 → 安全需求目标高
-        self.need_set_points.security =
-            0.30 + self.attachment.anxious * 0.30 - self.attachment.secure * 0.10;
-        // 好奇心高 → 新鲜需求目标高
-        self.need_set_points.novelty = 0.35 + self.traits.curiosity * 0.30;
-        // 表达欲高 → 表达需求目标高
-        self.need_set_points.expression = 0.35 + self.traits.expressiveness * 0.30;
+        self.need_set_points = self.baseline_need_set_points();
 
         // Emotion set points（默认偏中性，由特质微调）
         self.emotion_set_points.joy = 0.30 + self.traits.warmth * 0.15;

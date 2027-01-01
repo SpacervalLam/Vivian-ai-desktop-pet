@@ -20,7 +20,7 @@ const built=await build({stdin:{contents:`import React,{useState} from 'react';i
    if(command==='get_current_mood')return{valence:.4,arousal:.3,primary_emotion:'joy'};
    if(command==='get_psychology_state')return{emotion:{joy:.6},needs:{security:.7},relationship:{trust:.8}};
    return[];};export const listen=async(name,callback)=>{window.nativeListeners[name]=callback;return()=>{delete window.nativeListeners[name]}};export const emit=async()=>{};
-   export const convertFileSrc=path=>path; export const getCurrentWindow=()=>({setFocus:async()=>{},hide:async()=>{},onFocusChanged:async()=>()=>{}});`}));
+   export const convertFileSrc=path=>path; export const getCurrentWebview=()=>({setFocus:async()=>{}}); export const getCurrentWindow=()=>({setFocus:async()=>{},hide:async()=>{},onFocusChanged:async()=>()=>{}});`}));
   b.onResolve({filter:/^react-i18next$/},()=>({path:'translation',namespace:'native-translation'}));
   b.onLoad({filter:/.*/,namespace:'native-translation'},()=>({contents:`export const useTranslation=()=>({t:(key)=>key,i18n:{language:'zh-CN'}});`}));
  }}]});

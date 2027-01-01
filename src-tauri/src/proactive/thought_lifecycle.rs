@@ -216,7 +216,7 @@ impl ActiveThought {
     }
 
     /// 时间流逝更新：自然衰减 + 阶段转换
-    pub fn tick(&mut self, dt_secs: f64, user_present: bool) {
+    pub fn tick(&mut self, dt_secs: f64, now: f64, user_present: bool) {
         if matches!(self.phase, ThoughtPhase::Faded | ThoughtPhase::Expressed) {
             self.intensity = (self.intensity - NATURAL_DECAY_PER_SEC * dt_secs as f32 * 2.0).max(0.0);
             if self.intensity < 0.05 {
@@ -226,7 +226,7 @@ impl ActiveThought {
         }
 
         let dt = dt_secs as f32;
-        let since_nourished = dt_secs - (self.last_nourished_at);
+        let since_nourished = (now - self.last_nourished_at).max(0.0);
 
         if since_nourished > 60.0 {
             self.intensity = (self.intensity - NATURAL_DECAY_PER_SEC * dt).max(0.0);
@@ -358,7 +358,7 @@ impl ThoughtLifecycle {
             return;
         }
         for t in &mut self.thoughts {
-            t.tick(dt, user_present);
+            t.tick(dt, now, user_present);
         }
         self.thoughts.retain(|t| t.phase != ThoughtPhase::Faded || t.intensity > 0.03);
         self.last_tick_time = now;
@@ -484,5 +484,36 @@ mod tests {
             lifecycle.thoughts[0].trigger_kind = TriggerKind::PersonalReflection;
             assert!(lifecycle.pick_share_candidate().is_some());
         }
+    }
+
+    #[test]
+    fn unnourished_thoughts_decay_and_fade_with_unix_timestamps() {
+        let base_ts = 1_700_000_000.0;
+        let mut lifecycle = ThoughtLifecycle::new();
+        lifecycle.tick(base_ts, true);
+        lifecycle.seed_thought(
+            "passing_thought",
+            "desc",
+            "noticed something",
+            0.50,
+            0.1,
+            0.3,
+            TriggerKind::PersonalReflection,
+            base_ts,
+            false,
+        );
+        // 推进 120 秒：超过 60 秒未滋养门槛，强度必须真正开始衰减
+        lifecycle.tick(base_ts + 120.0, true);
+        let after_120 = lifecycle.thoughts[0].intensity;
+        assert!(
+            after_120 < 0.50 - 0.05,
+            "Unix 时间戳下未滋养思绪必须正常衰减，实际 intensity={after_120}"
+        );
+        // 再推进 1500 秒：最终淡出被移除
+        lifecycle.tick(base_ts + 1620.0, true);
+        assert!(
+            lifecycle.thoughts.is_empty(),
+            "长期未滋养的思绪应最终自然淡出并清理"
+        );
     }
 }

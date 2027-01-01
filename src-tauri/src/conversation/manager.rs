@@ -401,8 +401,7 @@ impl ConversationManager {
 
     /// 查询某角色与用户的会话是否已关闭（或不存在）
     ///
-    /// 用于 proactive 决策：Closed 状态下不主动搭话，除非有新 Trigger。
-    /// `is_user_session_closed` 返回 true 时，proactive 应跳过主动消息。
+    /// 新话题是否合适另见 `allows_new_user_topic`。
     pub fn is_user_session_closed(&self, char_id: &str) -> bool {
         let key = pair_key("user", char_id);
         let inner = self.inner.read();
@@ -410,6 +409,14 @@ impl ConversationManager {
             None => true,
             Some(conv) => conv.state == ConversationState::Closed,
         }
+    }
+
+    /// A missing or naturally finished conversation is not a request for
+    /// silence. Unanswered messages have separate receipt-based backoff.
+    pub fn allows_new_user_topic(&self, char_id: &str) -> bool {
+        !self.user_session_close_reason(char_id).is_some_and(|reason| {
+            reason.is_user_farewell() || matches!(reason, CloseReason::Interrupted | CloseReason::Conflict)
+        })
     }
 
     /// 查询是否有任何 User↔Agent 会话处于 Active 状态
@@ -730,6 +737,23 @@ mod channel_tests {
     fn manager() -> ConversationManager {
         ConversationManager { inner: RwLock::new(ManagerInner { active: Default::default(), seq: 0 }) }
     }
+    #[test]
+    fn an_unanswered_turn_and_a_farewell_have_different_contact_rules() {
+        let m = manager();
+        assert!(m.allows_new_user_topic("nana"));
+        for reason in [CloseReason::NoResponse, CloseReason::Timeout, CloseReason::Natural] {
+            m.force_new_session("user", "nana", "old");
+            m.close_pair_with_reason("user", "nana", reason);
+            assert!(m.allows_new_user_topic("nana"));
+        }
+        for reason in [CloseReason::GoodNight, CloseReason::GoodBye, CloseReason::Interrupted, CloseReason::Conflict] {
+            m.force_new_session("user", "nana", "new");
+            assert!(m.allows_new_user_topic("nana"));
+            m.close_pair_with_reason("user", "nana", reason);
+            assert!(!m.allows_new_user_topic("nana"));
+        }
+    }
+
     #[test]
     fn deferred_close_cannot_close_new_turn_or_replaced_session() {
         let m = manager();

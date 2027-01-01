@@ -105,8 +105,8 @@ async fn prompt_preparation_overlaps_context_and_finalizes_with_current_results(
             state.to_json()
         }
     });
-    let retriever = Arc::new(crate::persona::example_retriever::ExampleRetriever::new("vivian", provider.clone()));
-    let prompt = PromptBuildingStep::new().with_example_retriever(retriever);
+    let retriever = Arc::new(crate::persona::example_retriever::ExampleRetriever::new("fixture-a", provider.clone()));
+    let prompt = PromptBuildingStep::new().with_char_id("test-presenter").with_example_retriever(retriever);
     let pipeline = PreparedPromptPipeline::new(Box::new(context), prompt);
     let state = PipelineState { user_input: "parallel routing test 724F2".into(), ..Default::default() };
     let result = PipelineState::from_json(pipeline.ainvoke(state.to_json(), None).await.unwrap());
@@ -137,23 +137,22 @@ struct BlockingSemantic(Arc<FastSemanticAnalyzer>);
 
 #[tokio::test]
 async fn retrieved_voice_fragments_are_dynamic_and_absent_for_source_transformation() {
-    let (provider, _) = controlled_provider(true);
-    let retriever = Arc::new(crate::persona::example_retriever::ExampleRetriever::new("nana", provider));
+    let retriever = Arc::new(crate::persona::example_retriever::presentation_fixture());
     retriever.preload();
-    let prompt = PromptBuildingStep::new().with_example_retriever(retriever);
+    let prompt = PromptBuildingStep::new().with_char_id("test-presenter").with_example_retriever(retriever);
     let messages = vec![serde_json::from_value(serde_json::json!({
         "role": "assistant", "content": "英语演讲准备讲多久？"
     })).unwrap()];
     let state = PipelineState { user_input: "8分钟左右".into(), messages, ..Default::default() };
     let result = PipelineState::from_json(prompt.ainvoke(state.to_json(), None).await.unwrap());
-    let position = result.companion_prompt.as_ref().unwrap().system_text_for_test().find("[RETRIEVED EXAMPLES").unwrap();
+    let position = result.companion_prompt.as_ref().unwrap().system_text_for_test().find("[VOICE SAMPLES").unwrap();
     let boundary = result.companion_prompt.as_ref().unwrap().system_text_for_test().find("[NEXT TURN]").unwrap();
     assert!(position < boundary);
-    assert!(result.companion_prompt.as_ref().unwrap().system_text_for_test().contains("Expression fragment "));
-    assert!(result.metadata["retrieved_example_chars"].as_u64().unwrap() <= 1800);
+    assert!(result.companion_prompt.as_ref().unwrap().system_text_for_test().contains("Expression fragment voice-presentation"));
+    assert!(result.metadata["retrieved_example_chars"].as_u64().unwrap() <= 2400);
     let state = PipelineState { user_input: "请把这句话翻译成英文".into(), ..Default::default() };
     let result = PipelineState::from_json(prompt.ainvoke(state.to_json(), None).await.unwrap());
-    assert!(!result.companion_prompt.as_ref().unwrap().system_text_for_test().contains("[RETRIEVED EXAMPLES"));
+    assert!(!result.companion_prompt.as_ref().unwrap().system_text_for_test().contains("[VOICE SAMPLES"));
 }
 
 

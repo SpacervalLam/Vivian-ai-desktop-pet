@@ -1,3 +1,4 @@
+import { mountWorkEvents } from './helpers/work-session-events.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { transform } from 'esbuild';
@@ -93,22 +94,12 @@ assert.equal(creationRequests[3].args.startBranch, 'feature');
 console.log('Manual office creation uses the active companion for callback ownership.');
 
 // Companion follow-ups appear in the active office history without echoing local optimistic messages.
-const instructionStart = office.indexOf("      await add('coding:companion_instruction',");
-const instructionEnd = office.indexOf("      await add(", instructionStart + 20);
-assert.ok(instructionStart >= 0 && instructionEnd > instructionStart);
-const instructionCode = (await transform(`(async () => {${office.slice(instructionStart, instructionEnd)}})()`, { loader: 'ts', format: 'cjs' })).code;
 let synchronizations = 0;
-let instructionHandler;
-const instructionContext = {
-  Date,
-  add: async (name, handler) => { assert.equal(name, 'coding:companion_instruction'); instructionHandler = handler; },
-  isMine: payload => payload?.session_id === 'owned-task',
-  syncWorkView: async () => { synchronizations++; },
-};
-vm.createContext(instructionContext);
-await vm.runInContext(instructionCode, instructionContext);
+const mounted = await mountWorkEvents('owned-task', { syncWorkView: async () => { synchronizations++; } });
+const instructionHandler = mounted.handlers.get('coding:companion_instruction');
 instructionHandler({ session_id: 'other-task', content: '错误角色' });
 instructionHandler({ session_id: 'owned-task', content: ' ' });
 instructionHandler({ session_id: 'owned-task', content: '补充B站弹幕来源', guided: true });
+mounted.dispose();
 assert.equal(synchronizations, 1, 'only a persisted follow-up for the active session triggers a view refresh');
 console.log('Companion instructions refresh the authoritative history of the active office session.');

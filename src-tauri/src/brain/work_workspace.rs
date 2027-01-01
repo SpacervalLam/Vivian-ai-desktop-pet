@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::commands::git::{git_worktree_add, hide_console, run_git};
+use crate::utils::git_repository::{git_worktree_add, hide_console, run_git};
 
 const MAX_PATCH_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PREVIEW_CHARS: usize = 120_000;
@@ -70,7 +70,7 @@ impl Isolation {
                     return Err(result.error.unwrap_or_else(|| "无法创建隔离工作树".into()));
                 }
                 let worktree =
-                    crate::commands::git::worktrees_root(root.to_string_lossy().as_ref())
+                    crate::utils::git_repository::worktrees_root(root.to_string_lossy().as_ref())
                         .join(slug);
                 let working = worktree.join(relative);
                 // A selected subdirectory may exist only in the user's uncommitted changes.
@@ -122,11 +122,11 @@ impl Isolation {
         if !result.ok {
             return Err(result.error.unwrap_or_else(|| "无法创建隔离工作树".into()));
         }
-        let worktree = crate::commands::git::worktrees_root(&root_str).join(&slug);
+        let worktree = crate::utils::git_repository::worktrees_root(&root_str).join(&slug);
         let worktree_str = worktree.to_string_lossy().into_owned();
         let working = worktree.join(relative);
         if let Err(e) = fs::create_dir_all(&working) {
-            let _ = crate::commands::git::git_worktree_remove(root_str, worktree_str, true);
+            let _ = crate::utils::git_repository::git_worktree_remove(root_str, worktree_str, true);
             return Err(e.to_string());
         }
 
@@ -147,7 +147,7 @@ impl Isolation {
                             // 失败回滚：恢复原工作区改动并清理空工作树
                             let _ = run_git(&root_str, &["stash", "pop", "--index"])
                                 .or_else(|_| run_git(&root_str, &["stash", "pop"]));
-                            let _ = crate::commands::git::git_worktree_remove(
+                            let _ = crate::utils::git_repository::git_worktree_remove(
                                 root_str,
                                 worktree_str,
                                 true,
@@ -158,7 +158,7 @@ impl Isolation {
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    let _ = crate::commands::git::git_worktree_remove(root_str, worktree_str, true);
+                    let _ = crate::utils::git_repository::git_worktree_remove(root_str, worktree_str, true);
                     return Err(format!("暂存当前未提交改动失败：{e}"));
                 }
             }

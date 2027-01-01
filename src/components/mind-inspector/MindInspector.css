@@ -157,38 +157,6 @@
   color: #fffaf0;
 }
 
-/* 封面条「进入公寓」入口 */
-.mind-sb-cover-apartment {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 12px 0 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--codex-accent-deep);
-  background: var(--codex-accent-soft);
-  border: 1px solid color-mix(in srgb, var(--codex-accent) 28%, transparent);
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, border-color 0.14s ease;
-}
-
-.mind-sb-cover-apartment:hover {
-  transform: translateY(-1px);
-  box-shadow: var(--codex-shadow-sm);
-  border-color: color-mix(in srgb, var(--codex-accent) 52%, transparent);
-  background: color-mix(in srgb, var(--codex-accent) 16%, transparent);
-}
-
-.mind-sb-cover-apartment:active {
-  transform: translateY(0);
-  box-shadow: none;
-}
-
 /* 主体（导航 + 内容） */
 .mind-sb-body {
   flex: 1;
@@ -724,7 +692,6 @@
 }
 
 @media (max-width: 720px) {
-  .mind-sb-cover-apartment span { display: none; }
 
   .mind-inspector-root.is-work-page .workbench-root .codex-chat { --codex-chat-pad-x: 14px; }
   .mind-inspector-root.is-work-page .workbench-root .codex-composer-wrap { --codex-composer-pad-x: 10px; }

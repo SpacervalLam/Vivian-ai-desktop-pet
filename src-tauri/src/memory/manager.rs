@@ -533,19 +533,23 @@ impl MemoryManager {
                         let _ = inner.vector_store.save_to();
                     }
                     // The merged text changed, so replace the new item's stale vector.
-                    if let Ok(embedding) = inner.embedding.embed(&merged) {
-                        let new_meta = inner
-                            .id_index
-                            .get(&pc.new_memory_id)
-                            .and_then(|&idx| inner.data.entries.get(idx))
-                            .map(|item| {
-                                (
-                                    item.importance,
-                                    item.memory_type.clone(),
-                                    item.timestamp,
-                                )
-                            });
-                        if let Some((importance, memory_type, timestamp)) = new_meta {
+                    // Release write lock before calling potentially remote/blocking embed().
+                    let embedding_svc = Arc::clone(&inner.embedding);
+                    let new_meta = inner
+                        .id_index
+                        .get(&pc.new_memory_id)
+                        .and_then(|&idx| inner.data.entries.get(idx))
+                        .map(|item| {
+                            (
+                                item.importance,
+                                item.memory_type.clone(),
+                                item.timestamp,
+                            )
+                        });
+                    drop(inner);
+                    if let Some((importance, memory_type, timestamp)) = new_meta {
+                        if let Ok(embedding) = embedding_svc.embed(&merged) {
+                            let inner = self.inner.write();
                             inner.vector_store.delete_by_memory_id(&pc.new_memory_id);
                             let _ = inner.vector_store.add(MemoryVector {
                                 doc_id: pc.new_memory_id.clone(),
@@ -559,7 +563,6 @@ impl MemoryManager {
                             let _ = inner.vector_store.save_to();
                         }
                     }
-                    drop(inner);
                     tracing::info!(
                         "[ConflictArbiter] MergeSupersede: 合并旧记忆 {} 到新记忆 {}",
                         pc.old_memory_id,
@@ -611,6 +614,10 @@ impl MemoryManager {
         if let Some(handle) = self.app_handle.lock().as_ref() {
             let _ = handle.emit("user-facts:updated", serde_json::json!({ "character_id": self.char_id }));
         }
+    }
+
+    pub fn notify_topics_updated(&self) {
+        self.emit_memory_updated();
     }
 
     /// 暴露知识图谱引用（供检索策略和外部命令使用）
@@ -1448,7 +1455,7 @@ impl MemoryManager {
             }
         }
 
-        // Takes 围栏注入：以首个实体名为 subject 写入 mentioned take
+        // Takes 围栏注入：仅更新内存态（统一在 flush / shutdown 时落盘，避免每次写记忆热路径触发同步 fsync）
         let extraction = super::entity_extract::extract(content);
         if let Some(first_entity) = extraction.entities.first() {
             let _ = self.takes_fence.ingest_from_memory(
@@ -1457,9 +1464,6 @@ impl MemoryManager {
                 &item.id,
                 item.timestamp,
             );
-            if let Err(e) = self.takes_fence.save_to_disk() {
-                tracing::warn!("[MemoryManager] Takes 围栏持久化失败: {e}");
-            }
         }
 
         if item.memory_type == "knowledge" && item.metadata["source"] != "system_seed"
@@ -1809,13 +1813,34 @@ impl MemoryManager {
         Ok(())
     }
 
+    /// 从本地向量库按 `memory_id` 批量读取已索引的向量（供 `TopicMerger` 语义聚类使用）。
+    pub fn get_cached_embeddings(&self, memory_ids: &[String]) -> HashMap<String, Vec<f32>> {
+        self.inner.read().vector_store.get_embeddings_for_memories(memory_ids)
+    }
+
     /// 从回收站恢复记忆（重新加入主存储与向量索引）
     pub fn restore_memory(&self, id: &str) -> VivianResult<bool> {
         if let Some(item) = self.recycle_bin.restore(id) {
+            let embedding_svc = if is_indexable_entry(&item) && item.embedding.is_none() {
+                Some(Arc::clone(&self.inner.read().embedding))
+            } else {
+                None
+            };
+            // 若回收站条目无内联向量，在锁外重新计算嵌入，确保恢复后的记忆可重新被向量检索召回
+            let resolved_embedding = item.embedding.clone().or_else(|| {
+                embedding_svc.and_then(|svc| match svc.embed(&item.content) {
+                    Ok(emb) => Some(emb),
+                    Err(e) => {
+                        tracing::warn!("[MemoryManager] 恢复记忆重新嵌入失败，仅恢复正文: {e}");
+                        None
+                    }
+                })
+            });
+
             let mut inner = self.inner.write();
             inner.restore_entry(item.clone())?;
             if is_indexable_entry(&item) {
-                if let Some(emb) = item.embedding.clone() {
+                if let Some(emb) = resolved_embedding {
                     let vec = MemoryVector {
                         doc_id: item.id.clone(),
                         memory_id: item.id.clone(),
@@ -2020,6 +2045,115 @@ impl MemoryManager {
         self.search_cache.lock().clear();
         self.emit_memory_updated();
         Ok(item)
+    }
+
+    /// 持久化工作侧过程与结果记录：按 `(char_id, session_id)` 幂等覆盖更新，
+    /// 永久可被召回，不进入 12h 对话窗口淘汰，也不参与用户自述事实的冲突合并。
+    pub async fn upsert_work_record(
+        &self,
+        session_id: &str,
+        content: &str,
+        importance: f64,
+        tags: Vec<String>,
+        mut metadata: serde_json::Value,
+    ) -> VivianResult<MemoryItem> {
+        let id = format!("work:{}:{}", self.char_id(), session_id);
+        let (content, _, _) = redact_content(content);
+        if content.trim().is_empty() {
+            return Err(VivianError::Memory("工作记录内容不能为空".into()));
+        }
+        if !metadata.is_object() {
+            metadata = serde_json::json!({});
+        }
+        if let Some(map) = metadata.as_object_mut() {
+            map.insert("record_kind".into(), serde_json::json!("work_record"));
+            map.insert("source".into(), serde_json::json!("work_session"));
+            map.insert("session_id".into(), serde_json::json!(session_id));
+            map.insert("memory_owner".into(), serde_json::json!(self.char_id()));
+            map.entry("known_by")
+                .or_insert_with(|| serde_json::json!([self.char_id()]));
+            map.entry("speaker")
+                .or_insert_with(|| serde_json::json!(self.char_id()));
+            map.entry("listener")
+                .or_insert_with(|| serde_json::json!("user"));
+        }
+        let embedding = self.embedding().embed(&content).ok();
+        let now = current_timestamp();
+        let mut inner = self.inner.write();
+        let existing = inner.id_index.get(&id).copied();
+        let previous = existing.map(|idx| inner.data.entries[idx].clone());
+        let mut item = previous.clone().unwrap_or_else(|| {
+            MemoryItem::new(
+                content.clone(),
+                Granularity::Summary,
+                importance.clamp(0.0, 1.0),
+            )
+        });
+        item.id = id.clone();
+        item.content = content.clone();
+        item.granularity = Granularity::Summary.as_str().into();
+        item.importance = importance.clamp(0.0, 1.0);
+        item.timestamp = now;
+        item.memory_type = MemoryType::Project.as_str().into();
+        let mut merged_tags = tags;
+        for required in ["work_record", "work", "coding_session"] {
+            if !merged_tags.iter().any(|t| t == required) {
+                merged_tags.push(required.into());
+            }
+        }
+        item.tags = merged_tags;
+        item.metadata = metadata;
+        item.consolidated = false;
+        super::kinds::initialize_record(&mut item);
+        if let Some(idx) = existing {
+            *inner.entry_mut(idx).unwrap() = item.clone();
+        } else {
+            inner.data.entries.push(item.clone());
+            inner.rebuild_index();
+        }
+        inner.mark_changed(&item.id);
+        if let Err(error) = inner.save_to_disk() {
+            if let (Some(idx), Some(previous)) = (existing, previous) {
+                *inner.entry_mut(idx).unwrap() = previous;
+            } else {
+                inner.data.entries.retain(|entry| entry.id != id);
+                inner.mark_removed(&id);
+                inner.rebuild_index();
+            }
+            return Err(error);
+        }
+        inner.vector_store.delete_by_memory_id(&id);
+        if let Some(embedding) = embedding {
+            if let Err(error) = inner.vector_store.add(MemoryVector {
+                doc_id: id.clone(),
+                memory_id: id,
+                content,
+                embedding,
+                importance: item.importance,
+                memory_type: item.memory_type.clone(),
+                timestamp: item.timestamp,
+            }) {
+                tracing::warn!("[MemoryManager] 工作记录已保存，向量索引更新失败: {error}");
+            }
+        }
+        if let Err(error) = inner.vector_store.save_to() {
+            tracing::warn!("[MemoryManager] 工作记录向量持久化失败: {error}");
+        }
+        drop(inner);
+        self.search_cache.lock().clear();
+        self.emit_memory_updated();
+        Ok(item)
+    }
+
+    /// 按会话 ID 读取已沉淀的持久工作记录。
+    pub fn work_record_for_session(&self, session_id: &str) -> Option<MemoryItem> {
+        let id = format!("work:{}:{}", self.char_id(), session_id);
+        let inner = self.inner.read();
+        inner
+            .id_index
+            .get(&id)
+            .and_then(|&idx| inner.data.entries.get(idx))
+            .cloned()
     }
 
     /// Continuing tasks share canonical memory persistence, search and manual deletion.
@@ -2323,6 +2457,11 @@ impl MemoryManager {
 
     pub async fn clear_all_memories(&self) -> VivianResult<()> {
         self.topics.clear().map_err(|e| crate::error::VivianError::Memory(e.to_string()))?;
+        self.knowledge_graph.clear_all();
+        self.takes_fence.clear_all();
+        self.recycle_bin.clear_all();
+        self.pending_conflicts.lock().clear();
+        self.search_cache.lock().clear();
         let mut inner = self.inner.write();
         // Include rows previously unloaded from memory, too.
         inner.entry_store.clear_all()?;
@@ -2579,14 +2718,19 @@ impl MemoryManager {
         item.description = Some(title.to_string());
         init_heat(&mut item);
 
-        let mut inner = self.inner.write();
-        inner.add_entry(item.clone())?;
+        let embedding_svc = {
+            let mut inner = self.inner.write();
+            inner.add_entry(item.clone())?;
+            inner.save_throttled()?;
+            Arc::clone(&inner.embedding)
+        };
 
-        // 知识文档强制建向量索引（不依赖 should_index 准入）
+        // 知识文档强制建向量索引（在锁外计算嵌入，避免阻塞其他读/写线程）
         let memory_id = item.id.clone();
         let timestamp = item.timestamp;
-        match inner.embedding.embed(content) {
+        match embedding_svc.embed(content) {
             Ok(emb) => {
+                let inner = self.inner.write();
                 let vec = MemoryVector {
                     doc_id: memory_id.clone(),
                     memory_id,
@@ -2605,9 +2749,6 @@ impl MemoryManager {
                 tracing::warn!("[MemoryManager] 知识文档嵌入失败，跳过向量索引: {e}");
             }
         }
-
-        inner.save_throttled()?;
-        drop(inner);
         let mut activity_tags = vec!["knowledge_acquired".into(),item.id.clone()];
         if source == "web" { activity_tags.push("shareable_activity".into()); }
         super::unified_event_ledger::register_character_activity(self.char_id(),
@@ -2711,14 +2852,19 @@ impl MemoryManager {
         item.description = Some(format!("日记 {} ({})", date, mood_tag));
         init_heat(&mut item);
 
-        let mut inner = self.inner.write();
-        inner.add_entry(item.clone())?;
+        let embedding_svc = {
+            let mut inner = self.inner.write();
+            inner.add_entry(item.clone())?;
+            inner.save_throttled()?;
+            Arc::clone(&inner.embedding)
+        };
 
-        // 日记强制建向量索引
+        // 日记强制建向量索引（在锁外计算嵌入，避免持写锁等待远程/本地嵌入）
         let memory_id = item.id.clone();
         let timestamp = item.timestamp;
-        match inner.embedding.embed(content) {
+        match embedding_svc.embed(content) {
             Ok(emb) => {
+                let inner = self.inner.write();
                 let vec = MemoryVector {
                     doc_id: memory_id.clone(),
                     memory_id,
@@ -2737,9 +2883,6 @@ impl MemoryManager {
                 tracing::warn!("[MemoryManager] 日记嵌入失败，跳过向量索引: {e}");
             }
         }
-
-        inner.save_throttled()?;
-        drop(inner);
         Ok(item)
     }
 
@@ -2830,10 +2973,11 @@ pub fn is_graph_visible_memory(m: &MemoryItem) -> bool {
     if m.consolidated && !is_summarized(m) {
         return false;
     }
-    if m.metadata
-        .get("source")
-        .and_then(|v| v.as_str())
-        .map_or(false, |s| s == "system_seed")
+    if m.metadata["seed_kind"] != "orientation"
+        && m.metadata
+            .get("source")
+            .and_then(|v| v.as_str())
+            .map_or(false, |s| s == "system_seed")
     {
         return false;
     }
@@ -2876,19 +3020,47 @@ fn apply_observer_penalty(results: Vec<MemoryItem>) -> Vec<MemoryItem> {
     });
 
     if has_scores {
-        // 有分数：旁观记忆分数 * 0.5，然后重新排序
+        // 有分数：旁观记忆使总折扣收敛到约 0.5x（若上游已施加 knowledge_source_boost < 1 则避免二次叠加惩罚），
+        // 并将调整后分数写回 metadata，确保下游排序一致。
         let mut scored: Vec<(MemoryItem, f64)> = results
             .into_iter()
-            .map(|m| {
+            .map(|mut m| {
                 let is_observer = is_observer_perspective(&m.metadata);
                 let raw_score = m
                     .metadata
-                    .get("fused_score")
+                    .get("temporal_adjusted_score")
+                    .or_else(|| m.metadata.get("fused_score"))
                     .or_else(|| m.metadata.get("combined_score"))
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0);
-                let penalty = if is_observer { 0.5 } else { 1.0 };
-                (m, raw_score * penalty)
+                let penalty = if is_observer {
+                    let already = m
+                        .metadata
+                        .get("knowledge_source_boost")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v > 0.0 && *v < 0.99);
+                    match already {
+                        Some(ksb) => (0.5 / ksb).clamp(0.5, 1.0),
+                        None => 0.5,
+                    }
+                } else {
+                    1.0
+                };
+                let adjusted = raw_score * penalty;
+                if is_observer && (penalty - 1.0).abs() > 1e-6 {
+                    if let Some(obj) = m.metadata.as_object_mut() {
+                        if obj.contains_key("temporal_adjusted_score") {
+                            obj.insert("temporal_adjusted_score".into(), serde_json::json!(adjusted));
+                        }
+                        if obj.contains_key("fused_score") {
+                            obj.insert("fused_score".into(), serde_json::json!(adjusted));
+                        }
+                        if obj.contains_key("combined_score") {
+                            obj.insert("combined_score".into(), serde_json::json!(adjusted));
+                        }
+                    }
+                }
+                (m, adjusted)
             })
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -3437,7 +3609,7 @@ impl MemoryManagerInner {
     /// 与历史种子（`system_seed`）区分，供检索/调试识别。
     fn parse_environment_presets(char_id: &str) -> Vec<SeedSpec> {
         let raw = crate::character_packages::text(char_id, "environment_presets.md");
-        let mut specs = Self::parse_specs(raw);
+        let mut specs = Self::parse_specs(&raw);
         for spec in &mut specs {
             spec.source = "environment_preset".to_string();
         }
@@ -3559,13 +3731,33 @@ impl MemoryManagerInner {
                 && !entry.protected
                 && !super::filter::MemoryFilter::is_authored_self_texture(entry)
             {
+                // 锚定原始重要性，避免多次触发 decay_seed_memories 产生幂等破坏的累乘坍缩
+                let base_importance = entry
+                    .metadata
+                    .get("seed_base_importance")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(entry.importance);
+                if entry.metadata.get("seed_base_importance").is_none() {
+                    if let Some(obj) = entry.metadata.as_object_mut() {
+                        obj.insert(
+                            "seed_base_importance".into(),
+                            serde_json::json!(base_importance),
+                        );
+                    }
+                }
                 let old = entry.importance;
-                entry.importance = (old - total_decay).max(MIN_IMPORTANCE);
-                if old != entry.importance { changed_ids.push(entry.id.clone()); }
+                let target = (base_importance - total_decay)
+                    .max(MIN_IMPORTANCE)
+                    .min(base_importance);
+                entry.importance = target;
+                if (old - entry.importance).abs() > 1e-9 {
+                    changed_ids.push(entry.id.clone());
+                }
                 if (old - entry.importance).abs() > 0.01 {
                     tracing::debug!(
-                        "[seed] {} importance 衰减: {:.2} → {:.2} (非种子记忆: {})",
-                        entry.id, old, entry.importance, non_seed
+                        "[seed] {} importance 衰减: {:.2} → {:.2} (基准 {:.2}, 非种子记忆: {})",
+                        entry.id, old, entry.importance, base_importance, non_seed
                     );
                 }
             }
@@ -3660,12 +3852,25 @@ fn route_to_shared_world(
         return;
     }
 
+    // 仅路由用户相关/事实记忆，不把角色自身自述、种子前史或 AI 独白路由成共享世界事实
+    let speaker = metadata.get("speaker").and_then(|v| v.as_str()).unwrap_or("");
+    let subject = metadata.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+    let source = metadata.get("source").and_then(|v| v.as_str()).unwrap_or("");
+    if speaker == "assistant"
+        || subject == "self"
+        || subject == char_id
+        || source == "system_seed"
+        || source == "inner_monologue"
+    {
+        return;
+    }
+
     // 推断 WorldFactCategory
     let category = infer_world_fact_category(content);
 
-    // 文本去重：查找相似事实
+    // 文本去重：按角色可见性查找相似事实，防止子串劫持跨角色私密事实
     let engine = world_knowledge();
-    if let Some(existing_id) = engine.find_similar(content, category) {
+    if let Some(existing_id) = engine.find_similar_for_character(content, category, char_id) {
         if let Err(e) = engine.reinforce_fact(&existing_id, char_id, memory_id.to_string()) {
             tracing::debug!("[MemoryRouter] 强化共享世界事实失败: {}", e);
         }
@@ -3915,5 +4120,93 @@ mod retrieval_eval_tests {
             "存在超长块"
         );
         assert!(chunks[0].contains("AlenTinn"), "首块应含专名");
+    }
+
+    #[tokio::test]
+    async fn upsert_work_record_is_idempotent_durable_and_searchable() {
+        let char_id = format!("work-mem-test-{}", uuid::Uuid::new_v4());
+        let manager = MemoryManager::new(&AppConfig::default(), &char_id).unwrap();
+        let session_id = "code-work-mem-01";
+
+        let turn1 = manager
+            .upsert_work_record(
+                session_id,
+                "[工作记录] 季度报告（状态：进行中）\n目标：整理季度销售数据",
+                0.56,
+                vec!["work_record".into(), "supervised_work".into()],
+                serde_json::json!({
+                    "record_kind": "work_record",
+                    "work_status": "running",
+                    "title": "季度报告",
+                    "work_record": {
+                        "session_id": session_id,
+                        "title": "季度报告",
+                        "objective": "整理季度销售数据",
+                        "status": "running",
+                        "deliverables": [],
+                        "milestones": ["[dispatched] 第1轮收集数据"],
+                        "summary": "正在汇总表格",
+                        "remaining_work": [],
+                        "updated_at": 1000,
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(turn1.id, format!("work:{char_id}:{session_id}"));
+        assert_eq!(
+            super::super::kinds::kind(&turn1),
+            super::super::kinds::RecordKind::WorkRecord
+        );
+        assert!(super::super::kinds::recallable(&turn1));
+        assert!(super::super::provenance::visible_in_memory_page(&turn1.metadata));
+
+        // Turn 2 updates the exact same record in place without creating duplicates.
+        let turn2 = manager
+            .upsert_work_record(
+                session_id,
+                "[工作记录] 季度报告（状态：已完成）\n产物：G:/reports/q4-sales-final.pptx\n结果：已生成并核验全部图表。",
+                0.78,
+                vec!["work_record".into(), "has_deliverables".into()],
+                serde_json::json!({
+                    "record_kind": "work_record",
+                    "work_status": "completed",
+                    "title": "季度报告",
+                    "work_record": {
+                        "session_id": session_id,
+                        "title": "季度报告",
+                        "objective": "整理季度销售数据",
+                        "status": "completed",
+                        "deliverables": ["G:/reports/q4-sales-final.pptx"],
+                        "milestones": ["[dispatched] 第1轮收集数据", "[auto_turn] 第2轮补图并导出"],
+                        "summary": "已生成并核验全部图表。",
+                        "remaining_work": [],
+                        "updated_at": 2000,
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(turn2.id, turn1.id);
+        let fetched = manager.work_record_for_session(session_id).unwrap();
+        assert_eq!(fetched.id, turn1.id);
+        assert!(fetched.content.contains("q4-sales-final.pptx"));
+        assert_eq!(fetched.metadata["work_status"], "completed");
+
+        let all = manager.get_all_memories().await.unwrap();
+        let matching: Vec<_> = all
+            .iter()
+            .filter(|m| m.metadata.get("session_id").and_then(|v| v.as_str()) == Some(session_id))
+            .collect();
+        assert_eq!(matching.len(), 1, "work record upsert must update in place");
+
+        let hits = manager
+            .search_memories("q4-sales-final.pptx", RetrievalStrategy::Auto, 8)
+            .await
+            .unwrap();
+        assert!(
+            hits.iter().any(|m| m.id == turn1.id),
+            "work record should be retrievable via search_memories"
+        );
     }
 }

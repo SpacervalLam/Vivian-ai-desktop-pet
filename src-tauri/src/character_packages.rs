@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::Read,
+    sync::Arc,
     path::{Path, PathBuf},
 };
 
@@ -32,7 +33,7 @@ pub struct CharacterPackage {
 struct Loaded {
     manifest: CharacterPackage,
     root: PathBuf,
-    texts: BTreeMap<String, String>,
+    texts: BTreeMap<String, Arc<str>>,
 }
 fn master_cell() -> u32 {
     512
@@ -120,7 +121,7 @@ pub fn report_error(error: String) {
 }
 pub fn relationship_context(id: &str, available: impl Fn(&str) -> bool) -> String {
     let links: Vec<serde_json::Value> =
-        serde_json::from_str(text(id, "relation_links.json")).unwrap_or_default();
+        serde_json::from_str(&text(id, "relation_links.json")).unwrap_or_default();
     relationship_context_for(&links, available)
 }
 fn relationship_context_for(
@@ -514,7 +515,7 @@ fn load(directory: PathBuf) -> Result<Loaded, String> {
     let mut manifest = read_manifest(&directory)?;
     hydrate_legacy_animations(&mut manifest);
     validate(&manifest)?;
-    let mut texts = BTreeMap::<String, String>::new();
+    let mut texts = BTreeMap::<String, Arc<str>>::new();
     let expected_layouts = layouts(&manifest.id, manifest.independent_directions, &manifest.animations, Some(&manifest.files));
     for (path, hash) in &manifest.files {
         let bytes = std::fs::read(directory.join(path)).map_err(|e| e.to_string())?;
@@ -531,7 +532,7 @@ fn load(directory: PathBuf) -> Result<Loaded, String> {
         if let Some(name) = path.strip_prefix("prompts/") {
             texts.insert(
                 name.into(),
-                String::from_utf8(bytes).map_err(|e| e.to_string())?,
+                String::from_utf8(bytes).map_err(|e| e.to_string())?.into(),
             );
         }
     }
@@ -612,7 +613,55 @@ fn load(directory: PathBuf) -> Result<Loaded, String> {
     })
 }
 static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// The base directory rename is the commit point. Before that point restore
+// moved activation files on failure or startup. Afterwards never replay them.
+fn removal_slots(base: &Path, id: &str) -> [(PathBuf, &'static str); 3] {
+    [
+        (base.join(".pending").join(id), "pending"),
+        (base.join(".rollback").join(id), "rollback"),
+        (base.join(format!(".{id}.active")), "pointer"),
+    ]
+}
+
+// A partial recursive deletion must never look like an interrupted rollback.
+fn retire_removal(base: &Path, id: &str, stage: &Path) -> Result<(), String> {
+    let removing = base.join(".removing");
+    let trash = removing.join(format!("{id}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&removing)
+        .and_then(|_| std::fs::rename(stage, &trash))
+        .map_err(|e| e.to_string())?;
+    remove_dir_with_retry(&trash, 5, 150)
+}
+
+fn recover_removal(base: &Path, id: &str) -> Result<(), String> {
+    let stage = base.join(".uninstalling").join(id);
+    if !stage.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    if stage.join("package").try_exists().map_err(|e| e.to_string())? {
+        return retire_removal(base, id, &stage);
+    }
+    for (target, name) in removal_slots(base, id) {
+        let staged = stage.join(name);
+        if staged.try_exists().map_err(|e| e.to_string())? {
+            if target.try_exists().map_err(|e| e.to_string())? {
+                return Err(format!("角色 {id} 有冲突的卸载记录"));
+            }
+            std::fs::rename(staged, target).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::remove_dir(stage).map_err(|e| e.to_string())
+}
+
 fn apply_pending(base: &Path) {
+    if let Ok(dirs) = std::fs::read_dir(base.join(".uninstalling")) {
+        for dir in dirs.flatten() {
+            let id = dir.file_name().to_string_lossy().into_owned();
+            if is_valid_id(&id) && dir.file_type().is_ok_and(|ty| ty.is_dir()) {
+                if let Err(error) = recover_removal(base, &id) {
+                    report_error(format!("角色 {id} 卸载恢复失败：{error}"));
+                }
+            }
+        }
+    }
     // Best-effort cleanup of any uninstalled package staging directory left from a prior run.
     let removing = base.join(".removing");
     if removing.is_dir() {
@@ -700,15 +749,25 @@ fn snapshot_from(base: &Path) -> BTreeMap<String, Loaded> {
     }
     entries
 }
-// Generations remain immutable while in-flight prompts hold borrowed text.
-static ACTIVE: Lazy<std::sync::RwLock<BTreeMap<String, &'static Loaded>>> = Lazy::new(|| {
+// Readers keep only the snapshot or individual prompt they still need.
+static ACTIVE: Lazy<std::sync::RwLock<BTreeMap<String, Arc<Loaded>>>> = Lazy::new(|| {
     std::sync::RwLock::new(
         snapshot_from(&root())
             .into_iter()
-            .map(|(id, p)| (id, Box::leak(Box::new(p)) as &'static Loaded))
+            .map(|(id, p)| (id, Arc::new(p)))
             .collect(),
     )
 });
+/// Routing and settings only need the identity, not large animation tables.
+pub(crate) fn active_identities() -> Vec<(String, String)> {
+    ACTIVE.read().unwrap().values()
+        .map(|p| (p.manifest.id.clone(), p.manifest.name.clone())).collect()
+}
+
+pub(crate) fn active_name(id: &str) -> Option<String> {
+    ACTIVE.read().unwrap().get(id).map(|p| p.manifest.name.clone())
+}
+
 pub fn active() -> Vec<CharacterPackage> {
     ACTIVE
         .read()
@@ -726,13 +785,18 @@ pub fn default_character_id() -> String {
         .cloned()
         .unwrap_or_default()
 }
-pub fn text(id: &str, file: &str) -> &'static str {
-    let loaded = ACTIVE.read().unwrap().get(id).copied();
-    loaded
-        .and_then(|p| p.texts.get(file))
-        .map(String::as_str)
-        .unwrap_or("")
+pub fn text(id: &str, file: &str) -> Arc<str> {
+    ACTIVE.read().unwrap().get(id)
+        .and_then(|p| p.texts.get(file)).cloned().unwrap_or_default()
 }
+
+fn localized_text(p: &Loaded, key: &str, lang: &str) -> Option<Arc<str>> {
+    p.texts.get(&format!("{key}.{lang}.md"))
+        .filter(|value| !value.is_empty())
+        .or_else(|| p.texts.get(&format!("{key}.md")))
+        .cloned()
+}
+
 pub fn activate(id: &str) -> Result<bool, String> {
     let _ = &*ACTIVE;
     let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -762,7 +826,7 @@ pub fn activate(id: &str) -> Result<bool, String> {
     ACTIVE
         .write()
         .unwrap()
-        .insert(id.into(), Box::leak(Box::new(loaded)));
+        .insert(id.into(), Arc::new(loaded));
     Ok(true)
 }
 pub fn active_root(id: &str) -> Option<PathBuf> {
@@ -780,21 +844,18 @@ pub fn restore_active(id: &str, previous: Option<PathBuf>) -> Result<(), String>
         ACTIVE
             .write()
             .unwrap()
-            .insert(id.into(), Box::leak(Box::new(loaded)));
+            .insert(id.into(), Arc::new(loaded));
     } else {
         ACTIVE.write().unwrap().remove(id);
         let _ = std::fs::remove_file(root().join(format!(".{id}.active")));
     }
     Ok(())
 }
-pub fn localized(id: &str, key: &str, lang: &str) -> &'static str {
-    let value = text(id, &format!("{key}.{lang}.md"));
-    if value.is_empty() {
-        text(id, &format!("{key}.md"))
-    } else {
-        value
-    }
+pub fn localized(id: &str, key: &str, lang: &str) -> Arc<str> {
+    ACTIVE.read().unwrap().get(id)
+        .and_then(|p| localized_text(p, key, lang)).unwrap_or_default()
 }
+
 pub fn id_for_name(name: &str) -> String {
     ACTIVE
         .read()
@@ -804,18 +865,10 @@ pub fn id_for_name(name: &str) -> String {
         .map(|p| p.manifest.id.clone())
         .unwrap_or_else(|| name.to_lowercase())
 }
-pub fn section(name: &str, key: &str, lang: &str) -> Option<&'static str> {
-    let p = ACTIVE
-        .read()
-        .unwrap()
-        .values()
-        .copied()
-        .find(|p| p.manifest.name == name)?;
-    let localized = format!("{key}.{lang}.md");
-    p.texts
-        .get(&localized)
-        .or_else(|| p.texts.get(&format!("{key}.md")))
-        .map(String::as_str)
+pub fn section(name: &str, key: &str, lang: &str) -> Option<Arc<str>> {
+    ACTIVE.read().unwrap().values()
+        .find(|p| p.manifest.name == name)
+        .and_then(|p| localized_text(p, key, lang))
 }
 pub fn active_rows() -> serde_json::Value {
     serde_json::json!(ACTIVE
@@ -869,8 +922,8 @@ pub fn character_package_status() -> serde_json::Value {
         .filter(|d| !d.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|d| load(d.path()).ok())
         .map(|p| {
-            let live = ACTIVE.read().unwrap().get(&p.manifest.id).copied();
-            let p = live.unwrap_or(&p);
+            let live = ACTIVE.read().unwrap().get(&p.manifest.id).cloned();
+            let p = live.as_deref().unwrap_or(&p);
             let mut value = package_status_row(p);
             value["pending_update"] = root().join(".pending").join(&p.manifest.id).is_dir().into();
             if value["pending_update"] == true {
@@ -1217,67 +1270,55 @@ fn remove_installed_from(base: &Path, id: &str, update_active: bool) -> Result<(
     let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     can_uninstall_in(base, id)?;
 
-    let target = base.join(id);
-    let removing_root = base.join(".removing");
-    std::fs::create_dir_all(&removing_root).map_err(|e| e.to_string())?;
-    let trash = removing_root.join(format!("{id}-{}", uuid::Uuid::new_v4()));
-
-    // Move the installed package directory out of the active root first so any OS file lock
-    // fails cleanly before mutating ACTIVE or pointer files.
-    let mut moved = false;
-    let mut last_err = String::new();
-    for attempt in 0..10 {
-        match std::fs::rename(&target, &trash) {
-            Ok(()) => {
-                moved = true;
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                moved = true;
-                break;
-            }
-            Err(e) => {
-                last_err = e.to_string();
-                if attempt + 1 < 10 {
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                }
-            }
+    recover_removal(base, id)?;
+    let stage = base.join(".uninstalling").join(id);
+    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let commit = || -> std::io::Result<()> {
+        for (source, name) in removal_slots(base, id) {
+            if source.try_exists()? { std::fs::rename(source, stage.join(name))?; }
         }
+        std::fs::rename(base.join(id), stage.join("package"))
+    };
+    if let Err(error) = commit() {
+        recover_removal(base, id).map_err(|restore| format!("{error}；恢复角色包失败：{restore}"))?;
+        return Err(format!("无法移除角色包目录（文件可能正被占用）: {error}"));
     }
-    if !moved {
-        return Err(format!("无法移除角色包目录（文件可能正被占用）: {last_err}"));
-    }
-
     if update_active {
         ACTIVE.write().unwrap().remove(id);
     }
-    let _ = std::fs::remove_file(base.join(format!(".{id}.active")));
-    let _ = remove_dir_with_retry(&base.join(".pending").join(id), 3, 100);
-    let _ = remove_dir_with_retry(&base.join(".rollback").join(id), 3, 100);
+    if let Err(error) = retire_removal(base, id, &stage) {
+        report_error(format!("角色 {id} 的卸载目录将于下次启动清理：{error}"));
+    }
 
     // Best-effort cleanup of immutable generation folders for this character.
     let versions_prefix = format!("{id}-");
     if let Ok(entries) = std::fs::read_dir(base.join(".versions")) {
         for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(&versions_prefix)
+            if !entry.file_name().to_string_lossy().starts_with(&versions_prefix)
+                || !entry.file_type().is_ok_and(|ft| ft.is_dir())
             {
-                let _ = remove_dir_with_retry(&entry.path(), 3, 100);
+                continue;
+            }
+            let path = entry.path();
+            match read_manifest(&path) {
+                Ok(manifest) if manifest.id == id => {
+                    if let Err(error) = remove_dir_with_retry(&path, 3, 100) {
+                        report_error(format!("角色 {id} 旧版本未清理 {}: {error}", path.display()));
+                    }
+                }
+                Err(error) => {
+                    // Only remove empty legacy directories when ownership is unknown.
+                    if let Err(cleanup) = std::fs::remove_dir(&path) {
+                        if cleanup.kind() != std::io::ErrorKind::NotFound {
+                            tracing::warn!(?path, %error, "无法确认版本所属角色，已保留目录");
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
 
-    // Best-effort purge of the moved package directory (if transiently locked, apply_pending
-    // will clean `.removing` on next startup).
-    let _ = remove_dir_with_retry(&trash, 5, 150);
-    if std::fs::read_dir(&removing_root)
-        .ok()
-        .is_some_and(|mut it| it.next().is_none())
-    {
-        let _ = std::fs::remove_dir(&removing_root);
-    }
     Ok(())
 }
 
@@ -1296,26 +1337,29 @@ pub fn remove_character_personal_data(
     if !is_valid_id(id) {
         return Err("角色标识无效".into());
     }
+    let mut errors = Vec::new();
     let char_dir = user_data_dir.join("characters").join(id);
-    remove_dir_with_retry(&char_dir, 15, 200)
-        .map_err(|e| format!("清理角色数据目录失败（部分文件可能仍在占用）: {e}"))?;
-
-    let history_dir = user_data_dir
-        .join("memory-history")
-        .join("characters")
-        .join(id);
-    let _ = remove_dir_with_retry(&history_dir, 5, 150);
+    if let Err(e) = remove_dir_with_retry(&char_dir, 15, 200) {
+        errors.push(format!("角色数据目录 ({e})"));
+    }
+    let history_dir = user_data_dir.join("memory-history").join("characters").join(id);
+    if let Err(e) = remove_dir_with_retry(&history_dir, 5, 150) {
+        errors.push(format!("记忆历史 ({e})"));
+    }
 
     for name in extra_files {
         if name.is_empty() || name.contains(['/', '\\', ':']) || *name == "." || *name == ".." {
             continue;
         }
-        let _ = std::fs::remove_file(user_data_dir.join(name));
-        if let Some(app_dir) = app_data_dir {
-            let _ = std::fs::remove_file(app_dir.join(name));
+        for base in std::iter::once(user_data_dir).chain(app_data_dir) {
+            if let Err(error) = std::fs::remove_file(base.join(name)) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("会话文件 {name} ({error})"));
+                }
+            }
         }
     }
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("、")) }
 }
 
 #[cfg(test)]
@@ -1379,11 +1423,14 @@ mod tests {
         );
         files.insert(
             "prompts/traits.json".into(),
-            include_bytes!("../../character-packs/chatgpt/prompts/traits.json").to_vec(),
+            serde_json::to_vec(&serde_json::json!({
+                "tsundere":0.5,"clingy":0.5,"genki":0.5,"sass":0.5,
+                "healing":0.5,"curiosity":0.5,"ritual":0.5,"habit_awareness":0.5
+            })).unwrap(),
         );
         files.insert(
             "prompts/behavior.json".into(),
-            include_bytes!("../../character-packs/chatgpt/prompts/behavior.json").to_vec(),
+            include_bytes!("../prompts/behavior.default.json").to_vec(),
         );
         files.insert("prompts/flags.json".into(), b"[]".to_vec());
         files.insert("prompts/stickers.json".into(), b"[]".to_vec());
@@ -1482,7 +1529,7 @@ mod tests {
         assert!(install_archive(&newer, &base, false, Some(id), Some(&version)).is_err());
 
         let generation = base.join(".pending").join(id);
-        let active = Box::leak(Box::new(load(generation.clone()).unwrap()));
+        let active = Arc::new(load(generation.clone()).unwrap());
         ACTIVE.write().unwrap().insert(id.into(), active);
         let current = installed_manifest(&base, id).unwrap().version;
         std::fs::rename(&generation, base.join(".activated")).unwrap();
@@ -1554,7 +1601,7 @@ mod tests {
         let running = snapshot_from(&output);
         assert_eq!(install_into(&zip, &output).unwrap().id, "test");
         assert_eq!(
-            load(output.join("test")).unwrap().texts["identity.md"],
+            load(output.join("test")).unwrap().texts["identity.md"].as_ref(),
             "Test companion"
         );
         assert!(install_into(&zip, &output).is_err());
@@ -1583,6 +1630,90 @@ mod tests {
             output.join("test").exists(),
             "last remaining resident cannot be evicted"
         );
+    }
+
+    #[test]
+    fn interrupted_uninstall_restores_slots_only_before_commit() {
+        let sandbox = temp();
+        let base = sandbox.path();
+        let stage = base.join(".uninstalling/alpha");
+        std::fs::create_dir_all(base.join(".pending")).unwrap();
+        std::fs::create_dir_all(stage.join("pending")).unwrap();
+        std::fs::write(stage.join("pointer"), "old").unwrap();
+        recover_removal(base, "alpha").unwrap();
+        assert!(base.join(".pending/alpha").is_dir());
+        assert_eq!(std::fs::read_to_string(base.join(".alpha.active")).unwrap(), "old");
+        std::fs::create_dir_all(stage.join("package")).unwrap();
+        std::fs::write(stage.join("pointer"), "stale").unwrap();
+        recover_removal(base, "alpha").unwrap();
+        assert_eq!(std::fs::read_to_string(base.join(".alpha.active")).unwrap(), "old");
+        assert!(!stage.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_pointer_rolls_back_every_slot_and_allows_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let sandbox = temp();
+        let base = sandbox.path().join("installed");
+        for id in ["alpha", "beta"] {
+            let zip = sandbox.path().join(format!("{id}.zip"));
+            archive_named(&zip, id, id, "1.0.0", None, false);
+            install_into(&zip, &base).unwrap();
+        }
+        for name in [".pending", ".rollback"] {
+            let dir = base.join(name).join("alpha");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("marker"), name).unwrap();
+        }
+        let pointer = base.join(".alpha.active");
+        std::fs::write(&pointer, "previous").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&pointer).unwrap();
+        let error = remove_installed_from(&base, "alpha", false).unwrap_err();
+        assert!(error.contains("无法移除角色包目录"), "{error}");
+        assert_eq!(installed_ids_in(&base).len(), 2);
+        assert_eq!(std::fs::read_to_string(&pointer).unwrap(), "previous");
+        for name in [".pending", ".rollback"] {
+            assert_eq!(std::fs::read_to_string(base.join(name).join("alpha/marker")).unwrap(), name);
+        }
+        assert!(!base.join(".uninstalling/alpha").exists());
+        drop(lock);
+        remove_installed_from(&base, "alpha", false).unwrap();
+        assert!(!base.join("alpha").exists());
+        assert!(!pointer.exists());
+        assert!(base.join("beta").is_dir());
+    }
+
+    #[test]
+    fn uninstall_preserves_another_characters_active_generation_with_shared_prefix() {
+        let sandbox = temp();
+        let base = sandbox.path().join("installed");
+        for id in ["alpha", "alpha-beta"] {
+            let zip = sandbox.path().join(format!("{id}.zip"));
+            archive_named(&zip, id, id, "1.0.0", None, false);
+            install_into(&zip, &base).unwrap();
+        }
+        let other = base.join(".versions").join(format!("alpha-beta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        let update = sandbox.path().join("update.zip");
+        archive_named(&update, "alpha-beta", "alpha-beta", "2.0.0", None, false);
+        let staging = sandbox.path().join("staging");
+        install_into(&update, &staging).unwrap();
+        std::fs::rename(staging.join("alpha-beta"), &other).unwrap();
+        std::fs::write(base.join(".alpha-beta.active"), other.to_str().unwrap()).unwrap();
+        assert_eq!(snapshot_from(&base)["alpha-beta"].manifest.version, "2.0.0");
+        let owned = base.join(".versions").join(format!("alpha-{}", uuid::Uuid::new_v4()));
+        let owned_stage = sandbox.path().join("owned");
+        install_into(&sandbox.path().join("alpha.zip"), &owned_stage).unwrap();
+        std::fs::rename(owned_stage.join("alpha"), &owned).unwrap();
+        let ambiguous = base.join(".versions/alpha-unknown");
+        std::fs::create_dir_all(&ambiguous).unwrap();
+        std::fs::write(ambiguous.join("unknown"), b"unknown").unwrap();
+        remove_installed_from(&base, "alpha", false).unwrap();
+        assert!(!owned.exists());
+        assert!(other.is_dir(), "sibling generation lost");
+        assert!(ambiguous.join("unknown").is_file());
+        assert_eq!(snapshot_from(&base)["alpha-beta"].manifest.version, "2.0.0");
     }
 
     #[test]
@@ -1661,6 +1792,36 @@ mod tests {
         assert!(data.join("memory-history/characters/beta").is_dir());
         assert!(app_data.join(beta_dialog).is_file());
     }
+    #[test]
+    fn partial_cleanup_reports_failure_and_can_be_retried() {
+        let data = temp();
+        let invalid = data.path().join("dialogue.test");
+        std::fs::create_dir(&invalid).unwrap();
+        let cleanup = || remove_character_personal_data(data.path(), None, "alpha", &["dialogue.test"]);
+        assert!(cleanup().unwrap_err().contains("dialogue.test"));
+        std::fs::remove_dir(&invalid).unwrap();
+        cleanup().unwrap();
+        cleanup().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_history_and_extra_file_never_report_purge_success() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let data = temp();
+        let dir = data.path().join("memory-history/characters/alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = |path| std::fs::OpenOptions::new().write(true).create_new(true)
+            .share_mode(0).open(path).unwrap();
+        let locks = (lock(dir.join("entry")), lock(data.path().join("dialogue.test")));
+        let cleanup = || remove_character_personal_data(data.path(), None, "alpha", &["dialogue.test"]);
+        let error = cleanup().unwrap_err();
+        assert!(error.contains("记忆历史") && error.contains("dialogue.test"));
+        drop(locks);
+        cleanup().unwrap();
+        assert!(!dir.exists() && !data.path().join("dialogue.test").exists());
+    }
+
     #[test]
     fn digest_normalizes_only_text_crlf() {
         assert_eq!(payload_digest("a.JSON", b"a\r\nb"), payload_digest("a.json", b"a\nb"));
@@ -1789,7 +1950,9 @@ mod tests {
         import_character_package(archive_path.to_string_lossy().into_owned()).unwrap();
         assert!(!activate("test").unwrap(), "identical imports preserve the active generation");
         assert_eq!(active_root("test").unwrap(), original);
+        let old_package = Arc::downgrade(&ACTIVE.read().unwrap()["test"]);
         let borrowed = text("test", "identity.md");
+        let old_text = Arc::downgrade(&borrowed);
         let old_asset = asset_path("/chibi/test-idle-sheet.webp").unwrap();
         let pending = base.join(".pending/test");
         std::fs::create_dir_all(&pending).unwrap();
@@ -1811,10 +1974,13 @@ mod tests {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        assert_eq!(text("test", "identity.md"), "Test companion");
+        assert_eq!(text("test", "identity.md").as_ref(), "Test companion");
         activate("test").unwrap();
-        assert_eq!(text("test", "identity.md"), content);
-        assert_eq!(borrowed, "Test companion");
+        assert_eq!(text("test", "identity.md").as_ref(), content);
+        assert!(old_package.upgrade().is_none(), "a prompt must not pin its entire package");
+        assert_eq!(borrowed.as_ref(), "Test companion");
+        drop(borrowed);
+        assert!(old_text.upgrade().is_none(), "old text freed after its last reader");
         assert!(old_asset.is_file());
         assert_eq!(
             snapshot_from(&base)["test"].manifest.version,
@@ -1822,7 +1988,7 @@ mod tests {
             "restart keeps the same hot-loaded generation"
         );
         restore_active("test", Some(original)).unwrap();
-        assert_eq!(text("test", "identity.md"), "Test companion");
+        assert_eq!(text("test", "identity.md").as_ref(), "Test companion");
         assert_eq!(snapshot_from(&base)["test"].manifest.version, "1.0.0");
         std::fs::create_dir_all(&pending).unwrap();
         std::fs::write(
@@ -1834,7 +2000,7 @@ mod tests {
             activate("test").is_err(),
             "an incomplete update cannot replace a resident"
         );
-        assert_eq!(text("test", "identity.md"), "Test companion");
+        assert_eq!(text("test", "identity.md").as_ref(), "Test companion");
         assert!(old_asset.is_file());
         restore_active("test", None).unwrap();
     }
@@ -1933,14 +2099,33 @@ mod tests {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../release/characters")
             });
         let temp = temp();
+        let catalog_path = directory.join("catalog.json");
+        if !catalog_path.exists() {
+            // Clean checkouts without prebuilt release archives still verify self-containment via a synthetic ZIP.
+            let downloads = self::temp();
+            let archive_path = downloads.path().join("custom-self-contained.zip");
+            archive_named(&archive_path, "custom-self-contained", "CustomSelfContained", "1.0.0", None, false);
+            let installed = install_into(&archive_path, temp.path()).unwrap();
+            let isolated = self::temp();
+            assert!(install_archive(&archive_path, isolated.path(), true, Some("other"), None).is_err());
+            assert!(!isolated.path().join("custom-self-contained").exists());
+            install_archive(&archive_path, isolated.path(), true, Some("custom-self-contained"), None).unwrap();
+            std::fs::remove_file(&archive_path).unwrap();
+            assert!(!archive_path.exists());
+            let loaded = load(temp.path().join("custom-self-contained")).unwrap();
+            assert_eq!(loaded.manifest.id, "custom-self-contained");
+            assert!(!loaded.manifest.animations.is_empty());
+            for (file, expected_hash) in &installed.files {
+                let bytes = std::fs::read(loaded.root.join(file)).unwrap();
+                assert_eq!(format!("{:x}", Sha256::digest(bytes)), *expected_hash);
+            }
+            return;
+        }
         let catalog: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(directory.join("catalog.json")).unwrap())
-                .unwrap();
-        let ids = ["vivian", "nana", "deepseek", "claude", "chatgpt"];
-        for id in ids {
-            let filename = catalog.iter().find(|row| row["id"] == id).unwrap()["filename"]
-                .as_str()
-                .unwrap();
+            serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
+        for row in &catalog {
+            let id = row["id"].as_str().unwrap();
+            let filename = row["filename"].as_str().unwrap();
             let downloads = self::temp();
             let path = downloads.path().join(filename);
             std::fs::copy(directory.join(filename), &path).unwrap();
@@ -1954,9 +2139,7 @@ mod tests {
             assert_eq!(installed.id, id);
             let loaded = load(temp.path().join(id)).unwrap();
             assert_eq!(loaded.manifest.animations, installed.animations);
-            let original = matches!(id, "vivian" | "nana");
-            if !original {
-                assert!(!loaded.manifest.animations.contains_key("blink"));
+            if !loaded.manifest.animations.contains_key("blink") {
                 assert!(serde_json::from_str::<serde_json::Value>(&loaded.texts["platforms.json"]).is_ok());
                 assert!(!loaded.texts["coding_voice.md"].trim().is_empty());
                 assert!(!loaded.texts["diary_voice.zh.md"].trim().is_empty());
@@ -2003,6 +2186,6 @@ mod tests {
                 "a fresh startup recovers animation configuration from installed data");
             assert!(!only[id].texts["relationships.md"].trim().is_empty());
         }
-        assert_eq!(snapshot_from(temp.path()).len(), ids.len());
+        assert_eq!(snapshot_from(temp.path()).len(), catalog.len());
     }
 }

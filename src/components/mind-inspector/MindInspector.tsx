@@ -9,10 +9,8 @@ import { CHARACTER_IDS, type CharacterId } from '../../characters';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen, emit } from '@tauri-apps/api/event';
-import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { House, Menu } from 'lucide-react';
-import { openRoomWindow } from '../../utils/roomWindow';
+import { Menu } from 'lucide-react';
 import { reportInspectorNav } from '../../utils/inspectorAttention';
 import { useSpringGlider } from '../../hooks/useSpringGlider';
 import {
@@ -136,13 +134,11 @@ const MindInspector: React.FC = () => {
       case 'mind':
         return { key: 'graph', params: base };
       case 'overview':
-        if (base.sub === 'graph' || base.sub === 'profile') return resolveNav(base.sub, base);
+        if (base.sub === 'graph') return resolveNav(base.sub, base);
         return { key: 'graph', params: base };
       case 'journal':
         if (base.sub === 'notebook' || base.sub === 'todo' || base.sub === 'scheduler' || base.sub === 'planner') return resolveNav(base.sub, base);
         return { key: 'diary', params: base };
-      case 'profile':
-        return { key: 'graph', params: { ...base, sub: 'profile' } };
       case 'todo':
       case 'scheduler':
         return { key: 'planner', params: { ...base, sub: page } };
@@ -171,7 +167,7 @@ const MindInspector: React.FC = () => {
         notebookId: nbId,
         notebookCharacter: (nbChar as CharacterId) || (CHARACTER_IDS[0] ?? ''),
       });
-    } else if (navParam && (['overview', 'journal', 'code', 'mind', 'graph', 'profile', 'diary', 'notebook', 'planner', 'todo', 'scheduler']).includes(navParam)) {
+    } else if (navParam && (['overview', 'journal', 'code', 'mind', 'graph', 'diary', 'notebook', 'planner', 'todo', 'scheduler']).includes(navParam)) {
       navigateTo(navParam as NavKey, { workSessionId: params.get('work_session') || undefined, browserRequest: params.get('browser') === '1' ? Date.now() : undefined });
     }
     void (async () => {
@@ -180,7 +176,7 @@ const MindInspector: React.FC = () => {
           'memory:navigate',
           (e) => {
             const p = e.payload;
-            if (['mind', 'graph', 'profile', 'diary', 'notebook', 'planner', 'todo', 'scheduler', 'code', 'overview', 'journal'].includes(p.page)) {
+            if (['mind', 'graph', 'diary', 'notebook', 'planner', 'todo', 'scheduler', 'code', 'overview', 'journal'].includes(p.page)) {
               navigateTo(p.page as NavKey, {
                 workSessionId: p.workSessionId,
                 browserRequest: p.browserRequest,
@@ -229,35 +225,6 @@ const MindInspector: React.FC = () => {
     } catch {
       /* ignore */
     }
-  }, []);
-
-  // 3D 公寓入口：独立全屏窗口，与主窗口快捷键走同一入口、复用同一实例。
-  //
-  // 心智观察器是全屏置顶窗口，房间窗口不是——它只要还在屏上，房间就会被整个
-  // 压在下面，首屏 loading 层一帧都露不出来。所以这里不是隐藏而是直接关掉本
-  // 窗口，退出公寓后也不再恢复。
-  //
-  // openRoomWindow 内部保证「关闭自己是最后一步」：本窗口销毁后，这个 JS 上下文
-  // 里未返回的 IPC 会全部丢失，顺序反了房间窗口就再也 show 不出来。
-  const openApartment = useCallback(() => {
-    void openRoomWindow(t('room.title', { defaultValue: '公寓' }), {
-      closeInspector: true,
-    });
-  }, [t]);
-  const [apartmentEnabled, setApartmentEnabled] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = () => {
-      void invoke<{ enabled: boolean }>('apartment_plugin_status')
-        .then((status) => { if (!cancelled) setApartmentEnabled(status.enabled); })
-        .catch(() => { if (!cancelled) setApartmentEnabled(false); });
-    };
-    refresh();
-    let unlisten: (() => void) | undefined;
-    void listen('apartment:status-changed', refresh).then((dispose) => {
-      if (cancelled) dispose(); else unlisten = dispose;
-    });
-    return () => { cancelled = true; unlisten?.(); };
   }, []);
 
   // 页面可注入共享标题行工具栏（切换页面时自动清空）
@@ -313,15 +280,6 @@ const MindInspector: React.FC = () => {
           </div>
           <div className="mind-sb-cover-extra">
             {headerExtra}
-            {apartmentEnabled && <button
-              type="button"
-              onClick={openApartment}
-              title={t('mind_inspector.action_apartment')}
-              className="mind-sb-cover-apartment"
-            >
-              <House size={14} strokeWidth={2.1} />
-              <span>{t('mind_inspector.action_apartment')}</span>
-            </button>}
             <span className="mind-sb-cover-seal">
               {formattedDateSeal}
             </span>

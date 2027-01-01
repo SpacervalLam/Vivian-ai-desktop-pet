@@ -1,3 +1,4 @@
+import { emptyPackageCatalog, rustFunction } from './helpers/rust-fixtures.mjs';
 /**
  * 心情 → 点缀链路的隔离验证（mood_cue / homeostasis / auto_trigger）。
  *
@@ -7,7 +8,7 @@
  * 以及各模块自带的单测。
  *
  * 覆盖：
- *   psychology/{emotion,needs,appraisal,relationship,mood,homeostasis,mood_cue}.rs
+ *   psychology/{emotion,needs,appraisal,relationship,endocrine,persona,mood,homeostasis,mood_cue}.rs
  *   engine/auto_trigger.rs
  *
  * 用法：node tests/mood-cue-homeostasis.test.mjs
@@ -22,7 +23,7 @@ const SRC = path.join(ROOT, 'src-tauri', 'src');
 const CRATE = path.join(ROOT, 'tmp', 'mood-cue-homeostasis');
 
 /** 生产模块 → mini-crate 里的挂载路径（用绝对路径避免 Windows 盘符转义） */
-const psymods = ['emotion', 'needs', 'appraisal', 'relationship', 'mood', 'homeostasis', 'mood_cue'];
+const psymods = ['emotion', 'needs', 'appraisal', 'relationship', 'endocrine', 'persona', 'mood', 'homeostasis', 'mood_cue'];
 
 const mount = (mod) => `    #[path = "${path.join(SRC, 'psychology', `${mod}.rs`).replaceAll('\\', '/')}"]
     pub mod ${mod};`;
@@ -30,6 +31,8 @@ const mount = (mod) => `    #[path = "${path.join(SRC, 'psychology', `${mod}.rs`
 const lib = `// 由 tests/mood-cue-homeostasis.test.mjs 生成，勿手改。
 // 只挂载「心情 -> 点缀」链路的生产模块，其余应用边界用桩替代。
 
+pub mod character_packages { ${emptyPackageCatalog} }
+pub mod character_behavior { ${rustFunction('character_behavior', 'idle_asleep_motion')} }
 pub mod pipeline {
     pub mod prompt_modules {
         pub fn normalize_lang(lang: &str) -> &str { lang }
@@ -81,6 +84,8 @@ pub mod engine {
         pub struct ModelManifest;
 
         impl ModelManifest {
+            // The manifest integration test runs in the desktop crate.
+            pub fn from_chibi_vocab_for_test(_id: &str) -> Option<Self> { None }
             pub fn load_from_dir(_dir: &std::path::Path) -> Result<Self, String> {
                 Err("mini-crate 未挂载模型资源目录".to_string())
             }

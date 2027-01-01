@@ -30,7 +30,7 @@ tokio={version="1",features=["rt-multi-thread","macros","time"]}
 reqwest={version="0.12",default-features=false,features=["json","rustls-tls","http2"]}
 `);
 await writeFile(path.join(dir, 'src', 'lib.rs'), `#![allow(dead_code)]
-pub mod brain { pub mod coding_agent { #[derive(Clone)] pub struct CodingImage; } }
+pub mod types { #[path="${source('types/attachment.rs')}"] pub mod attachment; }
 pub mod network { pub mod http_client {
     pub fn get_global_client() -> reqwest::Client {
         static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(reqwest::Client::new);

@@ -62,9 +62,11 @@ pub const CODING_MODES: &[&str] = &["standard", "code", "minimal", crate::provid
 /// （create_skill / use_skill）与构建新工具（create_tool，经用户预览卡片授权）。
 pub const CODING_TOOLS: &[&str] = &[
     "computer_action",
+    "computer_plan",
     "computer_state",
     "take_screenshot",
     "web_search",
+    "image_search",
     "read_content",
     "read_file",
     "read_spilled_result",
@@ -159,7 +161,7 @@ pub const WORK_WEB_BROWSER_TOOLS: &[&str] = &[
     "mcp__browser__snapshot", "mcp__browser__get_text", "mcp__browser__scroll",
     "mcp__browser__wait", "mcp__browser__back", "mcp__browser__forward", "mcp__browser__reload",
     "mcp__browser__tabs", "mcp__browser__open_tab", "mcp__browser__select_tab", "mcp__browser__close_tab",
-    "mcp__browser__screenshot", "mcp__browser__click", "mcp__browser__type", "mcp__browser__press",
+    "mcp__browser__screenshot", "mcp__browser__visual", "mcp__browser__click", "mcp__browser__type", "mcp__browser__press",
     "mcp__browser__hover", "mcp__browser__select_option", "mcp__browser__run", "mcp__browser__run_result",
 ];
 
@@ -258,17 +260,7 @@ pub enum CodingRole {
     Notice,
 }
 
-/// 用户消息附带的图片（base64 内联）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodingImage {
-    /// MIME 类型（image/png / image/jpeg / image/webp / image/gif）
-    pub media_type: String,
-    /// base64 数据（不含 data: 前缀）
-    pub data: String,
-    /// 原文件名（可空）
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub name: Option<String>,
-}
+pub use crate::types::attachment::CodingImage;
 
 /// 智能体渲染的可视化组件（show_widget 工具，SVG）。
 ///
@@ -371,6 +363,19 @@ pub enum CodingStatus {
     Canceled,
 }
 
+#[derive(Serialize)]
+pub struct CompanionWorkItem {
+    pub session_id: String,
+    title: String,
+    pub running: bool,
+    pub resumable: bool,
+    pub stage: String,
+    steps: u64,
+    pub revision: u64,
+    #[serde(skip)]
+    updated_at: i64,
+}
+
 /// 会话累计 token 用量（input 为未命中缓存的输入）。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct CodingTokenUsage {
@@ -426,6 +431,30 @@ pub struct PendingInput {
     pub images: Vec<CodingImage>,
     #[serde(default)]
     pub file_refs: Vec<CodingFileRef>,
+    /// 发起方标识："user" | "companion:<char_id>" | "supervisor:<char_id>"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+}
+
+/// 将内部 actor 标识格式化为可读标签。
+pub fn format_actor_label(actor: &str) -> String {
+    if let Some(cid) = actor.strip_prefix("companion:") {
+        format!("桌宠 {}", crate::cross_character::display_name(cid))
+    } else if let Some(cid) = actor.strip_prefix("supervisor:") {
+        format!("桌宠 {}（监工）", crate::cross_character::display_name(cid))
+    } else if actor == "user" || actor.trim().is_empty() {
+        "用户".into()
+    } else {
+        actor.to_string()
+    }
+}
+
+/// 提取 actor 中的桌宠 ID（若是桌宠或监工发起）。
+pub fn actor_companion_id(actor: &str) -> Option<&str> {
+    actor
+        .strip_prefix("companion:")
+        .or_else(|| actor.strip_prefix("supervisor:"))
+        .filter(|s| !s.trim().is_empty())
 }
 
 #[path = "coding_input_service.rs"]
@@ -521,6 +550,15 @@ pub struct CodingSession {
     /// 列出文件名可靠得多。这份数据只面向界面，不进 LLM 上下文。
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub message_changes: HashMap<usize, Vec<CodingFileChangeView>>,
+    /// 单条用户/桌宠指令的发言人归因（消息下标 → "user" | "companion:<char_id>" | "supervisor:<char_id>"）。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub message_actors: HashMap<usize, String>,
+    /// 乐观并发版本号：每次新消息、队列/目标/计划/状态变更单调递增，防止多桌宠并发决策覆盖。
+    #[serde(default)]
+    pub revision: u64,
+    /// 参与过该会话的协作者列表（"user" 与各桌宠 char_id，去重保序）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<String>,
     #[serde(default = "default_history_loaded")]
     pub history_loaded: bool,
     #[serde(default)]
@@ -617,6 +655,7 @@ struct WorkRequestView {
     compacted: Option<String>,
     work_todos: Vec<WorkTodo>,
     messages: Vec<CodingMessage>,
+    message_actors: HashMap<usize, String>,
 }
 
 fn default_work_todo_status() -> String {
@@ -1016,6 +1055,8 @@ fn restore_tool_pairs(session: &mut CodingSession, start: usize, receipts: &Hash
             .map(|(index, change)| (if index >= insert_at { index + count } else { index }, change)).collect();
         session.message_feedback = std::mem::take(&mut session.message_feedback).into_iter()
             .map(|(index, value)| (if index >= insert_at { index + count } else { index }, value)).collect();
+        session.message_actors = std::mem::take(&mut session.message_actors).into_iter()
+            .map(|(index, value)| (if index >= insert_at { index + count } else { index }, value)).collect();
     }
 }
 fn coding_session_head(session: &CodingSession) -> CodingSession {
@@ -1048,6 +1089,28 @@ pub(crate) struct SessionModel {
     pub level: &'static str,
     pub context_window: u64,
 }
+
+/// 全局编程智能体服务单例。
+pub static CODING_AGENT: once_cell::sync::Lazy<Arc<CodingAgentService>> =
+    once_cell::sync::Lazy::new(|| Arc::new(CodingAgentService::new()));
+
+/// A lightweight adapter keeps the session catalog lazy until the first tool call.
+pub(crate) struct LiveWorkPolicy;
+
+impl crate::tools::access::WorkSessionPolicy for LiveWorkPolicy {
+    fn refresh_tool_context(&self, context: &ToolUseContext) -> ToolUseContext {
+        CODING_AGENT.refresh_tool_context(context)
+    }
+
+    fn tool_execution_policy(
+        &self,
+        context: &ToolUseContext,
+    ) -> Result<Option<(bool, bool)>, String> {
+        CODING_AGENT.tool_execution_policy(context)
+    }
+}
+
+mod run;
 
 /// 编程智能体服务：轻量会话注册表 + 按需历史 + agent loop。
 pub struct CodingAgentService {
@@ -1249,6 +1312,9 @@ impl CodingAgentService {
             file_changes: Vec::new(),
             message_feedback: HashMap::new(),
             message_changes: HashMap::new(),
+            message_actors: HashMap::new(),
+            revision: 0,
+            participants: Vec::new(),
             history_loaded: true,
             stored_message_count: 0,
             last_reply_preview: None, search_excerpt: None,
@@ -1644,10 +1710,13 @@ impl CodingAgentService {
         fork.permission = base.permission.clone();
         fork.model_id = base.model_id.clone();
         fork.reasoning_level = base.reasoning_level.clone();
+        fork.context_window = base.context_window;
         fork.title = format!("{}（fork）", base.title);
         fork.messages = slice;
         fork.message_changes = base.message_changes.into_iter().filter(|(i, _)| *i <= message_index).collect();
         fork.message_feedback = base.message_feedback.into_iter().filter(|(i, _)| *i <= message_index).collect();
+        fork.message_actors = base.message_actors.into_iter().filter(|(i, _)| *i <= message_index).collect();
+        fork.revision = 0;
         self.sessions.write().insert(fork.session_id.clone(), fork.clone());
         self.persist();
         Ok(fork)
@@ -1674,6 +1743,7 @@ impl CodingAgentService {
             crate::brain::work_question::global_work_question_registry()
                 .cancel_session(session_id);
             crate::brain::work_notices::global().drop_session(session_id);
+            crate::brain::work_supervisor::global().drop_session(session_id);
             if let Err(error) = super::coding_workflow::remove_session(&get_user_data_dir().join("coding_workflow"), session_id) {
                 tracing::error!("Workflow snapshot cleanup: {error}");
             }
@@ -1685,6 +1755,36 @@ impl CodingAgentService {
     /// 会话简表（列表页用）。
     pub fn list_sessions(&self) -> Vec<CodingSession> {
         self.sessions.read().heads().into_iter().map(|(_, head)| head).collect()
+    }
+
+    // Polling a call should neither hydrate archives nor copy unrelated chat previews.
+    pub fn companion_work_items(&self, character: &str) -> Vec<CompanionWorkItem> {
+        let acl = super::work_project_acl::global();
+        let mut items: Vec<_> = self.sessions.read().values()
+            .filter(|s| s.char_id == character && s.delegated_by_companion && acl.can_control_session(s, character))
+            .filter_map(|s| {
+                let stage = if s.history_loaded {
+                    super::work_stage::work_stage(work_signals(s)).as_str()
+                } else {
+                    s.stage.as_deref().unwrap_or("idle")
+                };
+                if s.status == CodingStatus::Idle && !s.resume_available && stage == "idle" {
+                    return None;
+                }
+                let running = s.status == CodingStatus::Running;
+                Some(CompanionWorkItem {
+                    session_id: s.session_id.clone(),
+                    title: s.title.chars().take(96).collect(),
+                    running,
+                    resumable: stage != "answer" && !running && (s.resume_available || s.status == CodingStatus::Canceled),
+                    stage: stage.to_owned(),
+                    steps: s.stats.steps,
+                    revision: s.revision,
+                    updated_at: s.updated_at,
+                })
+            }).collect();
+        items.sort_by_key(|s| (!s.running, std::cmp::Reverse(s.updated_at)));
+        items
     }
 
     pub fn list_sessions_page(&self, offset: usize, limit: usize) -> Vec<CodingSession> {
@@ -2400,16 +2500,26 @@ impl CodingAgentService {
             }
         }
         // 工具结果统一是 standard_success 信封 `{ data: {...}, message, error, success }`，
-        // unified diff 在内层 `data` 里。此处曾直接读顶层 `result.data["diff"]`——
-        // 永远取不到，导致「变更」页对所有工具都显示「无 diff」。按真实层级取。
+        // unified diff 在内层 `data` 里；若为节省上下文已剥离，则从 `result.file_edit` 现算，
+        // 避免大文件写入因预算截断丢失「变更」页 diff。
         let diff = result
             .data
             .as_ref()
             .and_then(|d| d.get("data"))
             .and_then(|d| d.get("diff"))
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                result.file_edit.as_ref().map(|edit| {
+                    crate::tools::builtin::coding_tools::build_write_diff(
+                        &edit.path,
+                        edit.before.as_deref(),
+                        &edit.after,
+                    )
+                })
+            })
+            .unwrap_or_default();
         // diff 缺失（结果被预算截断、内容无变化等）时退化为「以写入内容行数计为新增」
         let (added, removed) = if diff.trim().is_empty() {
             let lines = arguments
@@ -2525,6 +2635,450 @@ impl CodingAgentService {
         Ok(true)
     }
 
+    /// 派生工作会话的「在等谁」状态（复用 work_stage 单一真相源）。
+    pub fn session_stage(&self, session_id: &str) -> Option<super::work_stage::WorkStage> {
+        let session = self.get_session(session_id)?;
+        Some(super::work_stage::work_stage(work_signals(&session)))
+    }
+
+    /// 若会话处于计划模式且已产出待批准方案草案，返回方案正文。
+    pub fn pending_plan_draft(&self, session_id: &str) -> Option<String> {
+        let session = self.get_session(session_id)?;
+        let idx = session.plan_draft_index.filter(|_| session.plan_mode)?;
+        session
+            .messages
+            .get(idx)
+            .filter(|m| m.role == CodingRole::Assistant && !m.content.trim().is_empty())
+            .map(|m| m.content.clone())
+    }
+
+    /// 陪伴侧向运行中的会话可靠追加第 2/3…N 轮消息（统一走持久化 `input_queue`）。
+    ///
+    /// 返回会话当前乐观并发版本号。
+    pub fn session_revision(&self, session_id: &str) -> Option<u64> {
+        self.sessions.read().get(session_id).map(|s| s.revision)
+    }
+
+    fn record_participant_locked(session: &mut CodingSession, actor: &str) {
+        let participant = actor_companion_id(actor).unwrap_or("user");
+        if !session.participants.iter().any(|p| p == participant) {
+            session.participants.push(participant.to_string());
+        }
+    }
+
+    /// 陪伴侧向运行中的工作会话投递后续指令（走持久化 `input_queue`，支持 `steer` 引导与 `queue` 排队）。
+    ///
+    /// - 权限按项目级 ACL 判定（不再限制为 `session.char_id`）；
+    /// - 支持 `expected_revision` 乐观并发检查，避免基于过期视图覆盖用户或同伴的新进展；
+    /// - 返回 `Ok(true)` 表示消息已入队（`Steering` 引导或 `FollowUp` 排队）；
+    /// - 返回 `Ok(false)` 表示会话当前空闲，调用方可直接 `send_message_as_actor` 立即启动新一轮；
+    /// - 若会话正卡在 `work_ask_user`，明确返回错误引导调用 `control_work_session(action="answer_question")`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_companion_message(
+        &self,
+        app: Option<&tauri::AppHandle>,
+        char_id: &str,
+        session_id: &str,
+        text: &str,
+        images: Vec<CodingImage>,
+        file_refs: Vec<CodingFileRef>,
+        delivery: &str,
+        actor: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<bool, String> {
+        if text.trim().is_empty() && images.is_empty() && file_refs.is_empty() {
+            return Err("补充要求不能为空".into());
+        }
+        if super::work_question::global_work_question_registry()
+            .pending_for(session_id)
+            .is_some()
+        {
+            return Err(
+                "当前工作会话正在等待问题回答，请先用 control_work_session(action=\"answer_question\") 回答问题"
+                    .into(),
+            );
+        }
+        let (is_running, mode) = {
+            let sessions = self.sessions.read();
+            let session = sessions.get(session_id).ok_or("工作会话不存在")?;
+            if !super::work_project_acl::global().can_control_session(session, char_id) {
+                return Err(
+                    "当前桌宠对该项目仅有只读权限，无法操控其会话；如需操控请先在工作台为该项目授予该桌宠权限"
+                        .into(),
+                );
+            }
+            if let Some(expected) = expected_revision {
+                if session.revision != expected {
+                    return Err(format!(
+                        "会话已被其他参与者推进（当前 revision={}，预期 {}），请先调用 get_work_status 查看最新进展后再决定下一步",
+                        session.revision, expected
+                    ));
+                }
+            }
+            (session.status == CodingStatus::Running, session.mode.clone())
+        };
+        if !is_running {
+            return Ok(false);
+        }
+        let want_steer = delivery.eq_ignore_ascii_case("steer")
+            && mode != "code"
+            && matches!(work_slash::parse(text), SlashAction::Message);
+        let action = if want_steer { "add_steering" } else { "add" };
+        let queued_id = uuid::Uuid::new_v4().to_string();
+        self.change_input_queue(
+            session_id,
+            action,
+            &queued_id,
+            PendingInput {
+                content: text.to_string(),
+                images,
+                file_refs,
+                actor: Some(actor.to_string()),
+            },
+        )?;
+        {
+            let mut sessions = self.sessions.write();
+            if let Some(s) = sessions.get_mut(session_id) {
+                s.revision = s.revision.saturating_add(1);
+                Self::record_participant_locked(s, actor);
+            }
+        }
+        if let Some(app) = app {
+            self.emit_input_queue(app, session_id);
+        }
+        super::coding_event_log::record(
+            session_id,
+            None,
+            "companion_guidance_queued",
+            serde_json::json!({
+                "character_id": char_id,
+                "actor": actor,
+                "content": text,
+                "delivery": if want_steer { "steer" } else { "queue" },
+                "queued_id": queued_id,
+            }),
+        );
+        Ok(true)
+    }
+
+    /// 陪伴侧统一发送或排队第 2/3…N 条消息，并消除 Running→Idle 临界窗口漏触发。
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_companion_message(
+        self: &Arc<Self>,
+        app: tauri::AppHandle,
+        char_id: &str,
+        session_id: &str,
+        router: ModelRouter,
+        tool_system: Arc<ToolSystem>,
+        text: String,
+        images: Vec<CodingImage>,
+        file_refs: Vec<CodingFileRef>,
+        max_rounds: usize,
+        delivery: &str,
+        actor: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<&'static str, String> {
+        let queued = self.enqueue_companion_message(
+            Some(&app),
+            char_id,
+            session_id,
+            &text,
+            images.clone(),
+            file_refs.clone(),
+            delivery,
+            actor,
+            expected_revision,
+        )?;
+        if queued {
+            // 若在入队瞬间旧轮次正好落定为 Idle，立即驱动队列以免消息滞留。
+            if self.session_status(session_id) != Some(CodingStatus::Running) {
+                self.dispatch_input_queue(app, session_id, router, tool_system, max_rounds);
+                return Ok("started");
+            }
+            return Ok(if delivery.eq_ignore_ascii_case("steer") {
+                "steered"
+            } else {
+                "queued"
+            });
+        }
+        self.send_message_as_actor(
+            app,
+            session_id.to_string(),
+            router,
+            tool_system,
+            text,
+            images,
+            file_refs,
+            max_rounds,
+            false,
+            false,
+            Some(actor.to_string()),
+        )?;
+        Ok("started")
+    }
+
+    /// 陪伴侧开关计划模式（按项目级桌宠 ACL 鉴权）。
+    pub fn set_plan_mode_for_session(
+        &self,
+        char_id: &str,
+        session_id: &str,
+        enabled: bool,
+    ) -> Result<String, String> {
+        {
+            let mut sessions = self.sessions.write();
+            let s = sessions.get_mut(session_id).ok_or("工作会话不存在")?;
+            if !super::work_project_acl::global().can_control_session(s, char_id) {
+                return Err("当前桌宠对该项目仅有只读权限，无法切换计划模式".into());
+            }
+            if s.status == CodingStatus::Running {
+                return Err("会话运行中不能直接切换计划模式".into());
+            }
+            if !enabled || s.plan_mode != enabled {
+                s.plan = None;
+                s.plan_draft_index = None;
+            }
+            s.plan_mode = enabled;
+            s.revision = s.revision.saturating_add(1);
+            Self::record_participant_locked(s, &format!("companion:{char_id}"));
+            s.updated_at = chrono::Utc::now().timestamp_millis();
+        }
+        self.persist();
+        Ok(if enabled {
+            "已开启计划模式：工作侧将先只读调研并输出方案，等待批准后再执行。".into()
+        } else {
+            "已关闭计划模式。".into()
+        })
+    }
+
+    /// 陪伴侧设置或清除工作会话的持久目标（按项目级桌宠 ACL 鉴权）。
+    pub fn set_goal_for_session(
+        &self,
+        char_id: &str,
+        session_id: &str,
+        goal: Option<&str>,
+    ) -> Result<String, String> {
+        let message = {
+            let mut sessions = self.sessions.write();
+            let s = sessions.get_mut(session_id).ok_or("工作会话不存在")?;
+            if !super::work_project_acl::global().can_control_session(s, char_id) {
+                return Err("当前桌宠对该项目仅有只读权限，无法修改会话目标".into());
+            }
+            let msg = match goal.map(str::trim).filter(|g| !g.is_empty()) {
+                Some(objective) => {
+                    validate_goal(objective)?;
+                    s.goal = Some(objective.to_string());
+                    if s.goal_status.is_none() {
+                        s.goal_status = Some(GoalStatus::Active);
+                    }
+                    format!("已更新会话目标：{objective}")
+                }
+                None => {
+                    s.goal = None;
+                    s.goal_status = None;
+                    s.goal_task_id = None;
+                    "已清除会话目标。".into()
+                }
+            };
+            s.revision = s.revision.saturating_add(1);
+            Self::record_participant_locked(s, &format!("companion:{char_id}"));
+            s.updated_at = chrono::Utc::now().timestamp_millis();
+            msg
+        };
+        self.persist();
+        Ok(message)
+    }
+
+    /// 将本地图片路径编码为 `CodingImage`（限制在授权工作区或用户数据图片/附件目录内，单张 ≤ 4 MiB）。
+    pub fn build_image_from_path(
+        path: &str,
+        working_directory: &str,
+        extra_workspaces: &[ExtraWorkspace],
+    ) -> Result<CodingImage, String> {
+        let raw = path.trim();
+        if raw.is_empty() {
+            return Err("图片路径不能为空".into());
+        }
+        let candidate = std::path::Path::new(raw);
+        let abs = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else if !working_directory.trim().is_empty() {
+            std::path::Path::new(working_directory).join(candidate)
+        } else {
+            return Err(format!("图片路径必须为绝对路径：{raw}"));
+        };
+        let abs_str = abs.to_string_lossy().into_owned();
+        let data_dir = get_user_data_dir();
+        let allowed_extra = [
+            data_dir.join("images").to_string_lossy().into_owned(),
+            data_dir.join("attachments").to_string_lossy().into_owned(),
+        ];
+        let authorized = crate::tools::types::is_path_within_any(
+            &abs_str,
+            working_directory,
+            extra_workspaces
+                .iter()
+                .map(|w| w.path.as_str())
+                .chain(allowed_extra.iter().map(String::as_str)),
+        );
+        if !authorized {
+            return Err(format!("图片不在工作区或授权附件目录内：{raw}"));
+        }
+        let meta = std::fs::metadata(&abs).map_err(|e| format!("读取图片失败 ({raw}): {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("不是普通图片文件：{raw}"));
+        }
+        const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+        if meta.len() > MAX_IMAGE_BYTES {
+            return Err(format!("图片超过 4 MiB 上限：{raw}"));
+        }
+        let ext = abs
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let media_type = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            _ => return Err(format!("不支持的图片格式 .{ext}（支持 png/jpg/webp/gif）")),
+        };
+        let bytes = std::fs::read(&abs).map_err(|e| format!("读取图片内容失败 ({raw}): {e}"))?;
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        let name = abs
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+        Ok(CodingImage {
+            media_type: media_type.into(),
+            data,
+            name,
+        })
+    }
+
+    /// 构建供陪伴侧感知的分轮时间线视图（保留用户/桌宠指令、助手回复、工具成败摘要与改动文件，不含巨型原始工具输出）。
+    pub fn recent_turns_view(
+        &self,
+        session_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Option<serde_json::Value> {
+        let session = self.get_session(session_id)?;
+        let limit = limit.clamp(1, 20);
+        let mut turns: Vec<serde_json::Value> = Vec::new();
+        let mut current_user: Option<(usize, &CodingMessage)> = None;
+        let mut current_tools: Vec<serde_json::Value> = Vec::new();
+        let mut current_replies: Vec<String> = Vec::new();
+        let mut current_errors: Vec<String> = Vec::new();
+        let mut current_changes: Vec<String> = Vec::new();
+
+        let flush = |turns: &mut Vec<serde_json::Value>,
+                     user: &mut Option<(usize, &CodingMessage)>,
+                     tools: &mut Vec<serde_json::Value>,
+                     replies: &mut Vec<String>,
+                     errors: &mut Vec<String>,
+                     changes: &mut Vec<String>| {
+            if user.is_none() && tools.is_empty() && replies.is_empty() && errors.is_empty() {
+                return;
+            }
+            let turn_index = turns.len() + 1;
+            let user_val = user.take().map(|(msg_idx, m)| {
+                let actor = session
+                    .message_actors
+                    .get(&msg_idx)
+                    .map(String::as_str)
+                    .unwrap_or("user");
+                serde_json::json!({
+                    "actor": actor,
+                    "actor_label": format_actor_label(actor),
+                    "content": truncate_chars(&m.content, 500),
+                    "guided": m.guided == Some(true),
+                    "interjected": m.interjected == Some(true),
+                    "timestamp": m.timestamp,
+                })
+            });
+            let tool_list: Vec<_> = tools.drain(..).take(12).collect();
+            let reply_text = replies
+                .drain(..)
+                .last()
+                .map(|r| truncate_chars(&r, 900))
+                .unwrap_or_default();
+            let err_list: Vec<_> = errors.drain(..).take(4).collect();
+            let changed_files: Vec<_> = changes.drain(..).take(12).collect();
+            turns.push(serde_json::json!({
+                "turn": turn_index,
+                "instruction": user_val,
+                "tools": tool_list,
+                "assistant_reply": reply_text,
+                "errors": err_list,
+                "changed_files": changed_files,
+            }));
+        };
+
+        for (idx, msg) in session.messages.iter().enumerate() {
+            match msg.role {
+                CodingRole::User => {
+                    flush(
+                        &mut turns,
+                        &mut current_user,
+                        &mut current_tools,
+                        &mut current_replies,
+                        &mut current_errors,
+                        &mut current_changes,
+                    );
+                    current_user = Some((idx, msg));
+                }
+                CodingRole::ToolResult => {
+                    current_tools.push(serde_json::json!({
+                        "tool": msg.tool_name.as_deref().unwrap_or("unknown"),
+                        "success": msg.tool_success == Some(true),
+                        "brief": truncate_chars(&msg.content, 160),
+                    }));
+                }
+                CodingRole::Assistant => {
+                    if !msg.content.trim().is_empty() {
+                        current_replies.push(msg.content.clone());
+                    }
+                    if let Some(files) = session.message_changes.get(&idx) {
+                        for f in files {
+                            if !current_changes.iter().any(|p| p == &f.path) {
+                                current_changes.push(f.path.clone());
+                            }
+                        }
+                    }
+                }
+                CodingRole::Error => {
+                    if !msg.content.trim().is_empty() {
+                        current_errors.push(truncate_chars(&msg.content, 240));
+                    }
+                }
+                _ => {}
+            }
+        }
+        flush(
+            &mut turns,
+            &mut current_user,
+            &mut current_tools,
+            &mut current_replies,
+            &mut current_errors,
+            &mut current_changes,
+        );
+
+        let total = turns.len();
+        let end = total.saturating_sub(offset);
+        let start = end.saturating_sub(limit);
+        let slice = turns[start..end].to_vec();
+        Some(serde_json::json!({
+            "total_turns": total,
+            "returned_turns": slice.len(),
+            "offset_from_latest": offset,
+            "has_more": start > 0,
+            "revision": session.revision,
+            "participants": session.participants,
+            "turns": slice,
+        }))
+    }
+
     /// 发送用户消息并驱动 agent loop（fire-and-forget，事件实时广播给前端）。
     pub fn send_message(
         self: &Arc<Self>,
@@ -2542,6 +3096,38 @@ impl CodingAgentService {
         self.send_composer_message(app, session_id, Some(router), tool_system, text, images, file_refs, max_rounds, interjected, guided)
     }
 
+    /// 带显式发言人归因（如 `"companion:vivian"` / `"supervisor:nana"`）发送消息。
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_message_as_actor(
+        self: &Arc<Self>,
+        app: tauri::AppHandle,
+        session_id: String,
+        router: ModelRouter,
+        tool_system: Arc<ToolSystem>,
+        text: String,
+        images: Vec<CodingImage>,
+        file_refs: Vec<CodingFileRef>,
+        max_rounds: usize,
+        interjected: bool,
+        guided: bool,
+        actor: Option<String>,
+    ) -> Result<(), String> {
+        self.start_message(
+            app,
+            session_id,
+            Some(router),
+            tool_system,
+            text,
+            images,
+            file_refs,
+            max_rounds,
+            interjected,
+            guided,
+            None,
+            actor,
+        )
+    }
+
     pub(crate) fn composer_requires_model(text: &str) -> bool {
         work_slash::parse(text).requires_model()
     }
@@ -2556,20 +3142,21 @@ impl CodingAgentService {
         if pause && images.is_empty() && file_refs.is_empty() && self.cancel_run(&session_id, true) {
             return Ok(());
         }
-        self.start_message(app, session_id, router, tool_system, text, images, file_refs, max_rounds, interjected, guided, None)
+        self.start_message(app, session_id, router, tool_system, text, images, file_refs, max_rounds, interjected, guided, None, Some("user".into()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_message(
         self: &Arc<Self>, app: tauri::AppHandle, session_id: String, router: Option<ModelRouter>,
         tool_system: Arc<ToolSystem>, mut text: String, mut images: Vec<CodingImage>,
         mut file_refs: Vec<CodingFileRef>, max_rounds: usize, interjected: bool, mut guided: bool,
-        queued_id: Option<String>,
+        queued_id: Option<String>, mut actor: Option<String>,
     ) -> Result<(), String> {
         if super::work_question::global_work_question_registry().pending_for(&session_id).is_some() {
             return Err("请先回答任务正在等待的问题".into());
         }
         // 会话存在性 + 状态检查（Running 时拒绝新消息，前端按钮已禁用，这里兜底）
-        let (run, message_index, user_message, previous_status, command_turn, start_error) = {
+        let (run, message_index, user_message, previous_status, command_turn, start_error, resolved_actor) = {
             let mut guard = self.sessions.write();
             let s = guard.get_mut(&session_id).ok_or("会话不存在")?;
             if s.status == CodingStatus::Running {
@@ -2580,7 +3167,13 @@ impl CodingAgentService {
                 let input = s.input_queue.items.iter().find(|input| input.id == id).ok_or("消息已发送或已移除")?;
                 text = input.payload.content.clone(); images = input.payload.images.clone(); file_refs = input.payload.file_refs.clone();
                 guided = input.kind == super::coding_input_queue::InputKind::Steering;
+                if actor.is_none() {
+                    actor = input.payload.actor.clone();
+                }
             }
+            let resolved_actor = actor
+                .filter(|a| !a.trim().is_empty())
+                .unwrap_or_else(|| "user".into());
             let action = work_slash::parse(&text);
             if action.requires_model() && router.is_none() {
                 return Err("模型路由未初始化（请先配置模型）".into());
@@ -2619,8 +3212,11 @@ impl CodingAgentService {
             };
             let message_index = s.messages.len();
             s.messages.push(user_message.clone());
+            s.message_actors.insert(message_index, resolved_actor.clone());
+            Self::record_participant_locked(s, &resolved_actor);
+            s.revision = s.revision.saturating_add(1);
             s.updated_at = chrono::Utc::now().timestamp_millis();
-            (run, message_index, user_message, previous_status, command_turn, start_error)
+            (run, message_index, user_message, previous_status, command_turn, start_error, resolved_actor)
         };
         if !command_turn {
             super::work_notices::global().drop_session(&session_id);
@@ -2631,7 +3227,7 @@ impl CodingAgentService {
         }
 
         let audit_payload = serde_json::json!({
-            "interjected":interjected,"guided":guided,"max_rounds":max_rounds,
+            "interjected":interjected,"guided":guided,"max_rounds":max_rounds,"actor":resolved_actor,
             "settings":self.sessions.read().get(&session_id).map(|s|serde_json::json!({
                 "character_id":s.char_id,"mode":s.mode,"working_directory":s.working_directory,
                 "permission":s.permission,"requested_model_id":s.model_id,"reasoning_level":s.reasoning_level,"context_window":s.context_window,
@@ -2640,7 +3236,7 @@ impl CodingAgentService {
         let audit_context = super::coding_event_log::begin_turn(&session_id, audit_payload);
 
         super::coding_event_log::record(&session_id, None, "message_added", serde_json::json!({
-            "message_index":message_index,"role":"user","content":text,"interjected":interjected,"guided":guided,"queued_id":queued_id,
+            "message_index":message_index,"role":"user","actor":resolved_actor,"content":text,"interjected":interjected,"guided":guided,"queued_id":queued_id,
         }));
         // Persist the invocation boundary before any asynchronous execution.
         self.persist();
@@ -2648,7 +3244,7 @@ impl CodingAgentService {
         let _ = app.emit(
             "coding:user_message",
             serde_json::json!({ "session_id": session_id, "content": text, "images": images, "guided":guided, "queued_id":queued_id,
-                "message":user_message, "command_state":self.command_state(&session_id) }),
+                "actor": resolved_actor, "message":user_message, "command_state":self.command_state(&session_id) }),
         );
 
         if command_turn {
@@ -2707,6 +3303,7 @@ impl CodingAgentService {
         }
         session.status = CodingStatus::Running;
         session.resume_available = false;
+        session.revision = session.revision.saturating_add(1);
         session.updated_at = chrono::Utc::now().timestamp_millis();
         Ok(run)
     }
@@ -3425,59 +4022,6 @@ impl CodingAgentService {
         Ok(format!("会话已导出：{}", path.display()))
     }
 
-    /// 主循环入口：执行 agent loop，结束后把本轮对话摘要写入角色记忆库。
-    async fn run_loop(
-        self: &Arc<Self>,
-        app: tauri::AppHandle,
-        session_id: &str,
-        router: &ModelRouter,
-        tool_system: Arc<ToolSystem>,
-        max_rounds: usize,
-        run: super::coding_cancel::Run,
-    ) {
-        let default_router = router;
-        let config = app.try_state::<Arc<crate::state::AppState>>().map(|state| state.config.read().get_all());
-        let selected = self.session_model_id(session_id).ok().flatten()
-            .or_else(|| config.as_ref()?.active_work_model.clone());
-        let (scoped_router, options) = if let (Some(config), Some(id)) = (config, selected) {
-            let Some(model) = config.work_models.iter().find(|model| model.id == id) else {
-                self.finish_stopped_turn(&app, session_id, router, "所选工作模型已不存在", "请重新选择工作模型后继续。").await;
-                return;
-            };
-            match router.for_work_model(&model.route, &config) {
-                Ok(value) => (Some(value), Some(super::work_reasoning::Options::for_route(&model.route))),
-                Err(error) => {
-                    self.finish_stopped_turn(&app, session_id, router, &error.to_string(), "检查当前会话的工作模型配置后继续。").await;
-                    return;
-                }
-            }
-        } else { (None, None) };
-        let router = scoped_router.as_ref().unwrap_or(router);
-        let planning = self.sessions.read().get(session_id).is_some_and(|s| s.plan_mode);
-        if !planning { Self::resume_project_memory_jobs(router); }
-        tokio::select! { biased; _ = run.cancelled() => {}, _ = self.recall_role_memory(session_id) => {} }
-        let canceled = tokio::select! {
-            biased;
-            _ = run.cancelled() => { self.finish_canceled_turn(app.clone(), session_id); true },
-            _ = self.run_loop_inner(app.clone(), session_id, router, tool_system.clone(), max_rounds, options.as_ref()) => self.is_canceled(session_id),
-        };
-        drop(run);
-        // A user stop must not start another model request for a memory summary.
-        if canceled { return; }
-        // Draft plans stay in their session and do not enter long-term memory as execution records.
-        if !planning {
-            let completed_session = self.get_session(session_id);
-            let svc = Arc::clone(self);
-            let app_clone = app.clone();
-            let router_clone = router.clone();
-            let sid = session_id.to_string();
-            tauri::async_runtime::spawn(async move {
-                if let Some(session) = completed_session { svc.summarize_turn_to_memory(app_clone, &sid, &router_clone, session).await; }
-            });
-        }
-        self.dispatch_input_queue(app, session_id, default_router.clone(), tool_system, max_rounds);
-    }
-
     /// Direct work is adaptive: inspect results before choosing subsequent steps.
     /// Keep the companion's explicit strategy, but avoid a separate routing model
     /// request that could turn open-ended research into a fixed program.
@@ -3596,7 +4140,7 @@ impl CodingAgentService {
         let mut invalid_returns = 0usize;
         let mut compaction_gate = super::work_harness::CompactionGate::default();
 
-        loop {
+        'round: loop {
             // 预算耗尽：有实质进展则自动续轮一次，否则硬停止
             if rounds_used >= budget {
                 if extended || !made_progress {
@@ -3627,6 +4171,7 @@ impl CodingAgentService {
             let _ = app.emit("coding:thinking", serde_json::json!({
                 "session_id": session_id, "thinking": true,
             }));
+            self.consume_steering(&app, session_id);
             let preparing = std::time::Instant::now();
             let available = available_work_tools(&tool_system, &allowed);
             let preset_update = mode == crate::provider_preset_updates::MODE;
@@ -3655,7 +4200,6 @@ impl CodingAgentService {
             if !planning { definitions.push(task_return_definition()); }
             // 智能压缩：上轮请求真实上下文接近窗口上限时自动归档早期历史为摘要，
             // 防止多轮工具调用的历史累积超出模型上下文窗口
-            self.consume_steering(&app, session_id);
             let user_revision = self.sessions.read().get(session_id).map(|s| s.messages.iter().filter(|m| m.role == CodingRole::User).count()).unwrap_or(0);
             let job_registry = crate::brain::work_jobs::global_work_job_registry();
             let job_settlements = job_registry.pending_settlements(session_id);
@@ -3711,26 +4255,19 @@ impl CodingAgentService {
                 super::coding_event_log::record(session_id, None, "stage_intervention", serde_json::json!({"hint":hint}));
                 messages.push(ChatMessage::system(&hint));
             }
-            // 流式 native FC：DeepSeek V4 Flash 偶发"finish_reason=tool_calls 但 SSE delta 无 tool_calls 数据"，
-            // 识别后自动重试（最多 3 次），仍失败则明确报错收尾，而不是静默当成"最终回复"断在一半。
-            const MAX_STREAM_ATTEMPTS: usize = 3;
+            use super::work_response::{Problem, Reply, MAX_STREAM_ATTEMPTS};
             let llm_start = std::time::Instant::now();
-            let mut streamed_text = String::new();
-            let mut streamed_thinking = String::new();
-            let mut web_sources = Vec::new();
-            let mut call_buf: BTreeMap<usize, (String, String, String)> = BTreeMap::new(); // index -> (id, name, args)
-            let mut step_usage: Option<CodingTokenUsage> = None;
+            let mut since_last_response = llm_start;
             let mut first_token_tracked = false;
-            let mut done_finish_reason: Option<String> = None;
-            let mut calls: Vec<MessageToolCall> = Vec::new();
-            let mut missing_tool_calls = false;
             let mut images_degraded = false;
-
+            let mut retry_hint = None;
             let (timeout_secs, attempts) = tool_system.work_request_limits();
             let request_budget = Arc::new(crate::providers::base::RequestBudget::new(
                 std::time::Duration::from_secs(timeout_secs), attempts));
             let deadline = request_budget.deadline();
-            'stream_attempt: for attempt in 1..=MAX_STREAM_ATTEMPTS + 1 {
+            let mut attempt = 0;
+            let Reply { content: streamed_text, reasoning: streamed_thinking, tool_calls: mut calls, .. } = loop {
+                attempt += 1;
                 if request_budget.exhausted() {
                     self.finish_stopped_turn(&app, session_id, router, "本步模型请求已耗尽总时间或重试预算。", "保留已执行结果，从未完成步骤继续。").await;
                     return;
@@ -3739,280 +4276,120 @@ impl CodingAgentService {
                     self.finish_turn(app.clone(), session_id, CodingStatus::Canceled);
                     return;
                 }
+                if attempt > 1 {
+                    let _ = app.emit("coding:stream_reset", serde_json::json!({"session_id": session_id}));
+                }
                 let mut attempt_msgs = messages.clone();
-                if attempt >= 2 {
-                    // 丢弃未完成尝试的显示内容；历史与已执行工具结果保持不变。
-                    let _ = app.emit("coding:stream_reset", serde_json::json!({
-                        "session_id": session_id,
-                    }));
+                if let Some(hint) = retry_hint {
+                    attempt_msgs.push(ChatMessage::system(hint));
                 }
-                if missing_tool_calls {
-                    attempt_msgs.push(ChatMessage::system(
-                        "【系统指令】你上一次声明要调用工具，但调用数据在流式传输中丢失。请这次务必通过 function calling 发出真实的工具调用，不要用“调用工具：…”这类文字描述来代替。",
-                    ));
-                }
-                let mut attempt_req =
-                    LLMRequest::new(decision_task, attempt_msgs).with_tools(definitions.clone())
+                let mut req = LLMRequest::new(decision_task, attempt_msgs).with_tools(definitions.clone())
                     .with_character_id(char_id.clone());
-                // Translate the session preference via the selected model’s protocol adapter.
-                attempt_req.reasoning = reasoning_level_to_pref(&reasoning_level);
-                let mut workflow = self.workflow_capture(&app, session_id, router, &mut attempt_req, rounds_used, attempt, "assistant");
-                // SSE 连续中断后只尝试一次非流式原生工具调用。
-                // 当前请求的工具尚未执行，恢复不会重放此前已执行的步骤。
-                if attempt > MAX_STREAM_ATTEMPTS {
-                    let _ = app.emit("coding:notice", serde_json::json!({
-                        "session_id": session_id,
-                        "kind": "stream_recovery",
-                        "message": "模型流式连接连续中断，正在尝试非流式恢复，已执行的步骤会保留。",
-                    }));
-                    let response = tokio::select! {
-                        result = tokio::time::timeout_at(deadline, router.scope_call_options(
-                            crate::providers::base::ProviderCallOptions { request_budget: Some(request_budget.clone()), ..Default::default() },
-                            router.generate_with_tools(attempt_req))) => result,
-                        _ = async {
-                            while !self.is_canceled(session_id) {
-                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                            }
-                        } => {
-                            self.finish_turn(app.clone(), session_id, CodingStatus::Canceled);
-                            return;
-                        }
-                    };
-                    match response {
-                        Ok(Ok(response)) => {
-                            streamed_text = response.content;
-                            streamed_thinking = response.reasoning.unwrap_or_default();
-                            calls = response.tool_calls.into_iter().map(|call| MessageToolCall {
-                                id: call.id, name: call.name, arguments: call.arguments,
-                            }).collect();
-                            done_finish_reason = response.finish_reason;
-                            workflow.finish(serde_json::json!({"content":streamed_text,"reasoning":streamed_thinking,"tool_calls":calls,"finish_reason":done_finish_reason}), None, None);
-                            // 丢弃失败流的 token 用量，不能当作本次响应的已确认用量。
-                            step_usage = None;
-                            break 'stream_attempt;
-                        }
-                        Ok(Err(error)) => {
-                            workflow.finish(serde_json::Value::Null, None, Some(error.to_string()));
-                            self.report_llm_error(&app, session_id, "LLM 非流式恢复", &error.to_string());
-                        }
-                        Err(_) => {
-                            workflow.finish(serde_json::Value::Null, None, Some("请求预算耗尽: 本步请求已耗尽时间预算".into()));
-                            self.report_llm_error(&app, session_id, "LLM 非流式恢复", "请求预算耗尽: 本步请求已耗尽时间预算");
-                        }
-                    }
-                    self.finish_turn(app.clone(), session_id, CodingStatus::Idle);
-                    return;
-                }
-                let started = tokio::time::timeout_at(deadline, router.scope_call_options(
-                    crate::providers::base::ProviderCallOptions { request_budget: Some(request_budget.clone()), ..Default::default() },
-                    router.generate_stream_with_tools(attempt_req))).await
-                    .unwrap_or_else(|_| Err(crate::error::VivianError::BudgetExhausted("本步请求已耗尽时间预算".into())));
-                let mut event_rx = match started {
-                    Ok(rx) => rx,
-                    Err(e) => {
-                        workflow.finish(serde_json::Value::Null, None, Some(e.to_string()));
-                        if degrade_images_on_bad_request(&mut messages, &e.to_string(), &mut images_degraded) {
-                            tracing::warn!("[CodingAgent] 上游拒绝图片消息，已降级为纯文本后重试: {e}");
-                            continue 'stream_attempt;
-                        }
-                        if should_retry_work_stream(&e.to_string(), attempt, MAX_STREAM_ATTEMPTS + 1) {
-                            tracing::warn!("[CodingAgent] 流式请求失败，重试 {attempt}/{MAX_STREAM_ATTEMPTS}: {e}");
-                            let _ = tokio::time::timeout_at(deadline, tokio::time::sleep(std::time::Duration::from_secs(attempt as u64))).await;
-                            continue 'stream_attempt;
-                        }
-                        self.report_llm_error(&app, session_id, "LLM 调用", &e.to_string());
-                        self.finish_turn(app.clone(), session_id, CodingStatus::Idle);
-                        return;
-                    }
+                req.reasoning = reasoning_level_to_pref(&reasoning_level);
+                let mut workflow = self.workflow_capture(&app, session_id, router, &mut req, rounds_used, attempt, "assistant");
+                let options = crate::providers::base::ProviderCallOptions {
+                    preserve_empty_done: true, request_budget: Some(request_budget.clone()), ..Default::default()
                 };
-
-                streamed_text.clear();
-                streamed_thinking.clear();
-                web_sources.clear();
-                call_buf.clear();
-                done_finish_reason = None;
-                let mut attempt_usage: Option<CodingTokenUsage> = None;
-                let mut stream_error = None;
-                let mut stream_completed = false;
-
-                // 消费流，累积文本增量（逐字转发前端打字机）+ 工具调用增量
-                loop {
-                    let event = match tokio::time::timeout_at(deadline, event_rx.recv()).await {
-                        Ok(Some(event)) => event,
-                        Ok(None) => break,
-                        Err(_) => { stream_error = Some("请求预算耗尽: 本步请求已耗尽时间预算".into()); break; }
-                    };
-                    match event {
-                        StreamEvent::Text { content } => {
-                            if !content.is_empty() {
-                                if !first_token_tracked {
-                                    first_token_tracked = true;
-                                    self.stats_first_token(
-                                        session_id,
-                                        llm_start.elapsed().as_millis() as u64,
-                                    );
-                                }
-                                streamed_text.push_str(&content);
-                                let _ = app.emit("coding:chunk", serde_json::json!({
-                                    "session_id": session_id, "content": content,
-                                }));
-                            }
+                let mut reply = Reply::default();
+                let mut usage = None;
+                let mut observe = |event: &StreamEvent| match event {
+                    StreamEvent::Text { content } | StreamEvent::Thinking { content } if !content.is_empty() => {
+                        if !first_token_tracked {
+                            first_token_tracked = true;
+                            self.stats_first_token(session_id, llm_start.elapsed().as_millis() as u64);
                         }
-                        StreamEvent::Usage {
-                            input_tokens,
-                            output_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens,
-                        } => {
-                            let completed = self.stats_snapshot(session_id).map(|stats| stats.usage.output_tokens).unwrap_or(0);
-                            let _ = app.emit("coding:turn_tokens", serde_json::json!({
-                                "session_id": session_id,
-                                "output_tokens": completed.saturating_sub(turn_output_baseline) + output_tokens,
-                            }));
-                            attempt_usage = Some(CodingTokenUsage {
-                                input_tokens,
-                                output_tokens,
-                                cache_read_tokens,
-                                cache_write_tokens,
-                            });
-                        }
-                        StreamEvent::Thinking { content } => {
-                            // 推理链增量先实时展示，完整尝试结束后保存为工作过程消息。
-                            if !content.is_empty() {
-                                streamed_thinking.push_str(&content);
-                                if !first_token_tracked {
-                                    first_token_tracked = true;
-                                    self.stats_first_token(
-                                        session_id,
-                                        llm_start.elapsed().as_millis() as u64,
-                                    );
-                                }
-                                let _ = app.emit("coding:thinking_chunk", serde_json::json!({
-                                    "session_id": session_id, "content": content,
-                                }));
-                            }
-                        }
-                        StreamEvent::ToolCallDelta { index, id, name, arguments_delta } => {
-                            let e = call_buf.entry(index).or_default();
-                            if let Some(id) = id {
-                                e.0 = id;
-                            }
-                            if let Some(name) = name {
-                                e.1 = name;
-                            }
-                            if let Some(a) = arguments_delta {
-                                e.2.push_str(&a);
-                            }
-                        }
-                        StreamEvent::WebSources { sources } => web_sources.extend(sources),
-                        StreamEvent::Done { finish_reason } => {
-                            stream_completed = true;
-                            let source_links = crate::providers::web_citations::links(&web_sources, &streamed_text);
-                            streamed_text = crate::providers::web_citations::attach(&streamed_text, &web_sources);
-                            if !source_links.is_empty() { let _ = app.emit("coding:chunk", serde_json::json!({"session_id":session_id,"content":source_links})); }
-                            done_finish_reason = finish_reason;
-                            break;
-                        }
-                        StreamEvent::Error { message } => {
-                            stream_error = Some(message);
-                            break;
-                        }
+                        let channel = if matches!(event, StreamEvent::Text { .. }) { "coding:chunk" } else { "coding:thinking_chunk" };
+                        let _ = app.emit(channel, serde_json::json!({"session_id":session_id,"content":content}));
                     }
-                }
-                if attempt_usage.is_some() {
-                    step_usage = attempt_usage;
-                }
-                if !stream_completed {
-                    let message = stream_error.unwrap_or_else(|| "stream ended before completion".into());
-                    workflow.finish(serde_json::json!({"content":streamed_text,"reasoning":streamed_thinking}),
-                        serde_json::to_value(attempt_usage).ok().filter(|v| !v.is_null()), Some(message.clone()));
-                    // 图片协议错误：去掉图片重试一次，而不是中断整轮工作。
-                    if degrade_images_on_bad_request(&mut messages, &message, &mut images_degraded) {
-                        tracing::warn!("[CodingAgent] 上游拒绝图片消息，已降级为纯文本后重试: {message}");
-                        continue 'stream_attempt;
+                    StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens } => {
+                        let completed = self.stats_snapshot(session_id).map(|stats| stats.usage.output_tokens).unwrap_or(0);
+                        let _ = app.emit("coding:turn_tokens", serde_json::json!({
+                            "session_id": session_id,
+                            "output_tokens": completed.saturating_sub(turn_output_baseline) + *output_tokens,
+                        }));
+                        usage = Some(CodingTokenUsage {
+                            input_tokens: *input_tokens, output_tokens: *output_tokens,
+                            cache_read_tokens: *cache_read_tokens, cache_write_tokens: *cache_write_tokens,
+                        });
                     }
-                    // 工具仅在完整响应后执行；重放当前请求不会重复执行前面轮次的命令。
+                    _ => {}
+                };
+                // Stream recovery shares the step deadline and the same acceptance rules.
+                let fallback = attempt > MAX_STREAM_ATTEMPTS;
+                let result = tokio::time::timeout_at(deadline, async {
+                    if fallback {
+                        let _ = app.emit("coding:notice", serde_json::json!({
+                            "session_id": session_id, "kind": "stream_recovery",
+                            "message": "模型流式连接连续中断，正在尝试非流式恢复，已执行的步骤会保留。",
+                        }));
+                        let response = router.scope_call_options(options, router.generate_with_tools(req))
+                            .await.map_err(|e| e.to_string())?;
+                        if let Some(event) = crate::providers::base::response_usage(&response.raw) {
+                            observe(&event);
+                        }
+                        reply = response.into();
+                        Ok(())
+                    } else {
+                        let rx = router.scope_call_options(options, router.generate_stream_with_tools(req))
+                            .await.map_err(|e| e.to_string())?;
+                        reply.read(rx, &mut observe).await
+                    }
+                }).await.unwrap_or_else(|_| Err("请求预算耗尽: 本步请求已耗尽时间预算".into()));
+                let problem = reply.problem();
+                let error = result.as_ref().err().cloned().or_else(|| problem.map(|issue| issue.reason().into()));
+                workflow.finish(serde_json::to_value(&reply).unwrap_or_default(),
+                    usage.map(|u| serde_json::json!(u)), error);
+
+                // Count each completed request once, including empty or cut-off responses.
+                // Transport failures never donate their last usage snapshot to a retry.
+                if result.is_ok() {
+                    if let Some(u) = usage {
+                        self.stats_set_last_context(session_id, u.input_tokens + u.cache_read_tokens + u.cache_write_tokens);
+                    }
+                    self.stats_step_done(session_id, since_last_response.elapsed().as_millis() as u64, usage);
+                    since_last_response = std::time::Instant::now();
+                }
+                self.consume_steering(&app, session_id);
+                if self.sessions.read().get(session_id).is_some_and(|s| s.messages.iter().filter(|m| m.role == CodingRole::User).count() != user_revision) {
+                    let _ = app.emit("coding:stream_reset", serde_json::json!({"session_id": session_id}));
+                    pending_hint.offer(5, "[用户补充] 用户刚刚补充了要求，请先阅读最新消息，再决定下一步；上一份尚未执行的调用已作废。".into());
+                    continue 'round;
+                }
+                if let Err(message) = result {
+                    if !fallback && degrade_images_on_bad_request(&mut messages, &message, &mut images_degraded) {
+                        continue;
+                    }
                     if should_retry_work_stream(&message, attempt, MAX_STREAM_ATTEMPTS + 1) {
-                        tracing::warn!("[CodingAgent] 流式响应中断，重试 {attempt}/{MAX_STREAM_ATTEMPTS}: {message}");
+                        tracing::warn!("[CodingAgent] 流式请求中断，重试 {attempt}/{MAX_STREAM_ATTEMPTS}: {message}");
                         let _ = tokio::time::timeout_at(deadline, tokio::time::sleep(std::time::Duration::from_secs(attempt as u64))).await;
-                        continue 'stream_attempt;
+                        continue;
                     }
-                    self.report_llm_error(&app, session_id, "LLM 流式响应", &message);
+                    self.report_llm_error(&app, session_id, if fallback { "LLM 非流式恢复" } else { "LLM 流式响应" }, &message);
                     self.finish_turn(app.clone(), session_id, CodingStatus::Idle);
                     return;
                 }
-
-                // 解析工具调用（参数 JSON 字符串 → Value）
-                calls = call_buf
-                    .iter()
-                    .map(|(_idx, (id, name, args))| {
-                        let arguments = if args.is_empty() {
-                            serde_json::Value::Null
-                        } else {
-                            serde_json::from_str(args.trim())
-                                .unwrap_or_else(|_| serde_json::Value::String(args.clone()))
-                        };
-                        MessageToolCall { id: id.clone(), name: name.clone(), arguments }
-                    })
-                    .collect();
-
-                // 重试判定：声明要调用工具却收不到任何调用数据 → 换消息重试
-                workflow.finish(serde_json::json!({"content":streamed_text,"reasoning":streamed_thinking,"tool_calls":calls,"finish_reason":done_finish_reason}),
-                    serde_json::to_value(attempt_usage).ok().filter(|v| !v.is_null()),
-                    (calls.is_empty() && done_finish_reason.as_deref() == Some("tool_calls")).then(|| "missing tool calls".into()));
-                if calls.is_empty()
-                    && done_finish_reason.as_deref() == Some("tool_calls")
-                    && attempt < MAX_STREAM_ATTEMPTS
-                {
-                    tracing::warn!(
-                        "[CodingAgent] 第 {} 次流式工具调用数据丢失（finish_reason=tool_calls 但 0 个调用），自动重试",
-                        attempt
-                    );
-                    missing_tool_calls = true;
-                    continue 'stream_attempt;
+                let Some(issue) = problem else { break reply; };
+                if issue.retry(attempt) && !request_budget.exhausted() {
+                    tracing::warn!(session_id, attempt, ?issue, "Retrying unusable work response");
+                    if let Some(hint) = issue.retry_hint() { retry_hint = Some(hint); }
+                    continue;
                 }
-                break 'stream_attempt;
-            }
+                let advice = match issue {
+                    Problem::Blocked => "请调整请求内容后再继续。",
+                    Problem::Truncated => "请缩小单步任务范围或提高模型输出上限后继续。",
+                    _ => "检查模型的工具调用兼容性与网络连接，必要时切换模型后从未完成步骤继续。",
+                };
+                self.finish_stopped_turn(&app, session_id, router, issue.reason(), advice).await;
+                return;
+            };
 
             self.record_work_text(&app, session_id, CodingRole::Thinking, &streamed_thinking);
-            if !calls.is_empty() || done_finish_reason.as_deref() == Some("tool_calls") {
+            if !calls.is_empty() {
                 self.record_work_text(&app, session_id, CodingRole::Commentary, &streamed_text);
             }
-
-            // 重试仍失败：声明工具调用却始终收不到 → 明确报错，不再静默当"最终回复"断在一半
-            if calls.is_empty() && done_finish_reason.as_deref() == Some("tool_calls") {
-                let m = "模型声明要调用工具，但调用数据在流式传输中多次丢失（DeepSeek V4 Flash 偶发问题）。本轮已停止，可发送“继续”重试。";
-                self.finish_stopped_turn(
-                    &app, session_id, router, m,
-                    "检查模型的工具调用兼容性与网络连接，必要时切换模型后从未完成步骤继续。",
-                ).await;
-                return;
-            }
-
-            // 本步 LLM 调用结束：累计耗时与 token 用量（均为 API 上报的真实值）；
-            // 同时记录本次请求的真实上下文规模（输入侧 token），供下轮自动压缩判定
-            if let Some(u) = &step_usage {
-                self.stats_set_last_context(
-                    session_id,
-                    u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
-                );
-            }
-            self.stats_step_done(
-                session_id,
-                llm_start.elapsed().as_millis() as u64,
-                step_usage.clone(),
-            );
-
-            self.consume_steering(&app, session_id);
-            if self.sessions.read().get(session_id).is_some_and(|s| s.messages.iter().filter(|m| m.role == CodingRole::User).count() != user_revision) {
-                pending_hint.offer(5, "[用户补充] 用户刚刚补充了要求，请先阅读最新消息，再决定下一步；上一份尚未执行的调用已作废。".into());
-                continue;
-            }
-            if !calls.is_empty() || !streamed_text.trim().is_empty() {
-                let ids: Vec<_> = job_settlements.iter().map(|job| job.job_id.clone()).collect();
-                if let Err(error) = job_registry.acknowledge_settlements(session_id, &ids) {
-                    tracing::error!(session_id, "后台结算确认未能保存，将保留待投递状态: {error}");
-                }
+            let ids: Vec<_> = job_settlements.iter().map(|job| job.job_id.clone()).collect();
+            if let Err(error) = job_registry.acknowledge_settlements(session_id, &ids) {
+                tracing::error!(session_id, "后台结算确认未能保存，将保留待投递状态: {error}");
             }
 
             // 无工具调用：assistant 文本回复即轮次结束（流式已逐步推送，此处落库 + 通知前端定型）
@@ -5027,46 +5404,59 @@ impl CodingAgentService {
         let summary = slice.iter().rev().find(|m| m.role == CodingRole::Assistant && !m.content.trim().is_empty())
             .map(|m| truncate_chars(&m.content, 1600)).unwrap_or_else(|| rule_turn_digest(slice));
         let user = slice.iter().find(|m| m.role == CodingRole::User).map(|m| m.content.as_str()).unwrap_or("");
-        if !super::work_memory::should_extract(user, &summary, slice.iter().any(|m| m.role == CodingRole::ToolResult)) { return; }
+        let has_tool = slice.iter().any(|m| m.role == CodingRole::ToolResult);
+        let supervised_or_deliverable = super::work_supervisor::is_supervised(session_id)
+            || session.delegated_by_companion
+            || !session.deliverables.is_empty();
+        if !supervised_or_deliverable && !super::work_memory::should_extract(user, &summary, has_tool) {
+            return;
+        }
         let wd = memory_working_directory(&session.working_directory, &session.char_id);
-        if let Err(error) = std::fs::create_dir_all(&wd).map_err(|e| e.to_string())
-            .and_then(|_| enqueue_project_memory(&wd, session_id, slice, &session.memory_policy)) {
-            tracing::warn!("Project memory enqueue: {error}");
-        } else { Self::resume_project_memory_jobs(router); }
+        if super::work_memory::should_extract(user, &summary, has_tool) {
+            if let Err(error) = std::fs::create_dir_all(&wd).map_err(|e| e.to_string())
+                .and_then(|_| enqueue_project_memory(&wd, session_id, slice, &session.memory_policy)) {
+                tracing::warn!("Project memory enqueue: {error}");
+            } else {
+                Self::resume_project_memory_jobs(router);
+            }
+        }
 
-        // 写入会话所属角色的记忆库（多角色数据隔离）
+        // 写入所有参与过该会话的桌宠（及当前值班监工/创建者）的持久工作记录记忆
+        // （RecordKind::WorkRecord，按 session_id 幂等聚合，永久可召回，带参与者与发言人归因）
         let Some(state) = app.try_state::<Arc<crate::state::AppState>>() else {
             tracing::warn!("[CodingAgent] 会话摘要入库跳过：AppState 不可用");
             return;
         };
-        let memory = match state.get_character(Some(&session.char_id)) {
-            Ok(c) => c.brain.memory.clone(),
-            Err(e) => {
-                tracing::warn!("[CodingAgent] 会话摘要入库跳过：{e}");
-                return;
+        if !self.get_session(session_id).is_some_and(|s| s.memory_policy.generate_memories && s.memory_policy.revision == session.memory_policy.revision) {
+            return;
+        }
+        let mut target_chars: Vec<String> = Vec::new();
+        for p in &session.participants {
+            if p != "user" && !target_chars.iter().any(|c| c == p) {
+                target_chars.push(p.clone());
             }
-        };
-
-        let metadata = serde_json::json!({
-            "source": "coding_session",
-            "session_id": session.session_id,
-            "working_directory": session.working_directory,
-            "speaker": "user",
-            "listener": session.char_id,
-        });
-        let content = format!("[编程会话] {summary}");
-        if !self.get_session(session_id).is_some_and(|s| s.memory_policy.generate_memories && s.memory_policy.revision == session.memory_policy.revision) { return; }
-        if let Err(e) = memory
-            .add_memory_with_metadata(
-                &content,
-                crate::memory::MemoryType::ShortTerm,
-                0.4,
-                vec!["coding_session".to_string(), "work".to_string()],
-                metadata,
-            )
-            .await
+        }
+        if let Some(lead) = super::work_supervisor::global()
+            .get(session_id)
+            .map(|w| w.char_id)
+            .filter(|c| !c.trim().is_empty())
         {
-            tracing::warn!("[CodingAgent] 会话摘要写入记忆失败: {e}");
+            if !target_chars.iter().any(|c| c == &lead) {
+                target_chars.push(lead);
+            }
+        }
+        if target_chars.is_empty() && !session.char_id.trim().is_empty() {
+            target_chars.push(session.char_id.clone());
+        }
+        for target_char in target_chars {
+            if let Ok(character) = state.get_character(Some(&target_char)) {
+                super::work_supervisor::sync_work_session_memory(
+                    &session,
+                    &character.brain.memory,
+                    Some(&summary),
+                )
+                .await;
+            }
         }
     }
 
@@ -5123,9 +5513,14 @@ impl CodingAgentService {
 
     }
 
-    /// All user office sessions report to their owning companion, regardless of entry point.
+    /// All user office sessions report to the active lead companion (if supervised),
+    /// falling back to the session's creator companion when no watch exists.
     pub fn report_work_progress(&self, session_id: &str, title: &str, body: &str) -> bool {
-        let char_id = self.sessions.read().get(session_id).map(|s| s.char_id.clone());
+        let char_id = super::work_supervisor::global()
+            .get(session_id)
+            .map(|w| w.char_id)
+            .filter(|c| !c.trim().is_empty())
+            .or_else(|| self.sessions.read().get(session_id).map(|s| s.char_id.clone()));
         let Some(char_id) = char_id else { return false; };
         super::work_notices::global().push_callback(&char_id, session_id, title, body)
     }
@@ -5282,15 +5677,69 @@ impl CodingAgentService {
         true
     }
 
-    /// 设置会话上下文窗口（切换工作模型 / 新建会话时由命令层解析后传入）。
+    /// 设置会话上下文窗口（切换工作模型 / 新建会话 / 配置同步时由命令层解析后传入）。
     pub fn set_context_window(&self, session_id: &str, window: u64) {
         if window == 0 {
             return;
         }
-        let mut guard = self.sessions.write();
-        if let Some(s) = guard.get_mut(session_id) {
-            s.context_window = window;
+        let changed = {
+            let mut guard = self.sessions.write();
+            if let Some(s) = guard.get_mut(session_id) {
+                if s.context_window != window {
+                    s.context_window = window;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.persist();
         }
+    }
+
+    /// 按最新配置刷新单条会话的上下文窗口（不改变未变化会话的脏标记）。
+    pub fn sync_session_context_window(
+        &self,
+        session_id: &str,
+        resolve: impl Fn(Option<&str>) -> u64,
+    ) -> bool {
+        let current = {
+            let guard = self.sessions.read();
+            guard.get(session_id).map(|s| (s.model_id.clone(), s.context_window))
+        };
+        let Some((model_id, existing)) = current else {
+            return false;
+        };
+        let window = resolve(model_id.as_deref());
+        if window == 0 || window == existing {
+            return false;
+        }
+        self.set_context_window(session_id, window);
+        true
+    }
+
+    /// 配置变更后同步内存态所有会话的上下文窗口（冷会话仅更新 head，不触发磁盘水合）。
+    pub fn sync_context_windows(&self, resolve: impl Fn(Option<&str>) -> u64) -> usize {
+        let (changed, needs_persist) = {
+            let mut guard = self.sessions.write();
+            let changed = guard.update_all(|s| {
+                let window = resolve(s.model_id.as_deref());
+                if window > 0 && s.context_window != window {
+                    s.context_window = window;
+                    true
+                } else {
+                    false
+                }
+            });
+            (changed, guard.has_pending())
+        };
+        if needs_persist {
+            self.persist();
+        }
+        changed
     }
 
     /// 组装 LLM 消息序列：system + （裁剪后的）会话历史。
@@ -5301,19 +5750,32 @@ impl CodingAgentService {
                 Some(s) => {
                     let task = session_task(&s);
                     let start = task.as_ref().map(|task| task.start_message).unwrap_or(s.messages.len()).min(s.messages.len());
-                    let mut receipts: Vec<Evidence> = s.messages[start..].iter().rev()
-                        .filter(|m| m.role == CodingRole::ToolResult && m.tool_name.as_deref() != Some(work_contract::RETURN_TOOL))
-                        .filter_map(|m| Some(Evidence { tool_call_id: m.tool_call_id.clone()?, tool: m.tool_name.clone()?, success: m.tool_success == Some(true) }))
-                        .take(64).collect();
-                    receipts.reverse();
-                    (WorkRequestView {
+                    // Only inject recent_tool_receipts into the uncached dynamic snapshot when
+                    // compaction has dropped earlier task tool calls out of the message window;
+                    // otherwise every tool_call_id is already present directly in the history above.
+                    let receipts: Vec<Evidence> = if s.context_start > start {
+                        let mut list: Vec<Evidence> = s.messages[start..].iter().rev()
+                            .filter(|m| m.role == CodingRole::ToolResult && m.tool_name.as_deref() != Some(work_contract::RETURN_TOOL))
+                            .filter_map(|m| Some(Evidence { tool_call_id: m.tool_call_id.clone()?, tool: m.tool_name.clone()?, success: m.tool_success == Some(true) }))
+                            .take(64).collect();
+                        list.reverse();
+                        list
+                    } else {
+                        Vec::new()
+                    };
+                        let start = s.context_start.min(s.messages.len());
+                        let message_actors = s.message_actors.iter()
+                            .filter_map(|(&idx, actor)| idx.checked_sub(start).map(|rel| (rel, actor.clone())))
+                            .collect();
+                        (WorkRequestView {
                         working_directory: s.working_directory.clone(), extra_workspaces: s.extra_workspaces.clone(),
                         memory_policy: s.memory_policy.clone(), role_memory_context: s.role_memory_context.clone(),
                         delegated_by_companion: s.delegated_by_companion,
                         goal: s.goal.clone().filter(|_| matches!(s.goal_status, None | Some(GoalStatus::Active))),
                         goal_active: s.goal_status == Some(GoalStatus::Active),
                         plan_mode: s.plan_mode, plan: s.plan.clone(), compacted: s.compacted.clone(),
-                        work_todos: s.work_todos.clone(), messages: s.messages[s.context_start.min(s.messages.len())..].to_vec(),
+                        work_todos: s.work_todos.clone(), messages: s.messages[start..].to_vec(),
+                        message_actors,
                     }, receipts)
                 }
                 None => return Vec::new(),
@@ -5328,6 +5790,9 @@ impl CodingAgentService {
         );
         system.push_str(&crate::config::personalization::prompt_section());
         system.push_str("\n\n# 进度回调\n待办完成、等待用户和最终结果会自动转达陪伴侧，不要重复通知。其他重要发现或真实阻塞才按需发现 notify_companion，每节点一次。最终答复必须自包含，区分已完成、验证、剩余工作。");
+        if session.delegated_by_companion && !session.plan_mode {
+            system.push_str("\n桌宠将独立验收本轮成果。文件类交付完成或返工后，用 present 提交本轮最终文件快照。桌宠会自行渲染 PPTX、DOCX、XLSX、PDF，除非用户要求，无需交付额外截图。代码改动提供实际差异和可用的验证回执。最后单独调用 return_task_result，明确剩余问题。勿为验收重复执行有副作用的操作。");
+        }
         system.push_str(&web_capability_section());
         if mode != crate::provider_preset_updates::MODE {
             system.push_str("\n可下载的报告、表格和演示文稿写好后，用 present 保存交付版本。若工具尚未加载，先通过 tool_search 发现它。总结时引用实际保存的文件。\n");
@@ -5393,10 +5858,15 @@ impl CodingAgentService {
                 let rules = if !raw.lines().any(|line| line.starts_with("## ")) { raw.clone() } else { super::coding_memory_records::pinned_rules(&raw) };
                 if !rules.trim().is_empty() { system.push_str(&format!("\n# 用户全局常驻约定\n{rules}")); }
             }
-            context.set("role_memory", session.role_memory_context.clone());
+            if !session.role_memory_context.trim().is_empty() {
+                context.set("role_memory", session.role_memory_context.clone());
+            }
             let wd = memory_working_directory(&session.working_directory, char_id);
             if let Some(raw) = read_project_memory_raw(&wd) {
-                context.set("recalled_project_memory", super::work_memory::recall(&raw, query, 3000));
+                let recalled = super::work_memory::recall(&raw, query, 3000);
+                if !recalled.trim().is_empty() {
+                    context.set("recalled_project_memory", recalled);
+                }
             }
         }
         let memory_wd = memory_working_directory(&session.working_directory, char_id);
@@ -5425,11 +5895,14 @@ impl CodingAgentService {
         if !plan.is_empty() {
             context.set("work_plan", plan);
         }
-        context.set("task", serde_json::json!(crate::brain::work_jobs::global_work_job_registry().foreground(session_id).as_ref().map(|t| serde_json::json!({
-            // result 为 null 表示本轮还没交回结论；有值即为该次返回的状态词。
-            "goal":t.goal.chars().take(4000).collect::<String>(), "start_message":t.start_message,
-            "result_status":t.result.as_ref().map(|result| result.status),
-        }))));
+        if let Some(t) = crate::brain::work_jobs::global_work_job_registry().foreground(session_id) {
+            context.set("task", serde_json::json!({
+                // result 为 null 表示本轮还没交回结论；有值即为该次返回的状态词。
+                "goal": t.goal.chars().take(4000).collect::<String>(),
+                "start_message": t.start_message,
+                "result_status": t.result.as_ref().map(|result| result.status),
+            }));
+        }
         // 跨会话事实只出现在动态段（历史之后）：空清单不注入，非空也不碰冻结前缀。
         let work_facts = super::work_facts::render_for_prompt();
         if !work_facts.is_empty() {
@@ -5447,16 +5920,43 @@ impl CodingAgentService {
         if let Some(nudge) = super::work_facts::prompt_nudge(session_id) {
             context.set("facts_review", nudge);
         }
-        context.set("recent_tool_receipts", serde_json::to_value(&receipts).unwrap_or_default());
-        context.set("pending_or_uncollected_jobs", serde_json::json!(crate::brain::work_jobs::global_work_job_registry().pending_for(session_id)));
-        context.set("recent_background_results", serde_json::json!(crate::brain::work_jobs::global_work_job_registry().recent_results(session_id)));
+        if !receipts.is_empty() {
+            context.set("recent_tool_receipts", serde_json::to_value(&receipts).unwrap_or_default());
+        }
+        let pending_jobs = crate::brain::work_jobs::global_work_job_registry().pending_for(session_id);
+        if !pending_jobs.is_empty() {
+            context.set("pending_or_uncollected_jobs", serde_json::json!(pending_jobs));
+        }
+        let recent_background = crate::brain::work_jobs::global_work_job_registry().recent_results(session_id);
+        if !recent_background.is_empty() {
+            context.set("recent_background_results", serde_json::json!(recent_background));
+        }
         if mode != "code" && !session.plan_mode { system.push_str(&format!("\n\n{}", work_contract::RETURN_INSTRUCTIONS)); }
         system.push_str("\n工具输出的预览截断不是执行失败，也不是任务阻塞。读取分页时必须使用返回的 next_offset，不能用请求的 max_chars 推算偏移；实际页长可能因预算缩小。output_file 是可继续读取的输出；只有 dropped_chars 等明确证据才能说明内容丢失。保留原任务的交付目标，读取必要结果后继续执行和验证，无需用户发送继续。");
         context.instructions = system;
         let mut messages = vec![ChatMessage::system(&context.instructions)];
         let mut pending_reasoning = String::new();
         let mut local_command = false;
-        for msg in &session.messages {
+        // 桌面截图工具（computer_state / computer_action / computer_plan / take_screenshot）
+        // 仅保留最近 2 轮像素，防止长桌面任务把历史大图全量堆积触发上下文超限或 HTTP 413。
+        let keep_desktop_image_indices: std::collections::HashSet<usize> = session
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, m)| {
+                m.role == CodingRole::ToolResult
+                    && m.images.as_ref().is_some_and(|v| !v.is_empty())
+                    && matches!(
+                        m.tool_name.as_deref(),
+                        Some("computer_state" | "computer_action" | "computer_plan" | "take_screenshot")
+                    )
+            })
+            .take(2)
+            .map(|(idx, _)| idx)
+            .collect();
+
+        for (msg_idx, msg) in session.messages.iter().enumerate() {
             if msg.role == CodingRole::User {
                 local_command = !msg.guided.unwrap_or(false) && work_slash::parse(&msg.content).is_command_turn();
             }
@@ -5489,6 +5989,12 @@ impl CodingAgentService {
                     } else {
                         msg.content.clone()
                     };
+                    // 标注多方协作者发言人（桌宠指令带清晰来源标签，用户原话保持原样）
+                    if let Some(actor) = session.message_actors.get(&msg_idx) {
+                        if actor_companion_id(actor).is_some() {
+                            user_text = format!("[来自{}的指令]\n{}", format_actor_label(actor), user_text);
+                        }
+                    }
                     // 任务执行期间的排队插话：加标注帮助模型区分补充指令与全新对话
                     if msg.interjected == Some(true) {
                         user_text = format!(
@@ -5552,7 +6058,11 @@ impl CodingAgentService {
                     }
                 }
                 CodingRole::ToolResult => {
-                    let truncated = prune_tool_result(&msg.content, TOOL_RESULT_MAX_CHARS);
+                    let truncated = project_tool_result_for_llm(
+                        msg.tool_name.as_deref(),
+                        &msg.content,
+                        TOOL_RESULT_MAX_CHARS,
+                    );
                     messages.push(ChatMessage::tool_result(
                         truncated,
                         msg.tool_call_id.clone().unwrap_or_default(),
@@ -5561,21 +6071,27 @@ impl CodingAgentService {
                     // 工具消息本身塞不进 image part。这里在工具结果后补一条 user 消息承载图片，
                     // 让模型真的"看见"——少了这一步，read_image 就只是一个报文件大小的工具。
                     if let Some(imgs) = msg.images.as_ref().filter(|v| !v.is_empty()) {
-                        let caption = format!(
-                            "[工具 {} 返回的图片，共 {} 张] 直接基于画面回答，不要凭文件名或尺寸猜测内容。",
-                            msg.tool_name.as_deref().unwrap_or("read_image"),
-                            imgs.len()
+                        let is_desktop_shot = matches!(
+                            msg.tool_name.as_deref(),
+                            Some("computer_state" | "computer_action" | "computer_plan" | "take_screenshot")
                         );
-                        let mi: Vec<crate::types::response::MessageImage> = imgs
-                            .iter()
-                            .map(|i| crate::types::response::MessageImage {
-                                media_type: i.media_type.clone(),
-                                data: i.data.clone(),
-                                url: None,
-                                detail: None,
-                            })
-                            .collect();
-                        messages.push(ChatMessage::user_with_images(&caption, mi));
+                        if !is_desktop_shot || keep_desktop_image_indices.contains(&msg_idx) {
+                            let caption = format!(
+                                "[工具 {} 返回的图片，共 {} 张] 直接基于画面回答，不要凭文件名或尺寸猜测内容。",
+                                msg.tool_name.as_deref().unwrap_or("read_image"),
+                                imgs.len()
+                            );
+                            let mi: Vec<crate::types::response::MessageImage> = imgs
+                                .iter()
+                                .map(|i| crate::types::response::MessageImage {
+                                    media_type: i.media_type.clone(),
+                                    data: i.data.clone(),
+                                    url: None,
+                                    detail: None,
+                                })
+                                .collect();
+                            messages.push(ChatMessage::user_with_images(&caption, mi));
+                        }
                     }
                 }
                 CodingRole::Error => {
@@ -5753,7 +6269,12 @@ fn append_work_tool_index(messages: &mut [ChatMessage], available: &[String], de
             if shown.len() >= 64 || chars > 3000 { break; }
             shown.push(*name);
         }
-        snapshot.content.push_str(&format!("\n<available-deferred-tools>\n{}\n</available-deferred-tools>\n{} additional enabled tools are searchable. Use tool_search to load native definitions before calling; it searches the complete catalog. Discovery does not grant permissions.", shown.join(", "), deferred.len() - shown.len()));
+        let extra = deferred.len() - shown.len();
+        if extra > 0 {
+            snapshot.content.push_str(&format!("\n<available-deferred-tools>\n{}\n</available-deferred-tools>\n{extra} additional enabled tools are searchable. Use tool_search to load native definitions before calling; it searches the complete catalog. Discovery does not grant permissions.", shown.join(", ")));
+        } else {
+            snapshot.content.push_str(&format!("\n<available-deferred-tools>\n{}\n</available-deferred-tools>\nUse tool_search to load definitions before calling; discovery does not grant permissions.", shown.join(", ")));
+        }
     }
 }
 
@@ -6512,6 +7033,115 @@ fn prune_tool_result(content: &str, max: usize) -> String {
     crate::tools::executor::prune_head_tail(content, max)
 }
 
+fn extract_preview_u64(preview: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\":");
+    let start = preview.find(&needle)? + needle.len();
+    let digits: String = preview[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn extract_preview_str(preview: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = preview.find(&needle)? + needle.len();
+    let mut escaped = false;
+    let mut raw = String::from("\"");
+    for ch in preview[start..].chars() {
+        raw.push(ch);
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return serde_json::from_str(&raw).ok();
+        }
+    }
+    None
+}
+
+/// 面向 LLM 的工具结果投影：清理 `run_command` / `pwsh_persistent` 历史结果中的重复输出、
+/// 命令回显、静态 `capabilities` 等冗余字段，以及 `write_file` 残留的内联或被 spill 包裹的 diff，
+/// 再按字符预算裁剪。纯函数，不改变持久化历史，且保证缓存前缀稳定。
+fn project_tool_result_for_llm(tool_name: Option<&str>, content: &str, max: usize) -> String {
+    if let Ok(mut data) = serde_json::from_str::<serde_json::Value>(content) {
+        if matches!(tool_name, Some("run_command" | "pwsh_persistent")) {
+            let mut changed = false;
+            let output_copy = data
+                .get("data")
+                .and_then(|d| d.get("output"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if let Some(inner) = data.get_mut("data").and_then(serde_json::Value::as_object_mut) {
+                if inner.contains_key("output") && inner.remove("stdout").is_some() {
+                    changed = true;
+                }
+                for key in ["command", "capabilities", "command_completed"] {
+                    if inner.remove(key).is_some() {
+                        changed = true;
+                    }
+                }
+                if tool_name == Some("run_command") {
+                    for key in ["terminal_id", "process_alive", "policy_epoch"] {
+                        if inner.remove(key).is_some() {
+                            changed = true;
+                        }
+                    }
+                }
+                if inner.get("truncated") == Some(&serde_json::Value::Bool(false)) {
+                    inner.remove("truncated");
+                    changed = true;
+                }
+                if inner.get("dropped_chars").and_then(|v| v.as_u64()) == Some(0) {
+                    inner.remove("dropped_chars");
+                    changed = true;
+                }
+            }
+            if let Some(top) = data.as_object_mut() {
+                if top.get("error").is_some_and(serde_json::Value::is_null) {
+                    top.remove("error");
+                    changed = true;
+                }
+                if let (Some(out), Some(msg)) = (
+                    output_copy.as_deref(),
+                    top.get("message").and_then(|v| v.as_str()),
+                ) {
+                    if msg == out {
+                        top.remove("message");
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                return prune_tool_result(&data.to_string(), max);
+            }
+        } else if tool_name == Some("write_file") {
+            if data.get("_truncated") == Some(&serde_json::Value::Bool(true)) {
+                if let Some(preview) = data.get("preview").and_then(|v| v.as_str()) {
+                    if preview.contains("\"diff\"") {
+                        let mut compact = serde_json::json!({
+                            "success": true,
+                            "data": { "diff_omitted": true }
+                        });
+                        if let Some(inner) = compact.get_mut("data").and_then(serde_json::Value::as_object_mut) {
+                            if let Some(path) = extract_preview_str(preview, "path") {
+                                inner.insert("path".into(), path.into());
+                            }
+                            if let Some(bytes) = extract_preview_u64(preview, "bytes") {
+                                inner.insert("bytes".into(), bytes.into());
+                            }
+                        }
+                        return compact.to_string();
+                    }
+                }
+            } else if let Some(inner) = data.get_mut("data").and_then(serde_json::Value::as_object_mut) {
+                if inner.remove("diff").is_some() {
+                    return prune_tool_result(&data.to_string(), max);
+                }
+            }
+        }
+    }
+    prune_tool_result(content, max)
+}
+
 /// 解析并读取文件引用：相对路径拼主工作区、工作区归属校验、读取内容并截断。
 ///
 /// 相对引用锚定主工作区；绝对引用只要落在主工作区或任一附加工作区内即可。
@@ -6547,7 +7177,7 @@ fn resolve_file_refs(
             out.push(resolved);
             continue;
         }
-        let attachment_type = crate::commands::chat::classify_file_extension(
+        let attachment_type = crate::utils::text_file::classify_file_extension(
             std::path::Path::new(&abs).extension().and_then(|ext| ext.to_str()).unwrap_or(""),
         );
         let content = if is_attachment && attachment_type == "pdf" {
@@ -6555,7 +7185,7 @@ fn resolve_file_refs(
         } else if is_attachment && attachment_type != "text" {
             Err("已附加文件，此格式暂不支持文本提取".to_string())
         } else if is_attachment {
-            crate::commands::chat::read_text_with_encoding_detection(std::path::Path::new(&abs))
+            crate::utils::text_file::read_text_with_encoding_detection(std::path::Path::new(&abs))
         } else {
             std::fs::read_to_string(&abs).map_err(|e| e.to_string())
         };
@@ -6578,9 +7208,14 @@ pub(crate) fn tool_failure_text(result: &crate::tools::types::ToolResult) -> Str
     if result.success && !tool_execution_succeeded(result) {
         let data = result.data.as_ref().unwrap();
         let payload = data.get("data").unwrap_or(data);
-        return format!("{}\n{}\n{}", message.unwrap_or("命令执行失败"),
-            payload.get("stderr").and_then(serde_json::Value::as_str).unwrap_or(""),
-            payload.get("stdout").and_then(serde_json::Value::as_str).unwrap_or(""))
+        let msg = message.unwrap_or("命令执行失败");
+        let stderr = payload.get("stderr").and_then(serde_json::Value::as_str).unwrap_or("");
+        let output = payload.get("output")
+            .or_else(|| payload.get("stdout"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let output = if output == msg { "" } else { output };
+        return format!("{msg}\n{stderr}\n{output}")
             .chars().take(TOOL_RESULT_MAX_CHARS).collect();
     }
     match (message, result.error.as_deref()) {
@@ -6680,7 +7315,7 @@ pub(crate) async fn execute_audited_tool_use(call_id: &str, name: &str, args: se
     } else { ctx };
     let execution = execute_bound_tool_use(name, args, tools, ctx, confirm, Some((expected, effect.as_ref())));
     let result = if name == "work_ask_user" && ctx.subagent_depth == 0 {
-        if let Err(error) = crate::commands::coding_agent::CODING_AGENT.flush_for_backup() {
+        if let Err(error) = crate::brain::coding_agent::CODING_AGENT.flush_for_backup() {
             return crate::tools::types::ToolResult::standard_error(&error, Some("WorkQuestionUnavailable"), None);
         }
         super::work_question::WORK_QUESTION_CALL.scope(call_id.to_owned(), execution).await
@@ -6757,7 +7392,7 @@ fn stopped_turn_report(history: &[CodingMessage], reason: &str, suggestion: &str
         .filter_map(|m| serde_json::from_str::<serde_json::Value>(&m.content).ok())
         .flat_map(|value| {
             let payload = value.get("data").unwrap_or(&value);
-            payload.get("stdout").and_then(serde_json::Value::as_str).unwrap_or("")
+            payload.get("output").or_else(|| payload.get("stdout")).and_then(serde_json::Value::as_str).unwrap_or("")
                 .lines().filter(|line| line.to_lowercase().contains(".pptx") || line.starts_with("SAVED:"))
                 .map(|line| line.chars().take(500).collect::<String>()).collect::<Vec<_>>()
         }).take(8).collect::<Vec<_>>().join("\n");
@@ -7358,6 +7993,141 @@ mod compaction_boundary_tests {
     }
 
     #[test]
+    fn uncompacted_snapshot_omits_redundant_receipts_and_empty_fields() {
+        let mut session = test_session("uncompacted-snapshot", "", 1);
+        let mut receipt = message(CodingRole::ToolResult, "observed");
+        receipt.tool_call_id = Some("call-1".into());
+        receipt.tool_name = Some("read_file".into());
+        receipt.tool_success = Some(true);
+        session.messages.push(receipt);
+        crate::brain::work_jobs::global_work_job_registry().begin_foreground(
+            "uncompacted-snapshot", "current task".into(), 0);
+        session.context_start = 0;
+        let service = CodingAgentService { active_runs: Default::default(),
+            sessions: RwLock::new(session_cache_from_loaded(BTreeMap::from([("uncompacted-snapshot".into(), session)]))).into() };
+        let messages = service.build_llm_messages("uncompacted-snapshot", "vivian", "standard");
+        let snapshot: serde_json::Value = serde_json::from_str(messages.last().unwrap().content.lines().nth(1).unwrap()).unwrap();
+        assert!(snapshot.get("recent_tool_receipts").is_none(), "uncompacted task already has call IDs in history");
+        assert!(snapshot.get("pending_or_uncollected_jobs").is_none());
+        assert!(snapshot.get("recent_background_results").is_none());
+        assert!(snapshot.get("role_memory").is_none());
+    }
+
+    #[test]
+    fn project_tool_result_strips_legacy_run_command_and_spilled_write_diff() {
+        let bloated = serde_json::json!({
+            "success": true,
+            "error": null,
+            "message": "hello world",
+            "data": {
+                "output": "hello world",
+                "stdout": "hello world",
+                "command": "Write-Output 'hello world'",
+                "capabilities": {"backend": "windows_restricted_token", "network": "unrestricted"},
+                "terminal_id": "term1",
+                "process_alive": true,
+                "policy_epoch": 1,
+                "command_completed": true,
+                "truncated": false,
+                "dropped_chars": 0,
+                "exit_code": 0,
+                "sandboxed": true,
+                "success": true
+            }
+        }).to_string();
+        let projected = project_tool_result_for_llm(Some("run_command"), &bloated, TOOL_RESULT_MAX_CHARS);
+        let parsed: serde_json::Value = serde_json::from_str(&projected).unwrap();
+        assert_eq!(parsed["data"]["output"], "hello world");
+        assert_eq!(parsed["data"]["exit_code"], 0);
+        assert!(parsed["data"].get("stdout").is_none());
+        assert!(parsed["data"].get("command").is_none());
+        assert!(parsed["data"].get("capabilities").is_none());
+        assert!(parsed["data"].get("terminal_id").is_none());
+        assert!(parsed.get("message").is_none());
+        assert!(parsed.get("error").is_none());
+        assert!(projected.len() * 3 < bloated.len(), "projected={projected}");
+
+        // pwsh_persistent keeps terminal_id & process_alive while still removing duplicate fields
+        let persistent = project_tool_result_for_llm(Some("pwsh_persistent"), &bloated, TOOL_RESULT_MAX_CHARS);
+        let pp: serde_json::Value = serde_json::from_str(&persistent).unwrap();
+        assert_eq!(pp["data"]["terminal_id"], "term1");
+        assert!(pp["data"].get("capabilities").is_none());
+        assert!(pp["data"].get("stdout").is_none());
+
+        // Legacy spilled write_file preview containing inline diff is compacted cleanly
+        let spilled_write = serde_json::json!({
+            "_truncated": true,
+            "full_size_chars": 7634,
+            "preview": "{\"data\":{\"bytes\":7634,\"diff\":\"--- a.md\\n+++ a.md\\n+long content..."
+        }).to_string();
+        let compact_write = project_tool_result_for_llm(Some("write_file"), &spilled_write, TOOL_RESULT_MAX_CHARS);
+        let cw: serde_json::Value = serde_json::from_str(&compact_write).unwrap();
+        assert_eq!(cw["data"]["bytes"], 7634);
+        assert_eq!(cw["data"]["diff_omitted"], true);
+        assert!(!compact_write.contains("+long content"));
+    }
+
+    #[test]
+    fn fork_session_and_sync_context_window_preserve_configured_window() {
+        let service = CodingAgentService::new();
+        let created = service.create_session_in_workspace(
+            "vivian", "", "standard", None,
+            SessionModel { id: Some("wm_1".into()), level: "auto", context_window: 1_048_576 },
+            None,
+        );
+        service.push_host_message(&created.session_id, CodingRole::User, "hi");
+        let forked = service.fork_session(&created.session_id, 0).unwrap();
+        assert_eq!(forked.context_window, 1_048_576);
+        assert_eq!(forked.model_id.as_deref(), Some("wm_1"));
+
+        let updated = service.sync_context_windows(|mid| match mid {
+            Some("wm_1") => 500_000,
+            _ => 1_000_000,
+        });
+        assert!(updated >= 2);
+        assert_eq!(service.get_session(&created.session_id).unwrap().context_window, 500_000);
+        assert_eq!(service.get_session(&forked.session_id).unwrap().context_window, 500_000);
+    }
+
+    #[test]
+    fn record_tool_file_change_derives_diff_from_file_edit_when_stripped_from_json() {
+        let service = CodingAgentService::new();
+        let session = service.create_session("vivian", "", "standard");
+        let res = crate::tools::types::ToolResult::standard_success(
+            "已创建文件「note.md」（12 字符）",
+            Some(serde_json::json!({"path": "note.md", "existed": false, "bytes": 12})),
+        ).with_file_edit("note.md", None, "line1\nline2\n");
+        service.record_tool_file_change(
+            None, &session.session_id, "write_file",
+            &serde_json::json!({"path": "note.md", "content": "line1\nline2\n"}),
+            &res,
+        );
+        let updated = service.get_session(&session.session_id).unwrap();
+        assert_eq!(updated.file_changes.len(), 1);
+        assert_eq!(updated.file_changes[0].added, 2);
+        assert!(updated.file_changes[0].diff.contains("+line1"));
+        assert!(updated.file_changes[0].diff.contains("+line2"));
+    }
+
+    #[test]
+    fn tool_failure_text_reads_output_without_duplicating_message() {
+        let res = crate::tools::types::ToolResult::standard_success(
+            "命令退出码 1",
+            Some(serde_json::json!({"exit_code": 1, "success": false, "output": "boom"})),
+        );
+        let text = tool_failure_text(&res);
+        assert!(text.contains("命令退出码 1"));
+        assert!(text.contains("boom"));
+
+        let legacy = crate::tools::types::ToolResult::standard_success(
+            "boom",
+            Some(serde_json::json!({"exit_code": 1, "success": false, "output": "boom", "stdout": "boom"})),
+        );
+        let legacy_text = tool_failure_text(&legacy);
+        assert_eq!(legacy_text.matches("boom").count(), 1, "must not repeat output when message equals output: {legacy_text}");
+    }
+
+    #[test]
     fn work_context_changes_preserve_the_actual_system_prefix() {
         let directory = tempfile::tempdir().unwrap();
         let session = test_session("context-prefix", directory.path().to_str().unwrap(), 1);
@@ -7708,7 +8478,7 @@ mod compaction_boundary_tests {
             reasoning_level: "low".into(), reasoning_level_version: Some(1), stage: None, goal: None, goal_status: None, goal_task_id: None, active_task_id: None, plan_mode: false, plan: None, plan_draft_index: None,
             feedback: Vec::new(), compacted: None, context_start: 0, deliverables: Vec::new(),
             file_changes: Vec::new(), message_feedback: HashMap::new(),
-            message_changes: HashMap::new(), history_loaded: true, stored_message_count: 0, last_reply_preview: None, search_excerpt: None, messages: vec![message(CodingRole::User, "old")],
+            message_changes: HashMap::new(), message_actors: HashMap::new(), revision: 0, participants: Vec::new(), history_loaded: true, stored_message_count: 0, last_reply_preview: None, search_excerpt: None, messages: vec![message(CodingRole::User, "old")],
             status: CodingStatus::Idle,
             resume_available: false, updated_at: 0, stats: CodingStats::default(),
             last_context_tokens: 0, last_context_breakdown: [0, 0, 0], context_window: 128_000,
@@ -7758,7 +8528,7 @@ mod compaction_boundary_tests {
             reasoning_level: "low".into(), reasoning_level_version: Some(1), stage: None, goal: None, goal_status: None, goal_task_id: None, active_task_id: None, plan_mode: false, plan: None, plan_draft_index: None,
             feedback: Vec::new(), compacted: None, context_start: 0, deliverables: Vec::new(),
             file_changes: Vec::new(), message_feedback: HashMap::new(),
-            message_changes: HashMap::new(), history_loaded: true, stored_message_count: 0, last_reply_preview: None, search_excerpt: None, messages: vec![message(CodingRole::User, "old")],
+            message_changes: HashMap::new(), message_actors: HashMap::new(), revision: 0, participants: Vec::new(), history_loaded: true, stored_message_count: 0, last_reply_preview: None, search_excerpt: None, messages: vec![message(CodingRole::User, "old")],
             status: CodingStatus::Idle,
             resume_available: false, updated_at: 0, stats: CodingStats::default(),
             last_context_tokens: 0, last_context_breakdown: [0, 0, 0], context_window: 128_000,
@@ -7865,7 +8635,7 @@ fn parse_memory_switch(value: &str) -> Result<bool, String> {
 }
 fn memory_job_allowed(session_id: Option<&str>, policy: Option<&super::work_memory::MemoryPolicy>) -> bool {
     let Some(policy) = policy else { return true; }; // Explicit manual distillation.
-    session_id.and_then(|id| crate::commands::coding_agent::CODING_AGENT.get_session(id))
+    session_id.and_then(|id| crate::brain::coding_agent::CODING_AGENT.get_session(id))
         .is_some_and(|s| s.memory_policy.accepts_generation(policy.revision))
 }
 fn instruction_targets(messages: &[CodingMessage]) -> Vec<std::path::PathBuf> {
@@ -8010,5 +8780,232 @@ mod live_permission_tests {
         assert!(service.set_work_directory(&session.session_id,&outside.path().to_string_lossy()).is_ok());
         assert_eq!(service.refresh_tool_context(&old).working_directory,outside.path().to_string_lossy());
         service.delete_session(&session.session_id);
+    }
+
+    #[test]
+    fn companion_multi_turn_queue_goal_plan_and_timeline_view() {
+        let service = CodingAgentService::new();
+        let root = tempfile::tempdir().unwrap();
+        let root_str = root.path().to_string_lossy().to_string();
+        let session = service.create_session("vivian-supervise", &root_str, "standard");
+        let sid = session.session_id.clone();
+
+        // Without project ACL grant, companion is strictly read-only (no legacy char_id fallback).
+        assert!(service
+            .enqueue_companion_message(None, "vivian-supervise", &sid, "无权限发消息", vec![], vec![], "steer", "companion:vivian-supervise", None)
+            .is_err());
+        assert!(service
+            .set_goal_for_session("vivian-supervise", &sid, Some("无权限改目标"))
+            .is_err());
+
+        // Grant vivian-supervise control on this project.
+        crate::brain::work_project_acl::global().grant(
+            &root_str,
+            "vivian-supervise",
+            crate::brain::work_project_acl::GrantSource::AutoDelegated,
+        );
+
+        // Idle session: enqueue returns Ok(false) so caller launches a new turn directly.
+        assert_eq!(
+            service
+                .enqueue_companion_message(None, "vivian-supervise", &sid, "第1轮任务", vec![], vec![], "steer", "companion:vivian-supervise", None)
+                .unwrap(),
+            false
+        );
+
+        // Running session: steer inserts a Steering item prioritized by next()/steering(); queue appends FollowUp.
+        service.sessions.write().get_mut(&sid).unwrap().status = CodingStatus::Running;
+        assert_eq!(
+            service
+                .enqueue_companion_message(None, "vivian-supervise", &sid, "先排队的第2轮", vec![], vec![], "queue", "companion:vivian-supervise", None)
+                .unwrap(),
+            true
+        );
+        // Optimistic concurrency: stale expected_revision is rejected; current revision succeeds.
+        let current_rev = service.session_revision(&sid).unwrap();
+        assert!(service
+            .enqueue_companion_message(None, "vivian-supervise", &sid, "过期版本", vec![], vec![], "steer", "companion:vivian-supervise", Some(current_rev.saturating_sub(1)))
+            .is_err());
+        // Multi-companion collaboration: grant nana-collab on the same project and let it steer too.
+        assert!(service
+            .enqueue_companion_message(None, "nana-collab", &sid, "未授权协作", vec![], vec![], "steer", "companion:nana-collab", Some(current_rev))
+            .is_err());
+        crate::brain::work_project_acl::global().grant(
+            &root_str,
+            "nana-collab",
+            crate::brain::work_project_acl::GrantSource::Manual,
+        );
+        assert_eq!(
+            service
+                .enqueue_companion_message(None, "nana-collab", &sid, "紧急纠偏的插话", vec![], vec![], "steer", "companion:nana-collab", Some(current_rev))
+                .unwrap(),
+            true
+        );
+        {
+            let guard = service.sessions.read();
+            let s = guard.get(&sid).unwrap();
+            assert_eq!(s.input_queue.items.len(), 2);
+            assert_eq!(s.input_queue.items[0].kind, crate::brain::coding_input_queue::InputKind::FollowUp);
+            assert_eq!(s.input_queue.items[0].payload.content, "先排队的第2轮");
+            assert_eq!(s.input_queue.items[0].payload.actor.as_deref(), Some("companion:vivian-supervise"));
+            assert_eq!(s.input_queue.items[1].kind, crate::brain::coding_input_queue::InputKind::Steering);
+            assert_eq!(s.input_queue.items[1].payload.content, "紧急纠偏的插话");
+            assert_eq!(s.input_queue.items[1].payload.actor.as_deref(), Some("companion:nana-collab"));
+            assert_eq!(s.input_queue.steering().unwrap().payload.content, "紧急纠偏的插话");
+            assert!(s.participants.iter().any(|p| p == "vivian-supervise"));
+            assert!(s.participants.iter().any(|p| p == "nana-collab"));
+        }
+
+        // Goal & plan mode toggles (require Idle).
+        service.sessions.write().get_mut(&sid).unwrap().status = CodingStatus::Idle;
+        assert!(service
+            .set_goal_for_session("vivian-supervise", &sid, Some("产出两页演示文稿并核验"))
+            .is_ok());
+        assert_eq!(
+            service.get_session(&sid).unwrap().goal.as_deref(),
+            Some("产出两页演示文稿并核验")
+        );
+        assert!(service
+            .set_plan_mode_for_session("nana-collab", &sid, true)
+            .is_ok());
+        assert!(service.get_session(&sid).unwrap().plan_mode);
+        assert!(service
+            .set_plan_mode_for_session("vivian-supervise", &sid, false)
+            .is_ok());
+        assert!(!service.get_session(&sid).unwrap().plan_mode);
+        assert!(service
+            .set_goal_for_session("vivian-supervise", &sid, None)
+            .is_ok());
+        assert!(service.get_session(&sid).unwrap().goal.is_none());
+
+        // Populate multi-turn history with actor attribution and verify bounded paginated recent_turns_view.
+        {
+            let mut guard = service.sessions.write();
+            let s = guard.get_mut(&sid).unwrap();
+            s.status = CodingStatus::Idle;
+            s.deliverables = vec!["G:/work/out.pptx".into()];
+            s.message_actors.insert(0, "companion:vivian-supervise".into());
+            s.message_actors.insert(3, "companion:nana-collab".into());
+            s.messages = vec![
+                CodingMessage {
+                    role: CodingRole::User,
+                    content: "第1轮：调研数据".into(),
+                    images: None,
+                    file_refs: None,
+                    widgets: None,
+                    interjected: None,
+                    guided: None,
+                    tool_name: None,
+                    tool_arguments: None,
+                    tool_success: None,
+                    tool_call_id: None,
+                    timestamp: 1000,
+                },
+                CodingMessage {
+                    role: CodingRole::ToolResult,
+                    content: "找到 5 条 Q4 公开数据".into(),
+                    images: None,
+                    file_refs: None,
+                    widgets: None,
+                    interjected: None,
+                    guided: None,
+                    tool_name: Some("web_search".into()),
+                    tool_arguments: Some(serde_json::json!({"query": "Q4 data"})),
+                    tool_success: Some(true),
+                    tool_call_id: Some("c1".into()),
+                    timestamp: 1100,
+                },
+                CodingMessage {
+                    role: CodingRole::Assistant,
+                    content: "第1轮完成，已收集 5 条核心数据。".into(),
+                    images: None,
+                    file_refs: None,
+                    widgets: None,
+                    interjected: None,
+                    guided: None,
+                    tool_name: None,
+                    tool_arguments: None,
+                    tool_success: None,
+                    tool_call_id: None,
+                    timestamp: 1200,
+                },
+                CodingMessage {
+                    role: CodingRole::User,
+                    content: "第2轮：生成演示文稿".into(),
+                    images: None,
+                    file_refs: None,
+                    widgets: None,
+                    interjected: None,
+                    guided: Some(true),
+                    tool_name: None,
+                    tool_arguments: None,
+                    tool_success: None,
+                    tool_call_id: None,
+                    timestamp: 2000,
+                },
+                CodingMessage {
+                    role: CodingRole::ToolResult,
+                    content: "已写入 G:/work/out.pptx".into(),
+                    images: None,
+                    file_refs: None,
+                    widgets: None,
+                    interjected: None,
+                    guided: None,
+                    tool_name: Some("write_file".into()),
+                    tool_arguments: Some(serde_json::json!({"path": "G:/work/out.pptx"})),
+                    tool_success: Some(true),
+                    tool_call_id: Some("c2".into()),
+                    timestamp: 2100,
+                },
+                CodingMessage {
+                    role: CodingRole::Assistant,
+                    content: "第2轮完成，已导出 G:/work/out.pptx。".into(),
+                    images: None,
+                    file_refs: None,
+                    widgets: None,
+                    interjected: None,
+                    guided: None,
+                    tool_name: None,
+                    tool_arguments: None,
+                    tool_success: None,
+                    tool_call_id: None,
+                    timestamp: 2200,
+                },
+            ];
+            s.message_changes.insert(
+                5,
+                vec![CodingFileChangeView {
+                    path: "G:/work/out.pptx".into(),
+                    added: 12,
+                    removed: 0,
+                    line: Some(1),
+                    patch: None,
+                    revision: None,
+                    truncated: false,
+                }],
+            );
+        }
+        let view = service.recent_turns_view(&sid, 1, 0).unwrap();
+        assert_eq!(view["total_turns"], 2);
+        assert_eq!(view["has_more"], true);
+        let turns = view["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0]["turn"], 2);
+        assert_eq!(turns[0]["instruction"]["guided"], true);
+        assert!(turns[0]["changed_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("G:/work/out.pptx")));
+
+        let older = service.recent_turns_view(&sid, 1, 1).unwrap();
+        assert_eq!(older["has_more"], false);
+        assert_eq!(older["turns"][0]["turn"], 1);
+        assert_eq!(older["turns"][0]["instruction"]["actor"], "companion:vivian-supervise");
+        assert_eq!(older["turns"][0]["tools"][0]["tool"], "web_search");
+        assert_eq!(older["turns"][0]["tools"][0]["success"], true);
+
+        crate::brain::work_project_acl::global().remove_project(&root_str);
+        service.delete_session(&sid);
     }
 }

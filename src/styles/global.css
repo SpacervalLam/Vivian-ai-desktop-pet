@@ -48,6 +48,8 @@ textarea {
   outline: none;
   border: none;
   background: none;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 a {

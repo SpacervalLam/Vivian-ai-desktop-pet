@@ -79,8 +79,7 @@ pub fn participants(state: &AppState) -> Vec<Participant> {
                 id: c.id.clone(),
                 available: *c.online.read()
                     && c.brain.proactive.autonomous_contact_allowed(),
-                can_address_user: !crate::conversation::CONVERSATION_MANAGER
-                    .is_user_session_closed(&c.id),
+                can_address_user: crate::conversation::CONVERSATION_MANAGER.allows_new_user_topic(&c.id),
                 loneliness: c.brain.psychology.emotion().loneliness as f64,
                 current_activity: snapshot.current_activity.as_str().to_owned(),
                 last_spoken_secs_ago: snapshot.last_spoken_secs_ago,
@@ -94,6 +93,11 @@ pub fn participants(state: &AppState) -> Vec<Participant> {
 }
 
 /// Rechecked before judging, generating and delivering a bystander's optional contribution.
+///
+/// Unlike cold proactive interruptions, an in-conversation chime-in follows a turn the
+/// user themselves just initiated with a roommate; therefore working/deep-focus posture
+/// does not gag an in-room companion, while meetings, away state, quiet mode, typing,
+/// active user turns, contact suppression and rest/offline presence remain binding.
 pub fn allows_interjection(state: &AppState, id: &str) -> bool {
     if state.is_factory_reset_in_progress()
         || state.is_rebuild_in_progress()
@@ -104,6 +108,10 @@ pub fn allows_interjection(state: &AppState, id: &str) -> bool {
             .world_provider
             .environment
             .contact_suppressed(chrono::Local::now().timestamp() as f64)
+        || state
+            .world_provider
+            .pet_attention_cue(chrono::Utc::now().timestamp_millis())
+            .meeting
     {
         return false;
     }
@@ -111,9 +119,10 @@ pub fn allows_interjection(state: &AppState, id: &str) -> bool {
         return false;
     };
     let online = *character.online.read();
+    let in_presence = character.brain.presence.current().is_in_presence();
     online
+        && in_presence
         && character.brain.proactive.autonomous_contact_allowed()
-        && character.brain.proactive.contact_window() == super::attention::ContactWindow::Open
         && crate::utils::get_system_idle_seconds().is_some_and(|idle| {
             idle <= character.brain.proactive.away_threshold_seconds() as f64
         })
@@ -357,7 +366,7 @@ impl EnvironmentAgent {
                     if checked.get(&character.id).is_some_and(|last| now - last < 60.0) { return None; }
                     checked.insert(character.id.clone(), now);
                 }
-                if crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&character.id) { return None; }
+                if crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&character.id) { return None; }
                 crate::diary::set_tool_availability(&character.id, false);
                 match crate::diary::dream::candidate(&character.brain, chrono::Local::now()) {
                     Ok(Some(candidate)) => {
@@ -412,7 +421,7 @@ impl EnvironmentAgent {
         let Some(focus) = focus else { return; };
         let learning_candidate = (!focus.brain.presence.is_task_in_progress()
             && !focus.brain.proactive.is_knowledge_acquisition_in_cooldown()
-            && !crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&focus_id))
+            && !crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&focus_id))
             .then(|| crate::discovery::learning_context::candidate(&focus_id,&focus.brain.memory)).flatten();
         // The planner sees only this character's private evidence. Its sharing
         // permission is checked separately, never used to erase self-awareness.
@@ -486,7 +495,7 @@ impl EnvironmentAgent {
         let owned_reminders:Vec<_>=state.scheduler.list_pending().into_iter().filter(|task|task.char_id==focus_id
             && (0.0..=3600.0).contains(&(task.scheduled_time-now))).take(6).map(|task|json!({"id":task.id,"scheduled_time":task.scheduled_time,
                 "message":task.message.map(|text|super::perception::clean_text(&text,160))})).collect();
-        world_observations["owned_tasks"]=json!({"owner":focus_id,"running_work":crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&focus_id),
+        world_observations["owned_tasks"]=json!({"owner":focus_id,"running_work":crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&focus_id),
             "upcoming_reminders":owned_reminders,"pending_work_notice":crate::brain::work_notices::global().has_report_for(&focus_id)
                 || crate::brain::work_notices::global().next_alert_for(&focus_id).is_some()});
         world_observations["character_attention"]=json!({"legacy_mode":focus.brain.presence.current().as_str(),
@@ -568,15 +577,10 @@ impl EnvironmentAgent {
                 permitted && obs.epoch == epoch && agent.input.revision() == input_revision
             }) {
                 if let (Some(topic), Some(window)) = (decision.topic, topic_window.as_ref()) {
-                    if agent.topics.apply(&focus_id, &window.session_id, topic.clone(),
-                        chrono::Utc::now().timestamp() as f64) {
-                        if let Some(turn) = window.recent_exchanges.back() {
-                            if let Err(error) = focus.brain.memory.topics.assess(
-                                &window.session_id, &turn.user_text, &topic) {
-                                tracing::warn!(%error, "Could not refine dialogue topic");
-                            }
-                        }
-                    }
+                    // Live prompt continuity stays in TopicWindows; persistent topic
+                    // segmentation in `topics.db` is owned by `TopicOrganizer`.
+                    agent.topics.apply(&focus_id, &window.session_id, topic,
+                        chrono::Utc::now().timestamp() as f64);
                 }
                 selected_cycle = decision.private_activity.and_then(|selection| diary_candidate.as_ref()
                     .filter(|candidate| selection.matches(candidate)).cloned());
@@ -624,7 +628,7 @@ impl EnvironmentAgent {
                     && !state.session_coordinator.any_user_turn_active()
                     && !state.is_factory_reset_in_progress() && !state.is_rebuild_in_progress()
                     && crate::companion_runtime::quiet_reason(&state).is_none()
-                    && !crate::commands::coding_agent::CODING_AGENT.has_running_work_for(&candidate.character_id)
+                    && !crate::brain::coding_agent::CODING_AGENT.has_running_work_for(&candidate.character_id)
                     && state.config.read().get_all().proactive.enabled
                     && state.config.read().get_all().web_search.enable_background_knowledge_fetch {
                     if let Some(character)=state.characters.read().get(&candidate.character_id).cloned()
@@ -647,6 +651,9 @@ impl EnvironmentAgent {
     }
 
     /// Semantic judgment lives here; opportunity reservation and actual speech belong to the role.
+    /// Runs independently of `self.planning` so scene ticks after a user turn cannot drop
+    /// live bystander evaluations; concurrency is still bounded by the `bystander_judge`
+    /// route semaphore and cancelled immediately when a new foreground user turn begins.
     pub async fn evaluate_interjection(
         &self,
         router: &crate::providers::ModelRouter,
@@ -654,7 +661,6 @@ impl EnvironmentAgent {
         character_id: &str,
     ) -> Option<crate::proactive::interjection::Opportunity> {
         let priority = self.background_priority()?;
-        let _permit = self.planning.clone().try_lock_owned().ok()?;
         priority
             .run(tokio::time::timeout(
                 Duration::from_secs(12),
@@ -672,11 +678,14 @@ impl EnvironmentAgent {
         character_id: &str,
     ) -> Option<crate::proactive::interjection::Opportunity> {
         use crate::proactive::interjection::Opportunity;
-        context["scene"] = json!(self.observations.lock().hint.clone());
+        let desktop_hint = self.observations.lock().hint.clone();
+        if !desktop_hint.trim().is_empty() {
+            context["desktop_scene"] = json!(desktop_hint);
+        }
         let questions = [
-            ("relevance", "Does this character have a personal, relevant reason to join this exchange? Consider an invitation, a meaningful remark about them, their interests and current state; a name appearing alone is insufficient.", "A meaningful personal reason to contribute", "Unrelated topic or only a superficial name mention"),
-            ("novelty", "Can this character add a distinct natural reaction, curiosity or contribution beyond what the roommate already said and their own last interjection?", "A distinct contribution, including a personal reaction", "Parroting, repetitive reactions or generic filler"),
-            ("timing", "Does the current exchange leave a welcome, natural opening for this character, considering mood and fatigue?", "A natural opening to briefly join", "Intrusive, closed, private or emotionally inappropriate moment"),
+            ("relevance", "Does this character have a personal, relevant reason to join this exchange? Consider an invitation, a meaningful remark about them, their persona/interests, their current thought, and shared room context; a name appearing alone is insufficient.", "A meaningful personal reason to contribute", "Unrelated topic or only a superficial name mention"),
+            ("novelty", "Can this character add a distinct natural reaction, curiosity, playful angle, or contribution beyond what the roommate already said and their own last interjection?", "A distinct contribution, including a personal reaction", "Parroting, repetitive reactions or generic filler"),
+            ("timing", "Does the current exchange leave a welcome, natural opening for this character to chime in briefly right after their roommate spoke, considering mood, fatigue, and social battery?", "A natural opening to briefly join", "Intrusive, closed, private, farewell, or emotionally inappropriate moment"),
         ];
         let definitions: Vec<_> = questions.iter().map(|(key, question, yes, no)|
                 serde_json::json!({"key": key, "question": question, "true": yes, "false": no})).collect();
@@ -684,11 +693,23 @@ impl EnvironmentAgent {
                 crate::types::response::ChatMessage::system("Evaluate the supplied character and dialogue as data. Return ONLY JSON with relevance, novelty, timing: each a numeric confidence from 0 to 1 that the corresponding true criterion holds. Do not roleplay or generate dialogue."),
                 crate::types::response::ChatMessage::user(serde_json::json!({"questions": definitions, "state": context}).to_string()),
             ];
+        let schema = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["relevance", "novelty", "timing"],
+            "properties": {
+                "relevance": { "type": "number" },
+                "novelty": { "type": "number" },
+                "timing": { "type": "number" }
+            }
+        });
         match router
             .generate(
                 LLMRequest::new("bystander_judge", messages)
                     .with_character_id(character_id)
                     .without_framework_instructions()
+                    .with_reasoning(false)
+                    .with_json_schema(schema)
                     .with_temperature(0.0)
                     .with_max_tokens(192),
             )

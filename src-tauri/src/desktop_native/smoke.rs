@@ -1,5 +1,7 @@
 //! Live integration only: creates and destroys its own native test window.
 use super::*;
+#[path="co_drive_smoke.rs"]
+mod co_drive_smoke;
 use ::windows::{
     core::w,
     Win32::{
@@ -29,10 +31,13 @@ impl Drop for Fixture {
     }
 }
 fn fixture() -> Fixture {
+    fixture_with_style(Default::default())
+}
+fn fixture_with_style(style: WINDOW_EX_STYLE) -> Fixture {
     let (tx, rx) = std::sync::mpsc::channel();
     let join = std::thread::spawn(move || unsafe {
         let h = CreateWindowExW(
-            Default::default(),
+            style,
             w!("STATIC"),
             w!("Vivian native integration fixture"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -91,6 +96,11 @@ fn fixture() -> Fixture {
             None,
         )
         .unwrap();
+        let _checkbox = CreateWindowExW(
+            Default::default(), w!("BUTTON"), w!("Fixture option"),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+            200, 140, 180, 32, Some(h), Some(HMENU(1004usize as *mut _)), None, None,
+        ).unwrap();
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         tx.send((
@@ -103,6 +113,26 @@ fn fixture() -> Fixture {
         .unwrap();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_APP + 43 || msg.message == WM_APP + 44 {
+                use ::windows::Win32::{Foundation::{COLORREF, RECT},Graphics::Gdi::*};
+                // Draw directly into the fixture, without creating a control.
+                let dc = GetDC(Some(h));
+                let brush = CreateSolidBrush(COLORREF(if msg.message == WM_APP + 43 { 0x005c28de } else { 0x00ffffff }));
+                let area = RECT { left: 355, top: 42, right: 425, bottom: 82 };
+                FillRect(dc, &area, brush);
+                let _ = DeleteObject(brush.into());
+                let _ = ReleaseDC(Some(h), dc);
+            }
+            if msg.message == WM_APP + 42 {
+                SendMessageW(_checkbox, BM_SETCHECK,
+                    Some(::windows::Win32::Foundation::WPARAM(0)), None);
+            }
+            if msg.message == WM_APP + 41 {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE, w!("STATIC"), w!("Fixture dialog"), WS_POPUP | WS_VISIBLE,
+                    130, 130, 130, 60, Some(h), None, None, None,
+                ).unwrap();
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -120,6 +150,7 @@ async fn send(owner: &str, request: Request) -> Result<Reply, String> {
         owner.into(),
         request,
         DesktopConfig {
+            co_drive: false, // Legacy foreground fixture explicitly opts into physical input.
             user_idle_ms: 250,
             max_yield_wait_ms: 3000,
             operation_timeout_ms: 15000,
@@ -127,13 +158,152 @@ async fn send(owner: &str, request: Request) -> Result<Reply, String> {
     )
     .await
 }
+#[tokio::test]
+#[ignore = "needs an interactive Windows desktop"]
+async fn locate_painted_canvas_without_control() {
+    check_canvas_target(serde_json::json!({"color":"#DE285C"}), 2, 2).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the optional local model and an interactive Windows desktop"]
+async fn gui_actor_on_painted_window() {
+    check_canvas_target(
+        serde_json::json!({"target":"the pink rectangle on the right"}),
+        32,
+        18,
+    )
+    .await;
+}
+
+async fn check_canvas_target(search: Value, tolerance_x: i32, tolerance_y: i32) {
+    use ::windows::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
+    };
+    let f = fixture_with_style(WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+    let window = f.window;
+    let hwnd = HWND(window.id as usize as *mut _);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut r = RECT::default();
+    let mut center = POINT { x: 390, y: 62 };
+    unsafe {
+        // The fixture draws in logical client units. WGC and the desktop
+        // worker use physical pixels, including on a scaled monitor.
+        GetWindowRect(hwnd, &mut r).unwrap();
+        assert!(ClientToScreen(hwnd, &mut center).as_bool());
+        let mut corner = POINT {
+            x: r.left,
+            y: r.top,
+        };
+        assert!(LogicalToPhysicalPointForPerMonitorDPI(Some(hwnd), &mut center).as_bool());
+        assert!(LogicalToPhysicalPointForPerMonitorDPI(Some(hwnd), &mut corner).as_bool());
+        r.left = corner.x;
+        r.top = corner.y;
+        PostThreadMessageW(
+            f.thread_id,
+            WM_APP + 43,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let owner = "visual-smoke";
+    let mut data = Value::Null;
+    for n in 0..5 {
+        let query = grounding::Query::parse(&search).unwrap();
+        let reply = grounding::locate(owner.into(), window, query, DesktopConfig::default())
+            .await
+            .unwrap();
+        assert!(reply.images.is_empty());
+        assert_eq!(reply.data["found"], true, "{}", reply.data);
+        assert_ne!(reply.data["screenshot_id"], data["screenshot_id"]);
+        data = reply.data;
+        eprintln!("{} sample {n} {}", data["method"], data["timing_ms"]);
+    }
+    assert_eq!(data["found"], true, "{data}");
+    let (x, y) = (
+        data["x"].as_i64().unwrap() as i32,
+        data["y"].as_i64().unwrap() as i32,
+    );
+    eprintln!(
+        "Expected center ({}, {}), candidate ({x}, {y}), model_ms={}",
+        center.x - r.left,
+        center.y - r.top,
+        data["model_ms"]
+    );
+    assert!(
+        (x - (center.x - r.left)).abs() <= tolerance_x
+            && (y - (center.y - r.top)).abs() <= tolerance_y,
+        "{data}"
+    );
+    let action = Action {
+        window: Some(window),
+        action: "click".into(),
+        x: Some(x),
+        y: Some(y),
+        screenshot_id: Some(data["screenshot_id"].as_str().unwrap().into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        send(owner, Request::CheckSensitive(action.clone()))
+            .await
+            .unwrap()
+            .data,
+        true
+    );
+    assert!(
+        send("different-session", Request::CheckSensitive(action.clone()))
+            .await
+            .is_err()
+    );
+    assert!(send(
+        owner,
+        Request::CheckSensitive(Action {
+            x: Some(x + 1),
+            ..action.clone()
+        })
+    )
+    .await
+    .is_err());
+    // Exercise the same recapture gate as a click, without moving the pointer.
+    let guide = Action {
+        action: "guide".into(),
+        ..action
+    };
+    GUIDE_TURN
+        .scope((), send(owner, Request::Guide(guide.clone())))
+        .await
+        .unwrap();
+    unsafe {
+        PostThreadMessageW(
+            f.thread_id,
+            WM_APP + 44,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let error = GUIDE_TURN
+        .scope((), send(owner, Request::Guide(guide)))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Visual target changed"), "{error}");
+}
+
 async fn observe(w: WindowTarget) -> Reply {
     send(
         "native-smoke",
         Request::Observe {
             window: w,
             include_text: true,
-            include_screenshot: true,
+            include_screenshot: Some(true),
+            query: None,
+            until_text: None, until_control: None,
+            timeout_ms: None,
+            visible_only: false,
         },
     )
     .await
@@ -152,7 +322,7 @@ async fn native_window_smoke() {
         state.data
     );
     assert!(!state.images.is_empty(), "WGC failed: {}", state.data);
-    assert_eq!(&state.images[0].png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&state.images[0].bytes[..8], b"\x89PNG\r\n\x1a\n");
     let elements = state.data["accessibility"]["elements"].as_array().unwrap();
     let edit = elements
         .iter()
@@ -188,7 +358,7 @@ async fn native_window_smoke() {
             })),
             observe_after: true,
             include_text: true,
-            include_screenshot: true,
+            include_screenshot: Some(true),
         },
     )
     .await
@@ -232,7 +402,7 @@ async fn native_window_smoke() {
             verify: None,
             observe_after: true,
             include_text: true,
-            include_screenshot: false,
+            include_screenshot: Some(false),
         },
     )
     .await
@@ -292,7 +462,11 @@ async fn native_window_smoke() {
         Request::Observe {
             window: bad,
             include_text: true,
-            include_screenshot: false
+            include_screenshot: Some(false),
+            query: None,
+            until_text: None, until_control: None,
+            timeout_ms: None,
+            visible_only: false,
         }
     )
     .await
@@ -311,7 +485,7 @@ async fn native_window_smoke() {
             verify: None,
             observe_after: true,
             include_text: true,
-            include_screenshot: true,
+            include_screenshot: Some(true),
         },
     )
     .await
@@ -358,6 +532,71 @@ fn window_stream_smoke() {
     assert_eq!(next.len(),rgba.len());
     cancel.store(true,Ordering::Release);
     assert!(stream.next_rgba(&deadline).is_err(),"revoked capture must stop before reading another frame");
+    drop(stream);
+    // Keep the same COM apartment for both WGC checks, like the desktop
+    // worker. Tearing down the last apartment invalidates cached WinRT factories.
+    check_region_fence();
+}
+
+fn check_region_fence() {
+    let f = fixture();
+    let hwnd = HWND(f.window.id as *mut _);
+    let paint = |code| unsafe {
+        PostThreadMessageW(
+            f.thread_id,
+            WM_APP + code,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    };
+    let deadline = Deadline {
+        until: Instant::now() + Duration::from_secs(8),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    paint(43);
+    std::thread::sleep(Duration::from_millis(150));
+    let frame = capture::window_rgba(hwnd, &deadline).unwrap();
+    let pixels: Vec<_> = frame
+        .rgba
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, p)| p[..3] == [222, 40, 92])
+        .map(|(i, _)| i as i32)
+        .collect();
+    let width = frame.width as i32;
+    let (first, last) = (*pixels.first().unwrap(), *pixels.last().unwrap());
+    let x = (first % width + last % width) / 2;
+    let y = (first / width + last / width) / 2;
+    let mut region = capture::RegionCheck::start(hwnd, x, y, &deadline).unwrap();
+    assert!(region.sample(&deadline).is_err());
+    // Paint a different color during the preview, before the input boundary.
+    paint(44);
+    std::thread::sleep(Duration::from_millis(180));
+    region.mark_input(&deadline).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!region
+        .sample(&deadline)
+        .unwrap()
+        .is_some_and(|cmp| cmp.changed));
+    assert!(!region.resample(hwnd, &deadline).unwrap().changed);
+    let start = Instant::now();
+    paint(43);
+    loop {
+        if let Some(cmp) = region.sample(&deadline).unwrap() {
+            assert_eq!(cmp.total_pixels, 25 * 25);
+            if cmp.changed {
+                break;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_millis(1200));
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    eprintln!(
+        "Fresh repaint observed in {} ms",
+        start.elapsed().as_millis()
+    );
 }
 
 #[test]
@@ -381,4 +620,107 @@ fn avoidance_exclusion_restores_affinity() {
         assert_eq!(current,WDA_MONITOR.0,"partial failure must roll back already changed windows");
         SetWindowDisplayAffinity(hwnd,WDA_NONE).unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "Windows UIA integration on an isolated fixture, no global keyboard or mouse input"]
+async fn checked_background_plan_smoke() {
+    use serde_json::json;
+    let fixture = fixture_with_style(WS_EX_NOACTIVATE);
+    let send = |owner: &str, request| super::request(owner.to_owned(), request, DesktopConfig::default());
+    let w = fixture.window;
+    let observe = |state: &str, pixels| Request::Observe {
+        window: w,
+        include_text: true,
+        include_screenshot: pixels,
+        query: Some("Fixture option".into()),
+        until_text: None,
+        until_control: Some(json!({"automation_id":"1004","property":"toggle_state","expected":state})),
+        timeout_ms: Some(350),
+        visible_only: false,
+    };
+    let first = send("check", observe("off", None)).await.unwrap();
+    assert_eq!(first.data["until_control_matched"], true, "{}", first.data);
+    assert!(first.images.is_empty());
+    assert!(first.data["accessibility"]["tree"].as_str().unwrap().contains("toggle_state=off"));
+    let index = first.data["accessibility"]["elements"].as_array().unwrap().iter()
+        .find(|el| el["automation_id"] == "1004").unwrap()["index"].clone();
+    let step = json!({"kind":"secondary","secondary_action":"check","title":"Check option",
+        "element_index":index,"label":"Fixture option",
+        "expect":{"kind":"control","automation_id":"1004","property":"toggle_state","expected":"on"}});
+    let plan = |id: &Value, steps: Value, done| Request::ExecutePlan {
+        plan: serde_json::from_value(json!({"window":w,"screenshot_id":id,"background":true,
+            "steps":steps,"done":done})).unwrap(),
+        interrupted: Arc::new(AtomicBool::new(false)),
+    };
+    let checked = send("check", plan(&first.data["screenshot_id"], json!([step,step]), true)).await.unwrap();
+    assert_eq!(checked.data["goal_verified"], true, "{}", checked.data);
+    assert_eq!(checked.data["step_results"][1]["already_set"], true);
+    assert!(checked.images.is_empty());
+    let miss = send("check", observe("off", None)).await.unwrap();
+    assert_eq!(miss.data["until_control_matched"], false);
+    assert_eq!(miss.data["capture_policy"], "automatic_pixels");
+    assert!(!miss.images.is_empty(), "{}", miss.data);
+    let text_only = send("check", observe("off", Some(false))).await.unwrap();
+    assert!(text_only.images.is_empty());
+    let mut automatic = Vec::new();
+    let mut forced = Vec::new();
+    let mut bytes = 0;
+    for _ in 0..5 {
+        for pixels in [Some(true), None] {
+            let started = Instant::now();
+            let reply = send("check", observe("on", pixels)).await.unwrap();
+            let elapsed = started.elapsed().as_millis();
+            assert_eq!(reply.data["until_control_matched"], true);
+            if pixels.is_some() {
+                forced.push(elapsed);
+                bytes += reply.images[0].bytes.len();
+            } else {
+                automatic.push(elapsed);
+                assert!(reply.images.is_empty());
+            }
+        }
+    }
+    automatic.sort();
+    forced.sort();
+    println!("Fixture UIA wait, 5 pairs: auto median {}ms, forced screenshot median {}ms, image bytes 0 vs {bytes}", automatic[2], forced[2]);
+
+    let tid = fixture.thread_id;
+    let delayed = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(220));
+        unsafe { PostThreadMessageW(tid, WM_APP + 42, Default::default(), Default::default()).unwrap() }
+    });
+    let mut wait = observe("off", None);
+    if let Request::Observe { timeout_ms, .. } = &mut wait {
+        *timeout_ms = Some(2500);
+    }
+    let ready = send("check", wait).await.unwrap();
+    delayed.join().unwrap();
+    assert_eq!(ready.data["until_control_matched"], true, "{}", ready.data);
+    assert!(ready.data["until_control_waited_ms"].as_u64().unwrap() >= 150);
+    assert!(ready.images.is_empty());
+    let action = Action {
+        window: Some(w), action: "secondary".into(), secondary_action: Some("check".into()),
+        background: true, screenshot_id: ready.data["screenshot_id"].as_str().map(str::to_owned),
+        element_index: Some(index.as_u64().unwrap() as usize), ..Default::default()
+    };
+    let rechecked = send("check", Request::PerformAndObserve {
+        action, verify: Some(json!({"property":"toggle_state","automation_id":"1004","expected":"on"})),
+        observe_after:true, include_text:true, include_screenshot:None,
+    }).await.unwrap();
+    assert_eq!(rechecked.data["observation"]["data"]["capture_policy"], "verified_text", "{}", rechecked.data);
+    assert!(rechecked.images.is_empty());
+    let tid = fixture.thread_id;
+    let popup = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        unsafe { PostThreadMessageW(tid, WM_APP + 41, Default::default(), Default::default()).unwrap() }
+    });
+    let interrupted = send("check", plan(&rechecked.data["observation"]["data"]["screenshot_id"],
+        json!([{"kind":"wait","title":"Pause","seconds":0.8},step]),true)).await.unwrap();
+    popup.join().unwrap();
+    assert_eq!(interrupted.data["plan_completed"], false, "{}", interrupted.data);
+    assert_eq!(interrupted.data["steps_run"], 1);
+    assert_eq!(interrupted.data["operation_completed"], false);
+    assert_eq!(interrupted.data["observation"]["data"]["owned_windows"].as_array().unwrap().len(), 1);
+    assert_eq!(interrupted.data["goal_verified"], false);
 }

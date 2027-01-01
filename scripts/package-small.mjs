@@ -55,20 +55,17 @@ function buildModernInstaller() {
 }
 
 function assembleModernSetup(bootstrapperPath, nsisPath, outPath, version) {
-  const charDefs = parseNshDefines('tmp/setup-character-packages.nsh');
+  const catalog = JSON.parse(readFileSync('release/characters/catalog.json', 'utf8'));
   const resDefs = parseNshDefines('src-tauri/windows/resource-packages.nsh');
 
   const metadata = {
     version,
     productName: 'Vivian',
     githubRepo: 'SpacervalLam/Vivian-ai-desktop-pet',
-    characters: [
-      { id: 'vivian', name: 'Vivian', switchName: 'VIVIAN', subtitle: '', accent: '#45d8e8', filename: charDefs.SETUP_VIVIAN_ZIP },
-      { id: 'nana', name: 'Nana', switchName: 'NANA', subtitle: '', accent: '#f48fb1', filename: charDefs.SETUP_NANA_ZIP },
-      { id: 'chatgpt', name: 'ChatGPT', switchName: 'CHATGPT', subtitle: '', accent: '#4ade80', filename: charDefs.SETUP_CHATGPT_ZIP },
-      { id: 'claude', name: 'Claude', switchName: 'CLAUDE', subtitle: '', accent: '#f59e6c', filename: charDefs.SETUP_CLAUDE_ZIP },
-      { id: 'deepseek', name: 'DeepSeek', switchName: 'DEEPSEEK', subtitle: '', accent: '#60a5fa', filename: charDefs.SETUP_DEEPSEEK_ZIP },
-    ],
+    characters: catalog.map(({ id, name, filename }, index) => ({
+      id, name, filename, switchName: id.toUpperCase(), subtitle: '',
+      accent: ['#45d8e8', '#f48fb1', '#4ade80', '#f59e6c', '#60a5fa'][index % 5],
+    })),
     resources: [
       { id: 'fonts', label: '手写字体包', description: 'Ma Shan Zheng', switchName: 'FONTS', filename: resDefs.FONTS_PACKAGE },
     ],

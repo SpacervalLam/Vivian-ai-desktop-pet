@@ -337,6 +337,10 @@ fn default_tavily_search_depth() -> String {
 ///   端点，主对话走 chat-completions 端点，两者协议不同）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebSearchDeepSeekConfig {
+    #[serde(default)]
+    pub image_daily_limit: u32,
+    #[serde(default)]
+    pub allow_chat_image_upload: bool,
     /// DeepSeek API Key；为空时自动复用主对话 `ai` 配置的 key（provider 为 deepseek 时）
     #[serde(default)]
     pub api_key: String,
@@ -363,6 +367,8 @@ pub struct WebSearchDeepSeekConfig {
 impl Default for WebSearchDeepSeekConfig {
     fn default() -> Self {
         Self {
+            image_daily_limit: 0,
+            allow_chat_image_upload: false,
             api_key: String::new(),
             base_url: default_deepseek_search_base_url(),
             model: String::new(),
@@ -546,14 +552,7 @@ pub struct BaseConfig {
     pub theme_auto_solar: bool,
     #[serde(default = "default_shortcut")]
     pub shortcut: String,
-    /// Nana 私聊输入框快捷键
-    #[serde(default = "default_shortcut_nana")]
-    pub shortcut_nana: String,
-    #[serde(default = "default_shortcut_deepseek")]
-    pub shortcut_deepseek: String,
-    #[serde(default = "default_shortcut_claude")]
-    pub shortcut_claude: String,
-    /// 总框快捷键（同时向两个角色发言），弹窗居中显示
+    /// 总框快捷键（同时向多个角色发言），弹窗居中显示
     #[serde(default = "default_shortcut_broadcast")]
     pub shortcut_broadcast: String,
     /// 打开微信主页面快捷键
@@ -565,23 +564,13 @@ pub struct BaseConfig {
     /// 打开笔记本快捷键
     #[serde(default = "default_shortcut_memory")]
     pub shortcut_memory: String,
-    /// 打开 3D 公寓窗口快捷键
-    #[serde(default = "default_shortcut_room")]
-    pub shortcut_room: String,
     #[serde(default = "default_shortcut_screen_analyze")]
     pub shortcut_screen_analyze: String,
-    /// 已安装 3D 公寓插件的运行时开关。
-    #[serde(default = "default_true")]
-    pub apartment_enabled: bool,
     /// 开机自动启动（写入当前用户 Windows 启动项）
     #[serde(default = "default_false")]
     pub auto_start: bool,
     #[serde(default)]
     pub auto_update_character_packages: bool,
-    /// 用户自定义头像在本机用户数据目录下的相对路径（如 "avatar.png"）。
-    /// 为 None 时不使用自定义头像，前端回退到默认蓝色"我"字图标。
-    #[serde(default)]
-    pub user_avatar_path: Option<String>,
 }
 
 fn default_shortcut() -> String {
@@ -591,13 +580,6 @@ fn default_shortcut() -> String {
 fn default_theme() -> String {
     "system".to_string()
 }
-
-fn default_shortcut_nana() -> String {
-    "CommandOrControl+Shift+N".to_string()
-}
-
-fn default_shortcut_deepseek() -> String { "CommandOrControl+Shift+D".into() }
-fn default_shortcut_claude() -> String { "CommandOrControl+Shift+C".into() }
 
 fn default_shortcut_broadcast() -> String {
     "CommandOrControl+Shift+B".to_string()
@@ -616,10 +598,6 @@ fn default_shortcut_memory() -> String {
 }
 
 fn default_shortcut_screen_analyze() -> String { "Control+LeftAlt+A".into() }
-
-fn default_shortcut_room() -> String {
-    "CommandOrControl+Shift+R".to_string()
-}
 
 fn default_character_model_dir() -> String {
     String::new()
@@ -1479,7 +1457,7 @@ pub struct RealtimeVoiceConfig {
     /// 是否启用实时语音通话功能
     #[serde(default)]
     pub enabled: bool,
-    /// 实时语音通话供应商：doubao / gemini_live
+    /// 实时语音通话供应商：doubao / gemini_live / moss_live
     #[serde(default = "default_realtime_provider")]
     pub provider: String,
     /// 火山引擎控制台 App ID
@@ -1494,6 +1472,8 @@ pub struct RealtimeVoiceConfig {
     pub gemini_model: String,
     #[serde(default)]
     pub gemini_voice: String,
+    #[serde(default)]
+    pub moss: super::moss_live::MossLiveConfig,
     /// 模型版本：O 或 SC（默认 SC）
     #[serde(default = "default_realtime_model")]
     pub model: String,
@@ -1602,6 +1582,7 @@ impl Default for RealtimeVoiceConfig {
             gemini_api_key: String::new(),
             gemini_model: default_gemini_live_model(),
             gemini_voice: String::new(),
+            moss: Default::default(),
             model: default_realtime_model(),
             character_manifest: default_character_manifest(),
             bot_name: String::new(),
@@ -1629,6 +1610,7 @@ impl RealtimeVoiceConfig {
                 Err("请先填写 Gemini Live API Key")
             }
             "gemini_live" => Ok(()),
+            "moss_live" => self.moss.validate(),
             "doubao" if self.app_id.is_empty() || self.access_key.is_empty() => {
                 Err("未配置豆包 App ID 或 Access Key")
             }
@@ -1802,19 +1784,13 @@ impl Default for AppConfig {
                 theme: default_theme(),
                 theme_auto_solar: false,
                 shortcut: default_shortcut(),
-                shortcut_nana: default_shortcut_nana(),
-                shortcut_deepseek: default_shortcut_deepseek(),
-                shortcut_claude: default_shortcut_claude(),
                 shortcut_broadcast: default_shortcut_broadcast(),
                 shortcut_chat: default_shortcut_chat(),
                 shortcut_settings: default_shortcut_settings(),
                 shortcut_memory: default_shortcut_memory(),
-                shortcut_room: default_shortcut_room(),
                 shortcut_screen_analyze: default_shortcut_screen_analyze(),
-                apartment_enabled: true,
                 auto_start: false,
                 auto_update_character_packages: false,
-                user_avatar_path: None,
             },
             window: WindowConfig {
                 desktop_physics_enabled: false,
@@ -2094,6 +2070,10 @@ impl ConfigManager {
         self.config.read().clone()
     }
 
+    pub fn vision_enabled(&self) -> bool {
+        self.config.read().ai.enable_vision
+    }
+
     pub fn allow_window_llm(&self) -> bool {
         let config = self.config.read();
         config.world.enable && config.world.allow_window_llm
@@ -2129,8 +2109,31 @@ impl ConfigManager {
         let mut config = self.config.write();
         // The observer may discover another game while the import is being validated.
         next.companion.game_processes = config.companion.game_processes.clone();
+        self.persist_and_publish(&mut config, next)
+    }
+
+    /// Reconcile only package-owned settings. Take the snapshot under the write
+    /// lock so an import or uninstall cannot overwrite a concurrent settings edit.
+    pub(crate) fn sync_character_packages(
+        &self,
+        active_id: Option<&str>,
+        forget_route: Option<&str>,
+    ) -> VivianResult<()> {
+        let mut current = self.config.write();
+        let mut next = current.clone();
+        if let Some(id) = active_id {
+            next.characters.active_id = id.to_owned();
+        }
+        if let Some(id) = forget_route {
+            next.routing_matrix.remove(&format!("companion_{id}"));
+        }
+        ensure_task_routes(&mut next);
+        self.persist_and_publish(&mut current, next)
+    }
+
+    fn persist_and_publish(&self, current: &mut AppConfig, next: AppConfig) -> VivianResult<()> {
         Self::save_to_file(&self.config_file, &next)?;
-        *config = next;
+        *current = next;
         self.revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
@@ -2153,7 +2156,6 @@ impl ConfigManager {
 
         // Upgrade the previous input defaults; retain other custom bindings.
         for (shortcut, previous, next) in [
-            (&mut config.base.shortcut_nana, "Q", "N"),
             (&mut config.base.shortcut_broadcast, "Z", "B"),
             (&mut config.base.shortcut_memory, "N", "M"),
         ] {
@@ -2446,6 +2448,35 @@ mod custom_instruction_tests {
 #[cfg(test)]
 mod companion_migration_tests {
     use super::*;
+    #[test]
+    fn package_reconciliation_preserves_preferences_and_failed_writes_are_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("settings");
+        std::fs::write(&parent, "blocked").unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.memory.custom_instructions = "preserve edits".into();
+        let key = "companion_uninstalled-test-character";
+        cfg.routing_matrix.insert(key.into(), TaskRouteConfig::empty());
+        let manager = ConfigManager {
+            config: Arc::new(RwLock::new(cfg)),
+            config_file: parent.join("config.yaml"),
+            revision: Arc::new(std::sync::atomic::AtomicU64::new(10)),
+        };
+        let forget = Some("uninstalled-test-character");
+        assert!(manager.sync_character_packages(None, forget).is_err());
+        assert_eq!(manager.revision(), 10);
+        assert!(manager.get_all().routing_matrix.contains_key(key));
+        std::fs::remove_file(&parent).unwrap();
+        manager.sync_character_packages(None, None).unwrap();
+        assert!(manager.get_all().routing_matrix.contains_key(key), "keep_data preserves routing");
+        manager.sync_character_packages(None, forget).unwrap();
+        assert_eq!(manager.revision(), 12);
+        assert!(!manager.get_all().routing_matrix.contains_key(key));
+        let persisted = ConfigManager::load_from_file(&manager.config_file).unwrap();
+        assert!(!persisted.routing_matrix.contains_key(key));
+        assert_eq!(persisted.memory.custom_instructions, "preserve edits");
+    }
+
     #[test]
     fn factory_config_starts_without_characters_and_only_installed_packages_register() {
         let mut cfg = AppConfig::default();

@@ -1,7 +1,8 @@
 import { CHARACTER_IDS } from '../characters';
 import { useGlobalTheme } from '../hooks/useGlobalTheme';
 import { beginCompanionTurn, companionParagraphId } from '../utils/companionLatency';
-import { settleChatStream } from '../utils/chatStreamSettlement';
+import { appendUserMessage, currentChatStream, mergeChatHistory, settleChatStream, settleUserMessage } from '../utils/chatStreamSettlement';
+import { createChatEventScope, watchCharacterChanges, type StreamEvent } from '../utils/chatEvents';
 import { parseSticker, stickerLabel } from './stickers/stickers';
 import type { StickerRef } from '../types';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -14,11 +15,11 @@ import { open as openShell } from '@tauri-apps/plugin-shell';
 import { useTranslation } from 'react-i18next';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import i18n, { changeLanguage } from '../i18n';
+import { synchronizeWindowLanguage } from '../utils/windowLanguage';
 import LoadingSpinner from './LoadingSpinner';
-import { ChatController } from '../controllers/ChatController';
+import { ChatController, generateStreamId } from '../controllers/ChatController';
 import { clearAvatarUrlCache } from '../characterContext';
 import ImageViewer from './ImageViewer';
-import { useAppStore } from '../stores/useAppStore';
 import { prepareSharedFile, fileMessage, fileMetadata } from '../utils/sharedFiles';
 import { stripActions } from '../utils/ActionText';
 import { routeAssistantMessage } from '../utils/chatMessageRouting';
@@ -34,15 +35,17 @@ import { useLiquidGlassInteractions } from '../hooks/useLiquidGlassInteractions'
 import './PhoneLiquidGlass.css';
 import './ChatWindow.css';
 import ChatPageTransition from './ChatPageTransition';
-import ChatPartnerModelSheet from './ChatPartnerModelSheet';
 import SnsManager, { snsPanelTitle, type SnsGroup, type SnsPanel, type SnsPerson } from './SnsManager';
-import SnsGroupChat from './SnsGroupChat';
-import { AiAvatar, ContactAvatar, UserAvatar } from './chat/ChatAvatars';
+import { AiAvatar, ContactAvatar } from './chat/ChatAvatars';
+import { Phone } from 'lucide-react';
 import { Bubble, LinkageCard, imageCacheGet, type CardMessage, type ChatMessage, type ChatRole as Role } from './chat/ChatBubble';
-import CameraCapture from './chat/CameraCapture';
 import { escapeHtml as chatEscapeHtml, splitHighlightSegments } from './chat/chatMarkdown';
 
 const DesktopAssistantPanel = React.lazy(() => import('./DesktopAssistantPanel'));
+const ChatPartnerModelSheet = React.lazy(() => import('./ChatPartnerModelSheet'));
+const SnsGroupChat = React.lazy(() => import('./SnsGroupChat'));
+const RealtimeCallOverlay = React.lazy(() => import('./RealtimeCallWindow'));
+const CameraCapture = React.lazy(() => import('./chat/CameraCapture'));
 
 interface HistoryEntry {
   id: string;
@@ -57,6 +60,8 @@ const PAGE_SIZE = 20;
 const SCROLL_LOAD_THRESHOLD = 100;
 const SCROLL_DEBOUNCE_MS = 200;
 const TIME_GAP_MS = 5 * 60 * 1000;
+/** 锁屏页面下长按任意位置触发拖动窗口的判定时长（ms） */
+const LOCK_SCREEN_DRAG_HOLD_MS = 250;
 
 let idCounter = 0;
 // Only IDs created by live events are eligible; history keeps its backend IDs.
@@ -120,7 +125,7 @@ const toChatTextMessages = (e: HistoryEntry): ChatMessage[] => {
   const ts = normalizeTimestamp(e.timestamp);
 
   // 链接卡片消息：metadata 中有 link_card 字段
-  const linkCard = e.metadata?.link_card as { url: string; title: string; description?: string; source?: string } | undefined;
+  const linkCard = e.metadata?.link_card as { url: string; title: string; pictures?: NonNullable<ChatMessage["linkCard"]>["pictures"]; description?: string; source?: string } | undefined;
   if (linkCard && linkCard.url && linkCard.title) {
     return [{
       id: e.id,
@@ -129,6 +134,7 @@ const toChatTextMessages = (e: HistoryEntry): ChatMessage[] => {
       timestamp: ts,
       linkCard: {
         url: linkCard.url,
+        pictures: linkCard.pictures,
         title: linkCard.title,
         description: linkCard.description || '',
         source: linkCard.source || '',
@@ -207,7 +213,7 @@ const toChatMessages = (e: HistoryEntry): ChatMessage[] => {
   const rows = toChatTextMessages(e);
   const sticker=parseSticker(e.metadata?.sticker);
   if(sticker)rows.push({id:`${e.id}#sticker`,role:'assistant',content:'',timestamp:normalizeTimestamp(e.timestamp)+rows.length,sticker});
-  return rows;
+  return rows.map(row => ({ ...row, historyId: e.id }));
 };
 
 const formatSeparatorTime = (
@@ -385,10 +391,20 @@ const ChatWindow: React.FC = () => {
   const [snsGroups, setSnsGroups] = useState<SnsGroup[]>([]);
   const [activeSnsGroup, setActiveSnsGroup] = useState<string | null>(null);
   /** phone 是手机主屏，home 是 LINE 的聊天列表。 */
-  const [view, setView] = useState<'phone' | 'home' | 'private' | 'group' | 'details' | 'assistant' | 'sns'>(() => isAssistantPanel(new URLSearchParams(window.location.search).get('assistant_panel')) ? 'assistant' : 'phone');
-  const [screenAwake, setScreenAwake] = useState(false);
-  const [phonePage, setPhonePage] = useState<'lock' | 'home'>(() => isAssistantPanel(new URLSearchParams(window.location.search).get('assistant_panel')) ? 'home' : 'lock');
-  const screenAwakeRef = useRef(false);
+  const [view, setView] = useState<'phone' | 'home' | 'private' | 'group' | 'details' | 'assistant' | 'sns'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (isAssistantPanel(params.get('assistant_panel'))) return 'assistant';
+    if (params.get('private_char_id')) return 'private';
+    if (params.get('view_mode') === 'group') return 'home';
+    return 'phone';
+  });
+  const [screenAwake, setScreenAwake] = useState(() => Boolean(new URLSearchParams(window.location.search).get('private_char_id')));
+  const [phonePage, setPhonePage] = useState<'lock' | 'home'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (isAssistantPanel(params.get('assistant_panel')) || params.get('private_char_id') || params.get('view_mode') === 'group') return 'home';
+    return 'lock';
+  });
+  const screenAwakeRef = useRef(screenAwake && phonePage !== 'lock');
   useEffect(() => { screenAwakeRef.current = screenAwake && phonePage !== 'lock'; }, [screenAwake, phonePage]);
   const [assistantTarget, setAssistantTarget] = useState(() => ({ character: new URLSearchParams(window.location.search).get('assistant_character') ?? (CHARACTER_IDS[0] ?? ''), panel: new URLSearchParams(window.location.search).get('assistant_panel') ?? 'notes' }));
   /** 头部三点下拉（仅首页）。私聊的三点仍是「进聊天详情」，不弹菜单。 */
@@ -489,7 +505,7 @@ const ChatWindow: React.FC = () => {
   }>>([]);
   const [searching, setSearching] = useState(false);
   /** 当前私聊的角色 ID（仅 private 视图使用） */
-  const [privateCharId, setPrivateCharId] = useState<string | null>(null);
+  const [privateCharId, setPrivateCharId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('private_char_id'));
   /** 该角色是否是聊天专属角色（只有它们有聊天窗口内的模型设置入口） */
   const isChatPartner = useCallback(
     (id: string | null | undefined) => !!id && chatPartnerIds.includes(id),
@@ -577,8 +593,6 @@ const ChatWindow: React.FC = () => {
   const voicePointerIdRef = useRef<number | null>(null);
   /** 录制时长（秒，UI 实时显示） */
   const [voiceDuration, setVoiceDuration] = useState(0);
-  /** 语音消息发送后跳过 chat:user_message 的文本气泡（避免与本地语音气泡重复） */
-  const skipNextUserMessageRef = useRef(false);
   const [initialLoading, setInitialLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -603,13 +617,14 @@ const ChatWindow: React.FC = () => {
   }, [chatBackgrounds]);
   // details 视图子界面：'main'（详情主页）/ 'search'（查找聊天内容）
   const [detailsSubView, setDetailsSubView] = useState<'main' | 'search'>('main');
+  // 搜索页来源：'chat'（聊天页右上角放大镜）返回时直接回聊天页，'details'（详情页入口）返回时回详情主页
+  const [detailsSearchOrigin, setDetailsSearchOrigin] = useState<'chat' | 'details'>('details');
   const [detailsSearchQuery, setDetailsSearchQuery] = useState('');
   const [detailsSearchResults, setDetailsSearchResults] = useState<Array<{ id: string; content: string; role: string; timestamp: number; character_id: string }>>([]);
   const [detailsSearching, setDetailsSearching] = useState(false);
   // 备注编辑
   const [editingRemark, setEditingRemark] = useState(false);
   const [remarkInput, setRemarkInput] = useState('');
-  const setUserAvatarUrl = useAppStore((s) => s.setUserAvatarUrl);
   /** 底部面板：'none' | 'emoji' | 'media' */
   const [bottomPanel, setBottomPanel] = useState<'none' | 'emoji' | 'media'>('none');
   /** 最近使用的 emoji（持久化到 localStorage，最多保留 16 个） */
@@ -622,7 +637,10 @@ const ChatWindow: React.FC = () => {
   useEffect(() => {
     try { localStorage.setItem('vivian-recent-emojis', JSON.stringify(recentEmojis)); } catch { /* ignore */ }
   }, [recentEmojis]);
-  /** 通话视图：'none' | 'full' | 'minimized' */
+  // The phone can navigate to another chat while a call is minimized.
+  const [call, setCall] = useState<{ characterId: string; minimized: boolean } | null>(null);
+  const callRef = useRef(call);
+  callRef.current = call;
   /** 图片大图查看器：src 非 null 时展示 */
   const [imageViewerSrc, setImageViewerSrc] = useState<string | null>(null);
   const bottomPanelTriggersRef = useRef<HTMLDivElement>(null);
@@ -633,7 +651,7 @@ const ChatWindow: React.FC = () => {
   const cancelPendingLock = () => { if (lockTimer.current !== null) clearTimeout(lockTimer.current); lockTimer.current = null; };
   useEffect(() => () => { if (lockTimer.current !== null) clearTimeout(lockTimer.current); }, []);
   useLiquidGlassInteractions(rootRef);
-  useEffect(() => { setScreenAwake(rootRef.current?.matches(':hover') ?? false); }, []);
+  useEffect(() => { if (rootRef.current?.matches(':hover')) setScreenAwake(true); }, []);
   /** 各会话未读消息数（键：角色 ID 或 'group'） */
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   /** 各会话已读水位线（最新消息时间戳），新于它的 assistant 消息计为未读 */
@@ -651,16 +669,6 @@ const ChatWindow: React.FC = () => {
   const unreadInitRef = useRef(Object.keys(lastSeenRef.current).length > 0);
   /** 当前查看的会话（角色 ID 或 'group'），home 视图为 null —— 用 ref 避免 refreshLastPreviews 依赖视图状态 */
   const viewingRef = useRef<string | null>(null);
-
-  // ChatWindow 是独立窗口，有独立的 store 实例，需要自行加载头像
-  useEffect(() => {
-    void (async () => {
-      try {
-        const dataUrl = await invoke<string | null>('get_user_avatar_data_url');
-        setUserAvatarUrl(dataUrl ?? null);
-      } catch { /* ignore */ }
-    })();
-  }, [setUserAvatarUrl]);
 
   useGlobalTheme();
 
@@ -770,7 +778,9 @@ const ChatWindow: React.FC = () => {
         setPrivateCharId(initPrivate);
         setView('private');
         setPhonePage('home');
-        if (screenAwakeRef.current) markConversationRead(initPrivate);
+        cancelPendingLock();
+        setScreenAwake(true);
+        markConversationRead(initPrivate);
       } else if (initView === 'group') {
         setPhonePage('home');
         setView('home');
@@ -808,12 +818,19 @@ const ChatWindow: React.FC = () => {
               setView('phone');
               return;
             }
-            // 跳转到指定角色私聊
+            // 跳转到指定角色私聊：唤醒并解锁屏幕，收起覆盖层，直接进入对应会话
+            cancelPendingLock();
+            setScreenAwake(true);
+            setTrayOpen(false);
+            setHeaderMenuOpen(false);
+            setActiveSnsGroup(null);
+            setSnsPanel(null);
+            setPartnerModelTarget(null);
             privateCharIdRef.current = p.character_id;
             setPrivateCharId(p.character_id);
             setView('private');
             // 标记该会话已读
-            if (screenAwakeRef.current) markConversationRead(p.character_id);
+            markConversationRead(p.character_id);
           },
         );
         if (cancelled) { unlisten(); return; }
@@ -860,72 +877,55 @@ const ChatWindow: React.FC = () => {
   }, [markConversationRead, refreshLastPreviews]);
 
   // 加载在线角色列表（挂载时 + 角色上下线事件时刷新）
-  // 失败时指数退避重试（最多 4 次），避免偶发 IPC 失败导致私聊入口永久缺失
+  const contactsRevision = useRef(0);
   const refreshCharacters = useCallback(async () => {
-    const maxRetries = 4;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const revision = ++contactsRevision.current;
+    for (let attempt = 0; attempt <= 4 && revision === contactsRevision.current; attempt++) {
       try {
-        const result = await invoke<{ active_id: string; characters: Array<SnsPerson & { online: boolean }> }>('list_characters');
-        // 聊天窗口专属角色（没有本机桌宠窗口或心理状态，有独立的轻量聊天记忆）。
-        // 它们不在角色配置里，由 list_chat_partners 单独返回，这里合并成一份联系人列表：
-        // 首页私聊入口、群发对象、@ 提及都直接复用 characters，无需额外分支。
-        let partners: Array<SnsPerson & { online: boolean }> = [];
-        try {
-          const resp = await invoke<{ characters: Array<SnsPerson & { online: boolean }> }>('list_chat_partners');
-          partners = (resp.characters ?? []).map((p) => ({
-            ...p,
-            name: p.name,
-          }));
-          setChatPartnerIds(partners.map((p) => p.id));
-        } catch {
-          // 老版本后端没有该命令：忽略即可，不影响普通角色列表
-        }
+        const result = await invoke<{ characters: Array<SnsPerson & { online: boolean }> }>('list_characters');
+        if (revision !== contactsRevision.current) return;
+        const partners = await invoke<{ characters: Array<SnsPerson & { online: boolean }> }>('list_chat_partners')
+          .then(response => response.characters ?? []).catch(() => []);
+        if (revision !== contactsRevision.current) return;
+        setChatPartnerIds(partners.map(person => person.id));
         setCharacters([...(result.characters ?? []), ...partners]);
         return;
-      } catch (e) {
-        if (attempt === maxRetries) {
-          console.warn('[ChatWindow] 加载角色列表失败（已重试 4 次）:', e);
+      } catch (error) {
+        if (attempt === 4) {
+          console.warn('[ChatWindow] 加载角色列表失败:', error);
           return;
         }
-        // 指数退避：200ms / 400ms / 800ms / 1600ms
-        await new Promise((r) => setTimeout(r, 200 * Math.pow(2, attempt)));
+        await new Promise(resolve => setTimeout(resolve, 200 * 2 ** attempt));
       }
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
-    void refreshCharacters();
-    window.addEventListener('character-packages:changed', refreshCharacters);
-    let unlisten: UnlistenFn | undefined;
-    // 角色列表为空时定期重试（窗口可能在角色初始化完成前打开，IPC 成功但返回空列表）
-    // 使用 ref 读取最新 characters，避免在 state 更新器内执行副作用（React 18 StrictMode 会双调用更新器）
-    let retryTimer: ReturnType<typeof setInterval> | undefined;
-    const startRetryIfEmpty = () => {
-      if (retryTimer) return;
-      retryTimer = setInterval(() => {
-        const hasOnline = charactersRef.current.some((c) => c.online);
-        if (hasOnline) {
-          // 已有在线角色，停止轮询
-          if (retryTimer) { clearInterval(retryTimer); retryTimer = undefined; }
-          return;
-        }
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = watchCharacterChanges(
+      listen,
+      () => {
         void refreshCharacters();
-      }, 3000);
+        void refreshLastPreviewsRef.current();
+      },
+    );
+    window.addEventListener('character-packages:changed', refreshCharacters);
+    // Only poll while the application is actually starting. Offline is a valid state.
+    const initialize = async () => {
+      if (disposed) return;
+      await refreshCharacters();
+      if (disposed) return;
+      const ready = await invoke<boolean>('is_initialized').catch(() => false);
+      if (!disposed && !ready) timer = setTimeout(initialize, 3000);
     };
-    startRetryIfEmpty();
-    void (async () => {
-      try {
-        unlisten = await listen('character:online_changed', () => {
-          void refreshCharacters();
-          // 角色上下线时刷新预览：在线角色集合变化后 get_chat_history_all 返回内容也会变
-          void refreshLastPreviewsRef.current();
-        });
-      } catch { /* ignore */ }
-    })();
+    void initialize();
     return () => {
+      disposed = true;
+      contactsRevision.current++;
+      stop();
       window.removeEventListener('character-packages:changed', refreshCharacters);
-      unlisten?.();
-      if (retryTimer) clearInterval(retryTimer);
+      clearTimeout(timer);
     };
   }, [refreshCharacters]);
 
@@ -971,7 +971,7 @@ const ChatWindow: React.FC = () => {
         setMessages((prev) => prev.some((m) => m.queued) ? prev.map((m) => (m.queued ? { ...m, queued: false } : m)) : prev);
       }
       for (const m of pending) {
-        void ChatController.sendMessage(m.text, m.charId, 'wechat', m.whisper, m.fileMetadata);
+        void ChatController.sendMessage(m.text, m.charId, 'wechat', m.whisper, m.fileMetadata, m.streamId).catch(() => {});
       }
     };
 
@@ -1060,20 +1060,16 @@ const ChatWindow: React.FC = () => {
    *
    * 保留 `whisper` / `fileMetadata`，让补发与原发送语义一致（例如语音消息的元数据不丢）。
    */
-  const pendingMessagesRef = useRef<Array<{ charId: string; text: string; whisper?: boolean; fileMetadata?: Record<string, unknown> }>>([]);
+  const pendingMessagesRef = useRef<Array<{ charId: string; text: string; streamId: string; bubble: ChatMessage; whisper?: boolean; fileMetadata?: Record<string, unknown> }>>([]);
   /** 流式缓冲区：按 stream_id 累积未遇到换行符的文本 */
   const streamBuffersRef = useRef<Map<string, string>>(new Map());
   /** stream_id 到段落气泡 id 列表的映射，用于 chat:done 时清理 */
   const streamSegmentIdsRef = useRef<Map<string, string[]>>(new Map());
-  /** stream_id 到当前正在流式输出的消息气泡 id（逐 chunk 更新） */
-  const streamActiveIdRef = useRef<Map<string, string>>(new Map());
-  /** 群聊 stream_id 到当前正在流式输出的消息气泡 id */
-  const groupStreamActiveIdRef = useRef<Map<string, string>>(new Map());
   /** 视图状态 ref（供事件监听器读取最新值，避免重注册） */
   const viewRef = useRef<typeof view>('home');
   useEffect(() => { viewRef.current = view; }, [view]);
   /** 当前私聊角色 ID ref */
-  const privateCharIdRef = useRef<string | null>(null);
+  const privateCharIdRef = useRef<string | null>(privateCharId);
   useEffect(() => { privateCharIdRef.current = privateCharId; }, [privateCharId]);
 
   /* 状态栏时钟：始终读取系统时间，只把刷新触发点对齐到分钟边界。
@@ -1195,6 +1191,8 @@ const ChatWindow: React.FC = () => {
       setHasMore(false);
       return;
     }
+    // Restore only this character's queued bubbles while the first page is loading.
+    setMessages(pendingMessagesRef.current.filter(m => m.charId === charId).map(m => m.bubble));
     setInitialLoading(true);
     // 安全兜底：如果 invoke 挂起超过 5s，强制关闭加载指示器
     const safetyTimer = window.setTimeout(() => {
@@ -1218,7 +1216,7 @@ const ChatWindow: React.FC = () => {
       }).flatMap(toChatMessages).sort((a, b) => a.timestamp - b.timestamp);
       console.log(`[loadHistory] charId=${charId} invoke=${elapsed.toFixed(0)}ms total=${entries.length} filtered=${filtered.length}`);
       historyCacheRef.current = filtered;
-      setMessages(filtered);
+      setMessages(prev => mergeChatHistory(prev, filtered, new Set(page.map(e => e.id))));
       setHistoryLoadedCount(filtered.length);
       historyHasMoreRef.current = entries.length > PAGE_SIZE;
       setHasMore(historyHasMoreRef.current);
@@ -1226,7 +1224,6 @@ const ChatWindow: React.FC = () => {
       if (loadHistorySeqRef.current !== seq) return;
       console.error('加载历史消息失败:', e);
       historyCacheRef.current = [];
-      setMessages([]);
       setHistoryLoadedCount(0);
       setHasMore(false);
     } finally {
@@ -1236,16 +1233,20 @@ const ChatWindow: React.FC = () => {
   }, []);
 
   // 进入私聊视图时加载该角色历史；切换角色时重新加载
+  const resetPrivateStreams = useCallback(() => {
+    streamBuffersRef.current.clear();
+    streamSegmentIdsRef.current.clear();
+    hasStreamingRef.current = false;
+    pendingRefreshRef.current = false;
+    if (typingDelayTimerRef.current !== null) window.clearTimeout(typingDelayTimerRef.current);
+    if (typingSafetyTimerRef.current !== null) window.clearTimeout(typingSafetyTimerRef.current);
+    typingDelayTimerRef.current = null;
+    typingSafetyTimerRef.current = null;
+    setPrivateTyping(false);
+  }, []);
   useEffect(() => {
+    resetPrivateStreams();
     if (view === 'private' && privateCharId) {
-      // 切换角色时清理流式缓冲区，防止上一角色的残留 stream_id
-      // 导致其 chunk/done 事件被错误追加到新角色的消息列表
-      streamBuffersRef.current.clear();
-      streamSegmentIdsRef.current.clear();
-      streamActiveIdRef.current.clear();
-      hasStreamingRef.current = false;
-      pendingRefreshRef.current = false;
-      setPrivateTyping(false);
       setShowScrollBottom(false);
       setUnseenBelowCount(0);
       isAtBottomRef.current = true;
@@ -1259,7 +1260,7 @@ const ChatWindow: React.FC = () => {
       setHistoryLoadedCount(0);
       setHasMore(false);
     }
-  }, [view, privateCharId, loadHistory]);
+  }, [view, privateCharId, loadHistory, resetPrivateStreams]);
 
   // 对话历史变更时静默刷新（不触发 initialLoading，保留当前已加载条数）
   // 使用 ref 访问 historyLoadedCount，避免将其作为 useCallback 依赖，
@@ -1273,7 +1274,8 @@ const ChatWindow: React.FC = () => {
       if (seq !== loadHistorySeqRef.current || refresh !== historyRefreshSeqRef.current || privateCharIdRef.current !== privateCharId) return;
       const latest = entries.slice(-PAGE_SIZE);
       const old = historyEntriesRef.current;
-      const connected = old.length > 0 && latest.some(entry => old.some(previous => previous.id === entry.id));
+      const latestIds = new Set(latest.map(entry => entry.id));
+      const connected = old.some(entry => latestIds.has(entry.id));
       const page = connected ? [...new Map([...old, ...latest].map(entry => [entry.id, entry])).values()].sort((a,b) => normalizeTimestamp(a.timestamp)-normalizeTimestamp(b.timestamp)) : latest;
       historyEntriesRef.current = page;
       if (!connected) historyHasMoreRef.current = entries.length > PAGE_SIZE;
@@ -1284,44 +1286,8 @@ const ChatWindow: React.FC = () => {
       }).flatMap(toChatMessages).sort((a, b) => a.timestamp - b.timestamp);
       historyCacheRef.current = filtered;
       const currentCount = filtered.length;
-      const historySlice = filtered;
-
-      setMessages((prev) => {
-        // 保留当前显示中比历史最新记录更新的消息（如刚通过事件追加的用户消息和分段气泡）
-        // 这些消息可能还没写入历史，refreshHistory 不能丢弃
-        const lastHistoryTs = historySlice.length > 0
-          ? historySlice[historySlice.length - 1].timestamp
-          : 0;
-        const newerMsgs = prev.filter((m) => {
-          if (m.timestamp <= lastHistoryTs) return false;
-          if (m.sticker && historySlice.some(h=>h.sticker?.id===m.sticker!.id && h.sticker?.version===m.sticker!.version && h.sticker?.character_id===m.sticker!.character_id && Math.abs(h.timestamp-m.timestamp)<5000)) return false;
-          // 流式分段消息去重：后端 dialogue 存完整文本，前端流式按行分段追加
-          // timestamp 时序竞争（后端 T1 < 前端 Date.now() T2）导致分段被保留
-          // 检查历史中是否已有包含此内容的 assistant 消息，有则丢弃流式副本
-          if (m.role === 'assistant' && m.content) {
-            const dupInHistory = historySlice.some((h) =>
-              h.role === 'assistant' && h.content && (
-                h.content === m.content ||
-                h.content.includes(m.content) ||
-                m.content.includes(h.content)
-              )
-            );
-            if (dupInHistory) return false;
-          }
-          // 用户消息去重：Busy 延后等场景下前端乐观添加的 user 消息可能与后端写入的重复
-          if (m.role === 'user' && m.content) {
-            const dupUserInHistory = historySlice.some((h) =>
-              h.role === 'user' && h.content === m.content
-            );
-            if (dupUserInHistory) return false;
-          }
-          return true;
-        });
-        if (newerMsgs.length === 0) {
-          return historySlice;
-        }
-        return [...historySlice, ...newerMsgs];
-      });
+      const historyIds = new Set(page.map(entry => entry.id));
+      setMessages(prev => mergeChatHistory(prev, filtered, historyIds));
       setHistoryLoadedCount(currentCount);
       setHasMore(historyHasMoreRef.current);
     } catch (e) {
@@ -1389,6 +1355,7 @@ const ChatWindow: React.FC = () => {
           // 仅私聊视图下，非当前对象的清空事件才跳过；主页预览刷新始终执行
           if (viewRef.current === 'private' && event.payload?.character_id && privateCharIdRef.current && event.payload.character_id !== privateCharIdRef.current) return;
           ++loadHistorySeqRef.current;
+          resetPrivateStreams();
           historyEntriesRef.current = []; historyHasMoreRef.current = false;
           historyMoreBusyRef.current = false; setLoadingMore(false);
           historyCacheRef.current = [];
@@ -1435,17 +1402,8 @@ const ChatWindow: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    let unlisten: UnlistenFn | undefined;
-    void (async () => {
-      try {
-        unlisten = await listen<{ language: string }>('config:language-changed', (e) => {
-          if (e.payload?.language) void changeLanguage(e.payload.language);
-        });
-        if (cancelled) { unlisten(); return; }
-      } catch { /* ignore */ }
-    })();
-    return () => { cancelled = true; unlisten?.(); };
+    const sync = synchronizeWindowLanguage(changeLanguage, { readInitial: false });
+    return sync.dispose;
   }, []);
 
   // 用 ref 包装 t，避免 t 引用变化导致事件监听器重注册（i18next 在语言切换时会改变 t 引用）
@@ -1490,12 +1448,13 @@ const ChatWindow: React.FC = () => {
         });
         if (cancelled) { unSched(); return; }
         // chat:link_card：AI 分享链接卡片（微信风格）
-        unLinkCard = await listen<{ url: string; title: string; description?: string; source?: string; timestamp?: string; character_id?: string; channel?: string; follow_up?: string }>('chat:link_card', (event) => {
+        unLinkCard = await listen<{ url: string; title: string; pictures?: NonNullable<ChatMessage["linkCard"]>["pictures"]; description?: string; source?: string; timestamp?: string; character_id?: string; channel?: string; follow_up?: string }>('chat:link_card', (event) => {
           if (cancelled || !event.payload) return;
           const cid = event.payload.character_id;
           const ch = event.payload.channel;
           const ts = event.payload.timestamp ? normalizeTimestamp(event.payload.timestamp) : Date.now();
           const linkCard = {
+            pictures: event.payload.pictures,
             url: event.payload.url,
             title: event.payload.title,
             description: event.payload.description || '',
@@ -1530,7 +1489,7 @@ const ChatWindow: React.FC = () => {
         if (cancelled) { unLinkCard(); return; }
         // chat:assistant_message：外部触发的助手消息（无 stream_id 的非流式消息，
         // 如定时提醒、share_link 跟进评论等。正常对话走 chunk/done 流式通道，此处避免重复）
-        unAssistantMsg = await listen<{ content: string; timestamp?: string; character_id?: string; channel?: string; stream_id?: string; sticker?: StickerRef }>('chat:assistant_message', (event) => {
+        unAssistantMsg = await listen<{ content: string; entry_id?: string; timestamp?: string; character_id?: string; channel?: string; stream_id?: string; sticker?: StickerRef }>('chat:assistant_message', (event) => {
           if (cancelled || !event.payload) return;
           // 有 stream_id 的是流式消息（ChatController 正常对话），已通过 chunk/done 处理，跳过
           if (event.payload.stream_id) return;
@@ -1543,13 +1502,13 @@ const ChatWindow: React.FC = () => {
 
           const route = routeAssistantMessage(viewRef.current, privateCharIdRef.current, cid, ch, screenAwakeRef.current);
           if (route.append === 'group') {
-            setGroupMessages((prev) => [...prev, ...(hasVisibleChatText(text)?[{
+            setGroupMessages((prev) => settleChatStream(prev, [], [...(hasVisibleChatText(text)?[{
               id: nextId(), role: 'assistant', content: text, timestamp: ts, character_id: cid,
-            } as ChatMessage]:[]), ...(sticker?[{id:nextId(),role:'assistant' as const,content:'',timestamp:ts+1,sticker,character_id:cid}]:[])]);
+            } as ChatMessage]:[]), ...(sticker?[{id:nextId(),role:'assistant' as const,content:'',timestamp:ts+1,sticker,character_id:cid}]:[])], event.payload.entry_id));
           } else if (route.append === 'private') {
-            setMessages((prev) => [...prev, ...(hasVisibleChatText(text)?[{
+            setMessages((prev) => settleChatStream(prev, [], [...(hasVisibleChatText(text)?[{
               id: nextId(), role: 'assistant', content: text, timestamp: ts,
-            } as ChatMessage]:[]), ...(sticker?[{id:nextId(),role:'assistant' as const,content:'',timestamp:ts+1,sticker,character_id:cid}]:[])]);
+            } as ChatMessage]:[]), ...(sticker?[{id:nextId(),role:'assistant' as const,content:'',timestamp:ts+1,sticker,character_id:cid}]:[])], event.payload.entry_id));
           }
           // Update the correct conversation even while viewing another person or the group.
           if (route.preview) {
@@ -1648,139 +1607,127 @@ const ChatWindow: React.FC = () => {
   }, [input, view]);
 
   useEffect(() => {
-    let cancelled = false;
-    let unlistenUser: UnlistenFn | undefined;
-    let unlistenUserImage: UnlistenFn | undefined;
-    let unlistenStart: UnlistenFn | undefined;
-    let unlistenChunk: UnlistenFn | undefined;
-    let unlistenDone: UnlistenFn | undefined;
-    let unlistenError: UnlistenFn | undefined;
-    let unlistenCancelled: UnlistenFn | undefined;
-    let unlistenYielded: UnlistenFn | undefined;
-    void (async () => {
-      unlistenUser = await listen<{ content: string; timestamp: string; character_id?: string; channel?: string }>('chat:user_message', (event) => {
-        const ch = event.payload.channel;
-        if (ch && ch !== 'wechat') return;
-        // 语音消息：本地已添加语音气泡，跳过此处重复的文本气泡
-        if (skipNextUserMessageRef.current) {
-          skipNextUserMessageRef.current = false;
-          return;
+    const { on, dispose } = createChatEventScope(listen);
+    const releaseGroupStream = (sid: string) => {
+      groupStreamBuffersRef.current.delete(sid);
+      groupStreamSegmentIdsRef.current.delete(sid);
+      groupStreamCharMapRef.current.delete(sid);
+      if (groupStreamCharMapRef.current.size === 0) setGroupStreaming(false);
+    };
+    const matchesGroup = (sid: string, event: StreamEvent) =>
+      (!event.channel || event.channel === 'wechat_group')
+      && (!event.character_id || event.character_id === groupStreamCharMapRef.current.get(sid));
+    const releasePrivateStream = (sid: string) => {
+      streamBuffersRef.current.delete(sid);
+      streamSegmentIdsRef.current.delete(sid);
+      pendingRefreshRef.current = true;
+      if (streamBuffersRef.current.size > 0) return;
+      if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; }
+      if (typingSafetyTimerRef.current !== null) { window.clearTimeout(typingSafetyTimerRef.current); typingSafetyTimerRef.current = null; }
+      hasStreamingRef.current = false;
+      setPrivateTyping(false);
+      // 安全兜底：流式结束后延迟刷新历史，确保 AI 回复已写入 dialogue
+      // 正常路径由 dialogue:changed 触发刷新，此处作为保底
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          void refreshHistoryRef.current();
+          void refreshLastPreviewsRef.current();
         }
-        // 群聊视图：用户消息由 handleSend 直接添加，跳过（避免每个角色各发一次导致重复）
-        if (viewRef.current === 'group') return;
-        // 私聊视图：只处理当前私聊角色的消息
-        if (viewRef.current === 'private' && event.payload.character_id && event.payload.character_id !== privateCharIdRef.current) return;
-        setMessages((prev) => [...prev, { id: nextId(), role: 'user', content: event.payload.content, timestamp: normalizeTimestamp(event.payload.timestamp) }]);
-      });
-      if (cancelled) { unlistenUser(); return; }
-      // chat:user_image：用户发送图片，立即在聊天列表中插入图片气泡
-      unlistenUserImage = await listen<{ data_url: string; image_path: string; timestamp?: number | string; character_id?: string; channel?: string }>('chat:user_image', (event) => {
-        const ch = event.payload.channel;
-        if (ch && ch !== 'wechat') return;
-        if (viewRef.current === 'group') return;
-        if (viewRef.current === 'private' && event.payload.character_id && event.payload.character_id !== privateCharIdRef.current) return;
-        setMessages((prev) => [...prev, {
-          id: nextId(), role: 'user', content: '',
-          timestamp: event.payload.timestamp ? normalizeTimestamp(event.payload.timestamp) : Date.now(),
-          imageDataUrl: event.payload.data_url,
-          imagePath: event.payload.image_path,
-        }]);
-      });
-      if (cancelled) { unlistenUserImage(); return; }
-      // chat:start：初始化流式缓冲区，不创建占位气泡，标题显示"对方正在输入..."
-      unlistenStart = await listen<{ message: string; stream_id: string; character_id?: string; channel?: string; source?: string }>('chat:start', (event) => {
-        const sid = event.payload.stream_id;
-        if (!sid) return;
-        const cid = event.payload.character_id ?? '';
-        const ch = event.payload.channel;
-        // Image turns receive their stream ID from the backend, rather than handleSend.
-        if (event.payload.source === 'image' && ch === 'wechat_group' && cid) {
-          groupStreamCharMapRef.current.set(sid, cid);
+      }, 800);
+    };
+    on('chat:user_message', payload => {
+      const ch = payload.channel;
+      if (ch && ch !== 'wechat') return;
+      if (viewRef.current !== 'private') return;
+      if (payload.character_id && payload.character_id !== privateCharIdRef.current) return;
+      const row: ChatMessage = {
+        id: nextId(), role: 'user', content: payload.content,
+        timestamp: normalizeTimestamp(payload.timestamp), pendingStreamId: payload.stream_id,
+      };
+      setMessages(prev => appendUserMessage(prev, row));
+    });
+    // chat:user_image：用户发送图片，立即在聊天列表中插入图片气泡
+    on('chat:user_image', payload => {
+      const ch = payload.channel;
+      if (ch && ch !== 'wechat') return;
+      if (viewRef.current !== 'private') return;
+      if (viewRef.current === 'private' && payload.character_id && payload.character_id !== privateCharIdRef.current) return;
+      const row: ChatMessage = {
+        pendingStreamId: payload.stream_id,
+        id: nextId(), role: 'user', content: '',
+        timestamp: payload.timestamp ? normalizeTimestamp(payload.timestamp) : Date.now(),
+        imageDataUrl: payload.data_url,
+        imagePath: payload.image_path,
+      };
+      setMessages(prev => appendUserMessage(prev, row));
+    });
+    // chat:start：初始化流式缓冲区，不创建占位气泡，标题显示"对方正在输入..."
+    on('chat:start', payload => {
+      const sid = payload.stream_id;
+      if (!sid) return;
+      const cid = payload.character_id ?? '';
+      const ch = payload.channel;
+      // Image turns receive their stream ID from the backend, rather than handleSend.
+      if (payload.source === 'image' && ch === 'wechat_group' && cid) {
+        groupStreamCharMapRef.current.set(sid, cid);
+      }
+      // 群聊流：stream_id 在 groupStreamCharMapRef 中预注册（由 handleSend 群发时写入）
+      if (groupStreamCharMapRef.current.has(sid)) {
+        if (!matchesGroup(sid, payload)) return;
+        groupStreamBuffersRef.current.set(sid, '');
+        setGroupStreaming(true);
+        return;
+      }
+      // 私聊流：仅处理当前私聊角色，且 channel 必须是 wechat（或未设置，兼容旧数据）
+      if (ch && ch !== 'wechat') return;
+      if (viewRef.current !== 'private') return;
+      if (cid && cid !== privateCharIdRef.current) return;
+      if (streamBuffersRef.current.has(sid)) return;
+      hasStreamingRef.current = true;
+      // 随机延迟 1-1.5s 再显示"对方正在输入"，避免发送后立刻显示的突兀感
+      if (typingDelayTimerRef.current !== null) window.clearTimeout(typingDelayTimerRef.current);
+      const typingDelay = 1000 + Math.random() * 500;
+      typingDelayTimerRef.current = window.setTimeout(() => {
+        typingDelayTimerRef.current = null;
+        if (hasStreamingRef.current) setPrivateTyping(true);
+      }, typingDelay);
+      // 安全超时：60s 后自动清除 typing（防止 chat:done 事件丢失导致指示器卡死）
+      if (typingSafetyTimerRef.current !== null) window.clearTimeout(typingSafetyTimerRef.current);
+      typingSafetyTimerRef.current = window.setTimeout(() => {
+        typingSafetyTimerRef.current = null;
+        if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; }
+        if (hasStreamingRef.current) {
+          console.warn('[chat:start] typing 安全超时：自动清除对方正在输入');
+          hasStreamingRef.current = false;
+          setPrivateTyping(false);
+          pendingRefreshRef.current = true;
+          void refreshHistoryRef.current();
+          void refreshLastPreviewsRef.current();
         }
-        // 群聊流：stream_id 在 groupStreamCharMapRef 中预注册（由 handleSend 群发时写入）
-        if (groupStreamCharMapRef.current.has(sid)) {
-          if (ch && ch !== 'wechat_group') return;
-          groupStreamBuffersRef.current.set(sid, '');
-          setGroupStreaming(true);
-          return;
-        }
-        // 私聊流：仅处理当前私聊角色，且 channel 必须是 wechat（或未设置，兼容旧数据）
-        if (ch && ch !== 'wechat') return;
-        if (viewRef.current !== 'private') return;
-        if (cid && cid !== privateCharIdRef.current) return;
-        hasStreamingRef.current = true;
-        // 随机延迟 1-1.5s 再显示"对方正在输入"，避免发送后立刻显示的突兀感
-        if (typingDelayTimerRef.current !== null) window.clearTimeout(typingDelayTimerRef.current);
-        const typingDelay = 1000 + Math.random() * 500;
-        typingDelayTimerRef.current = window.setTimeout(() => {
-          typingDelayTimerRef.current = null;
-          if (hasStreamingRef.current) setPrivateTyping(true);
-        }, typingDelay);
-        // 安全超时：60s 后自动清除 typing（防止 chat:done 事件丢失导致指示器卡死）
-        if (typingSafetyTimerRef.current !== null) window.clearTimeout(typingSafetyTimerRef.current);
-        typingSafetyTimerRef.current = window.setTimeout(() => {
-          typingSafetyTimerRef.current = null;
-          if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; }
-          if (hasStreamingRef.current) {
-            console.warn('[chat:start] typing 安全超时：自动清除对方正在输入');
-            hasStreamingRef.current = false;
-            setPrivateTyping(false);
-            pendingRefreshRef.current = true;
-            void refreshHistoryRef.current();
-            void refreshLastPreviewsRef.current();
-          }
-        }, 60000);
-        streamBuffersRef.current.set(sid, '');
-        streamSegmentIdsRef.current.set(sid, []);
-      });
-      if (cancelled) { unlistenStart(); return; }
-      // chat:chunk：静默累积到缓冲区，遇到换行符时输出完整段落气泡（无流式占位气泡）
-      unlistenChunk = await listen<{ text: string; stream_id?: string; character_id?: string; channel?: string }>('chat:chunk', (event) => {
-        const sid = event.payload.stream_id ?? '';
-        if (!sid) return;
-        const chunk = event.payload.text;
-        const ch = event.payload.channel;
-        // 群聊流路由
-        if (groupStreamCharMapRef.current.has(sid)) {
-          if (ch && ch !== 'wechat_group') return;
-          const cid = groupStreamCharMapRef.current.get(sid) ?? '';
-          const buf = (groupStreamBuffersRef.current.get(sid) ?? '') + chunk;
-          const parts = buf.split('\n');
-          if (parts.length > 1) {
-            // 有换行符：除最后一段外都是完整段落，各自输出为已结算气泡
-            const completeParts = parts.slice(0, -1).map((p) => p.trim()).filter((p) => hasVisibleChatText(p));
-            const remaining = parts[parts.length - 1];
-            groupStreamBuffersRef.current.set(sid, remaining);
-            if (completeParts.length > 0) {
-              const newMsgs: ChatMessage[] = completeParts.map((part) => ({
-                id: companionParagraphId(sid, nextId()),
-                role: 'assistant',
-                content: part,
-                timestamp: Date.now(),
-                streaming: false,
-                character_id: cid,
-              }));
-              groupStreamSegmentIdsRef.current.set(sid, [...(groupStreamSegmentIdsRef.current.get(sid) ?? []), ...newMsgs.map(message => message.id)]);
-              setGroupMessages((prev) => [...prev, ...newMsgs]);
-            }
-          } else {
-            // 无换行符：仅累积，不输出气泡
-            groupStreamBuffersRef.current.set(sid, buf);
-          }
-          return;
-        }
-        // 私聊流路由：校验 channel 和 character_id 防止跨渠道/跨角色消息污染
-        if (ch && ch !== 'wechat') return;
-        const chunkCid = event.payload.character_id;
-        if (chunkCid && privateCharIdRef.current && chunkCid !== privateCharIdRef.current) return;
-        if (!streamBuffersRef.current.has(sid)) return;
-        const buf = (streamBuffersRef.current.get(sid) ?? '') + chunk;
+      }, 60000);
+      streamBuffersRef.current.set(sid, '');
+      streamSegmentIdsRef.current.set(sid, []);
+    });
+    // chat:chunk：静默累积到缓冲区，遇到换行符时输出完整段落气泡（无流式占位气泡）
+    on('chat:chunk', payload => {
+      const sid = payload.stream_id ?? '';
+      if (!sid) return;
+      const chunk = payload.text;
+      const ch = payload.channel;
+      // 群聊流路由
+      if (groupStreamCharMapRef.current.has(sid)) {
+        if (!matchesGroup(sid, payload)) return;
+        const cid = groupStreamCharMapRef.current.get(sid) ?? '';
+        const buf = (groupStreamBuffersRef.current.get(sid) ?? '') + chunk;
         const parts = buf.split('\n');
         if (parts.length > 1) {
           // 有换行符：除最后一段外都是完整段落，各自输出为已结算气泡
           const completeParts = parts.slice(0, -1).map((p) => p.trim()).filter((p) => hasVisibleChatText(p));
           const remaining = parts[parts.length - 1];
-          streamBuffersRef.current.set(sid, remaining);
+          groupStreamBuffersRef.current.set(sid, remaining);
           if (completeParts.length > 0) {
             const newMsgs: ChatMessage[] = completeParts.map((part) => ({
               id: companionParagraphId(sid, nextId()),
@@ -1788,265 +1735,157 @@ const ChatWindow: React.FC = () => {
               content: part,
               timestamp: Date.now(),
               streaming: false,
+              character_id: cid,
             }));
-            streamSegmentIdsRef.current.set(sid, [...(streamSegmentIdsRef.current.get(sid) ?? []), ...newMsgs.map(message => message.id)]);
-            setMessages((prev) => [...prev, ...newMsgs]);
+            groupStreamSegmentIdsRef.current.set(sid, [...(groupStreamSegmentIdsRef.current.get(sid) ?? []), ...newMsgs.map(message => message.id)]);
+            setGroupMessages((prev) => [...prev, ...newMsgs]);
           }
         } else {
           // 无换行符：仅累积，不输出气泡
-          streamBuffersRef.current.set(sid, buf);
+          groupStreamBuffersRef.current.set(sid, buf);
         }
-      });
-      if (cancelled) { unlistenChunk(); return; }
-      // chat:done：输出缓冲区剩余文本作为最终气泡，清理流式状态
-      unlistenDone = await listen<{ text: string; stream_id?: string; character_id?: string; channel?: string; voice_message?: boolean; voice_audio_path?: string | null; voice_duration?: number | null; sticker?: StickerRef }>('chat:done', (event) => {
-        const sid = event.payload.stream_id ?? '';
-        if (!sid) return;
-        const finalText = event.payload.text || '';
-        const sticker = parseSticker(event.payload.sticker);
-        const isVoiceMessage = !!event.payload.voice_message && !!event.payload.voice_audio_path;
-        const ch = event.payload.channel;
-        // 群聊流路由
-        if (groupStreamCharMapRef.current.has(sid)) {
-          if (ch && ch !== 'wechat_group') return;
-          const cid = groupStreamCharMapRef.current.get(sid) ?? '';
-          const paragraphIds = groupStreamSegmentIdsRef.current.get(sid) ?? [];
-          const newMsgs: ChatMessage[] = isVoiceMessage ? [{
-            id: companionParagraphId(sid, nextId()), role: 'assistant', content: '',
-            timestamp: Date.now(), streaming: false, character_id: cid,
-            voice: { audioPath: event.payload.voice_audio_path ?? undefined, duration: event.payload.voice_duration ?? 0 },
-          }] : finalText.split('\n').map(part => part.trim()).filter(part => hasVisibleChatText(part)).map(part => ({
-            id: companionParagraphId(sid, nextId()), role: 'assistant', content: part,
-            timestamp: Date.now(), streaming: false, character_id: cid,
+        return;
+      }
+      // 私聊流路由：校验 channel 和 character_id 防止跨渠道/跨角色消息污染
+      if (ch && ch !== 'wechat') return;
+      const chunkCid = payload.character_id;
+      if (chunkCid && privateCharIdRef.current && chunkCid !== privateCharIdRef.current) return;
+      if (!streamBuffersRef.current.has(sid)) return;
+      const buf = (streamBuffersRef.current.get(sid) ?? '') + chunk;
+      const parts = buf.split('\n');
+      if (parts.length > 1) {
+        // 有换行符：除最后一段外都是完整段落，各自输出为已结算气泡
+        const completeParts = parts.slice(0, -1).map((p) => p.trim()).filter((p) => hasVisibleChatText(p));
+        const remaining = parts[parts.length - 1];
+        streamBuffersRef.current.set(sid, remaining);
+        if (completeParts.length > 0) {
+          const newMsgs: ChatMessage[] = completeParts.map((part) => ({
+            id: companionParagraphId(sid, nextId()),
+            role: 'assistant',
+            content: part,
+            timestamp: Date.now(),
+            streaming: false,
           }));
-          if (sticker) newMsgs.push({ id: 'sticker:' + sid, role: 'assistant', content: '', timestamp: Date.now() + 1, sticker, character_id: cid });
-          setGroupMessages(prev => settleChatStream(prev, paragraphIds, newMsgs));
-          // 立即刷新主面板群聊预览（乐观更新）
-          const previewText = isVoiceMessage ? tRef.current('chat.voice_preview') : stripActions(finalText.trim()) || (sticker ? `[${stickerLabel(sticker)}]` : '');
-          if (previewText) {
-            setLastPreviews((prev) => ({
-              ...prev,
-              group: { content: previewText, timestamp: Date.now(), role: 'assistant', characterId: cid },
-            }));
-          }
-          groupStreamBuffersRef.current.delete(sid);
-          groupStreamSegmentIdsRef.current.delete(sid);
-          groupStreamCharMapRef.current.delete(sid);
-          groupStreamActiveIdRef.current.delete(sid);
-          if (groupStreamCharMapRef.current.size === 0) setGroupStreaming(false);
-          // 用前端渲染时刻回传后端，覆盖持久化时使用的后端构造时刻，避免 refreshHistory 合并重复
-          void invoke('update_last_assistant_timestamp', { characterId: cid, timestampMs: Date.now() }).catch(() => {});
-          return;
+          streamSegmentIdsRef.current.set(sid, [...(streamSegmentIdsRef.current.get(sid) ?? []), ...newMsgs.map(message => message.id)]);
+          setMessages((prev) => [...prev, ...newMsgs]);
         }
-        // 私聊流路由：校验 channel 和 character_id 防止跨渠道/跨角色消息污染
-        if (ch && ch !== 'wechat') return;
-        const doneCid = event.payload.character_id;
-        if (doneCid && privateCharIdRef.current && doneCid !== privateCharIdRef.current) return;
-        if (!streamBuffersRef.current.has(sid)) return;
-        const paragraphIds = streamSegmentIdsRef.current.get(sid) ?? [];
+      } else {
+        // 无换行符：仅累积，不输出气泡
+        streamBuffersRef.current.set(sid, buf);
+      }
+    });
+    // chat:done：输出缓冲区剩余文本作为最终气泡，清理流式状态
+    on('chat:done', payload => {
+      const sid = payload.stream_id ?? '';
+      if (!sid) return;
+      const finalText = payload.text || '';
+      const sticker = parseSticker(payload.sticker);
+      const isVoiceMessage = !!payload.voice_message && !!payload.voice_audio_path;
+      const ch = payload.channel;
+      // 群聊流路由
+      if (groupStreamCharMapRef.current.has(sid)) {
+        if (!matchesGroup(sid, payload)) return;
+        const cid = groupStreamCharMapRef.current.get(sid) ?? '';
+        const paragraphIds = groupStreamSegmentIdsRef.current.get(sid) ?? [];
         const newMsgs: ChatMessage[] = isVoiceMessage ? [{
           id: companionParagraphId(sid, nextId()), role: 'assistant', content: '',
-          timestamp: Date.now(), streaming: false,
-          voice: { audioPath: event.payload.voice_audio_path ?? undefined, duration: event.payload.voice_duration ?? 0 },
+          timestamp: Date.now(), streaming: false, character_id: cid,
+          voice: { audioPath: payload.voice_audio_path ?? undefined, duration: payload.voice_duration ?? 0 },
         }] : finalText.split('\n').map(part => part.trim()).filter(part => hasVisibleChatText(part)).map(part => ({
           id: companionParagraphId(sid, nextId()), role: 'assistant', content: part,
-          timestamp: Date.now(), streaming: false,
+          timestamp: Date.now(), streaming: false, character_id: cid,
         }));
-        if (sticker) newMsgs.push({ id: 'sticker:' + sid, role: 'assistant', content: '', timestamp: Date.now() + 1, sticker, character_id: doneCid });
-        setMessages(prev => settleChatStream(prev, paragraphIds, newMsgs));
-        // 立即刷新主面板私聊预览（乐观更新）
-        const privatePreviewText = isVoiceMessage ? tRef.current('chat.voice_preview') : stripActions(finalText) || (sticker ? `[${stickerLabel(sticker)}]` : '');
-        const previewCharId = privateCharIdRef.current;
-        if (privatePreviewText && previewCharId) {
+        if (sticker) newMsgs.push({ id: 'sticker:' + sid, role: 'assistant', content: '', timestamp: Date.now() + 1, sticker, character_id: cid });
+        setGroupMessages(prev => settleChatStream(prev, paragraphIds, newMsgs, payload.assistant_entry_id));
+        // 立即刷新主面板群聊预览（乐观更新）
+        const previewText = isVoiceMessage ? tRef.current('chat.voice_preview') : stripActions(finalText.trim()) || (sticker ? `[${stickerLabel(sticker)}]` : '');
+        if (previewText) {
           setLastPreviews((prev) => ({
             ...prev,
-            [previewCharId]: { content: privatePreviewText, timestamp: Date.now(), role: 'assistant' },
+            group: { content: previewText, timestamp: Date.now(), role: 'assistant', characterId: cid },
           }));
         }
-        streamBuffersRef.current.delete(sid);
-        streamSegmentIdsRef.current.delete(sid);
-        streamActiveIdRef.current.delete(sid);
-        if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; }
-        if (typingSafetyTimerRef.current !== null) { window.clearTimeout(typingSafetyTimerRef.current); typingSafetyTimerRef.current = null; }
-        hasStreamingRef.current = false;
-        setPrivateTyping(false);
-        // 用前端渲染时刻回传后端，覆盖持久化时使用的后端构造时刻，避免 refreshHistory 合并重复
-        const assistantCharId = privateCharIdRef.current ?? doneCid;
-        if (assistantCharId) {
-          void invoke('update_last_assistant_timestamp', { characterId: assistantCharId, timestampMs: Date.now() }).catch(() => {});
-        }
-        // 安全兜底：流式结束后延迟刷新历史，确保 AI 回复已写入 dialogue
-        // 正常路径由 dialogue:changed 触发刷新，此处作为保底
-        pendingRefreshRef.current = true;
-        if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = window.setTimeout(() => {
-          refreshTimerRef.current = null;
-          if (pendingRefreshRef.current) {
-            pendingRefreshRef.current = false;
-            void refreshHistoryRef.current();
-            void refreshLastPreviewsRef.current();
-          }
-        }, 800);
-      });
-      if (cancelled) { unlistenDone(); return; }
-      // chat:error：清理流式状态，输出残余文本（如有）
-      unlistenError = await listen<{ error: string; stream_id?: string; character_id?: string; channel?: string }>('chat:error', (event) => {
-        const sid = event.payload.stream_id ?? '';
-        if (!sid) return;
-        const ch = event.payload.channel;
-        // 群聊流路由
-        if (groupStreamCharMapRef.current.has(sid)) {
-          if (ch && ch !== 'wechat_group') return;
-          const cid = groupStreamCharMapRef.current.get(sid) ?? '';
-          const buf = groupStreamBuffersRef.current.get(sid) ?? '';
-          const activeId = groupStreamActiveIdRef.current.get(sid);
-          if (activeId) {
-            setGroupMessages((prev) => prev.map((m) =>
-              m.id === activeId ? { ...m, content: buf || m.content, streaming: false, error: true } : m
-            ));
-          } else if (buf.trim()) {
-            setGroupMessages((prev) => [...prev, {
-              id: nextId(),
-              role: 'assistant',
-              content: buf,
-              timestamp: Date.now(),
-              streaming: false,
-              error: true,
-              character_id: cid,
-            }]);
-          }
-          groupStreamBuffersRef.current.delete(sid);
-          groupStreamSegmentIdsRef.current.delete(sid);
-          groupStreamCharMapRef.current.delete(sid);
-          groupStreamActiveIdRef.current.delete(sid);
-          if (groupStreamCharMapRef.current.size === 0) setGroupStreaming(false);
-          return;
-        }
-        // 私聊流路由：校验 channel 和 character_id
-        if (ch && ch !== 'wechat') return;
-        const errCid = event.payload.character_id;
-        if (errCid && privateCharIdRef.current && errCid !== privateCharIdRef.current) return;
+        releaseGroupStream(sid);
+        return;
+      }
+      // 私聊流路由：校验 channel 和 character_id 防止跨渠道/跨角色消息污染
+      if (ch && ch !== 'wechat') return;
+      const doneCid = payload.character_id;
+      if (viewRef.current !== 'private' || (doneCid && doneCid !== privateCharIdRef.current)) return;
+      if (!streamBuffersRef.current.has(sid)) {
+        // The window may have missed start while mounting, or the stream ended before admission.
+        setMessages(prev => settleUserMessage(prev, sid, payload.user_entry_id));
+        return;
+      }
+      const paragraphIds = streamSegmentIdsRef.current.get(sid) ?? [];
+      const newMsgs: ChatMessage[] = isVoiceMessage ? [{
+        id: companionParagraphId(sid, nextId()), role: 'assistant', content: '',
+        timestamp: Date.now(), streaming: false,
+        voice: { audioPath: payload.voice_audio_path ?? undefined, duration: payload.voice_duration ?? 0 },
+      }] : finalText.split('\n').map(part => part.trim()).filter(part => hasVisibleChatText(part)).map(part => ({
+        id: companionParagraphId(sid, nextId()), role: 'assistant', content: part,
+        timestamp: Date.now(), streaming: false,
+      }));
+      if (sticker) newMsgs.push({ id: 'sticker:' + sid, role: 'assistant', content: '', timestamp: Date.now() + 1, sticker, character_id: doneCid });
+      setMessages(prev => settleChatStream(
+        settleUserMessage(prev, sid, payload.user_entry_id),
+        paragraphIds, newMsgs, payload.assistant_entry_id,
+      ));
+      // 立即刷新主面板私聊预览（乐观更新）
+      const privatePreviewText = isVoiceMessage ? tRef.current('chat.voice_preview') : stripActions(finalText) || (sticker ? `[${stickerLabel(sticker)}]` : '');
+      const previewCharId = privateCharIdRef.current;
+      if (privatePreviewText && previewCharId) {
+        setLastPreviews((prev) => ({
+          ...prev,
+          [previewCharId]: { content: privatePreviewText, timestamp: Date.now(), role: 'assistant' },
+        }));
+      }
+      releasePrivateStream(sid);
+    });
+
+    // A cancelled queued input may never receive chat:start. Clear its own
+    // pending marker without disturbing another stream's typing indicator.
+    const interrupt = (event: StreamEvent, failed: boolean) => {
+      const sid = event.stream_id;
+      if (!sid) return;
+      const group = groupStreamCharMapRef.current.has(sid);
+      if (group) {
+        if (!matchesGroup(sid, event)) return;
+      } else {
+        if (viewRef.current !== 'private' || (event.channel && event.channel !== 'wechat')) return;
+        if (event.character_id && event.character_id !== privateCharIdRef.current) return;
+        setMessages(prev => settleUserMessage(prev, sid));
         if (!streamBuffersRef.current.has(sid)) return;
-        const buf = streamBuffersRef.current.get(sid) ?? '';
-        const activeId = streamActiveIdRef.current.get(sid);
-        if (activeId) {
-          setMessages((prev) => prev.map((m) =>
-            m.id === activeId ? { ...m, content: buf || m.content, streaming: false, error: true } : m
-          ));
-        } else if (buf.trim()) {
-          setMessages((prev) => [...prev, {
-            id: nextId(),
-            role: 'assistant',
-            content: buf,
-            timestamp: Date.now(),
-            streaming: false,
-            error: true,
-          }]);
-        }
-        streamBuffersRef.current.delete(sid);
-        streamSegmentIdsRef.current.delete(sid);
-        streamActiveIdRef.current.delete(sid);
-        if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; }
-        if (typingSafetyTimerRef.current !== null) { window.clearTimeout(typingSafetyTimerRef.current); typingSafetyTimerRef.current = null; }
-        hasStreamingRef.current = false;
-        setPrivateTyping(false);
-        pendingRefreshRef.current = true;
-        if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = window.setTimeout(() => {
-          refreshTimerRef.current = null;
-          if (pendingRefreshRef.current) {
-            pendingRefreshRef.current = false;
-            void refreshHistoryRef.current();
-            void refreshLastPreviewsRef.current();
-          }
-        }, 800);
-      });
-      if (cancelled) { unlistenError(); return; }
-      // chat:cancelled：清理流式状态
-      unlistenCancelled = await listen<{ stream_id?: string; character_id?: string; channel?: string }>('chat:cancelled', (event) => {
-        const sid = event.payload.stream_id ?? '';
-        if (!sid) return;
-        const ch = event.payload.channel;
-        // 群聊流路由
-        if (groupStreamCharMapRef.current.has(sid)) {
-          if (ch && ch !== 'wechat_group') return;
-          const cid = groupStreamCharMapRef.current.get(sid) ?? '';
-          const buf = groupStreamBuffersRef.current.get(sid) ?? '';
-          const activeId = groupStreamActiveIdRef.current.get(sid);
-          if (activeId) {
-            setGroupMessages((prev) => prev.map((m) =>
-              m.id === activeId ? { ...m, content: buf || m.content, streaming: false } : m
-            ));
-          } else if (buf.trim()) {
-            setGroupMessages((prev) => [...prev, {
-              id: nextId(),
-              role: 'assistant',
-              content: buf,
-              timestamp: Date.now(),
-              streaming: false,
-              character_id: cid,
-            }]);
-          }
-          groupStreamBuffersRef.current.delete(sid);
-          groupStreamSegmentIdsRef.current.delete(sid);
-          groupStreamCharMapRef.current.delete(sid);
-          groupStreamActiveIdRef.current.delete(sid);
-          if (groupStreamCharMapRef.current.size === 0) setGroupStreaming(false);
-          return;
-        }
-        // 私聊流路由：校验 channel 和 character_id
-        if (ch && ch !== 'wechat') return;
-        const cancelCid = event.payload.character_id;
-        if (cancelCid && privateCharIdRef.current && cancelCid !== privateCharIdRef.current) return;
-        if (!streamBuffersRef.current.has(sid)) return;
-        const buf = streamBuffersRef.current.get(sid) ?? '';
-        const activeId = streamActiveIdRef.current.get(sid);
-        if (activeId) {
-          setMessages((prev) => prev.map((m) =>
-            m.id === activeId ? { ...m, content: buf || m.content, streaming: false } : m
-          ));
-        } else if (buf.trim()) {
-          setMessages((prev) => [...prev, {
-            id: nextId(),
-            role: 'assistant',
-            content: buf,
-            timestamp: Date.now(),
-            streaming: false,
-          }]);
-        }
-        streamBuffersRef.current.delete(sid);
-        streamSegmentIdsRef.current.delete(sid);
-        streamActiveIdRef.current.delete(sid);
-        if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; }
-        if (typingSafetyTimerRef.current !== null) { window.clearTimeout(typingSafetyTimerRef.current); typingSafetyTimerRef.current = null; }
-        hasStreamingRef.current = false;
-        setPrivateTyping(false);
-        pendingRefreshRef.current = true;
-        if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = window.setTimeout(() => {
-          refreshTimerRef.current = null;
-          if (pendingRefreshRef.current) {
-            pendingRefreshRef.current = false;
-            void refreshHistoryRef.current();
-            void refreshLastPreviewsRef.current();
-          }
-        }, 800);
-      });
-      if (cancelled) { unlistenCancelled(); return; }
-      // chat:yielded：群聊让位协议——角色未被点名选择不回复，静默清理流式状态（不产生消息气泡）
-      unlistenYielded = await listen<{ stream_id?: string; character_id?: string; channel?: string }>('chat:yielded', (event) => {
-        const sid = event.payload.stream_id ?? '';
-        if (!sid) return;
-        if (!groupStreamCharMapRef.current.has(sid)) return;
-        groupStreamBuffersRef.current.delete(sid);
-        groupStreamSegmentIdsRef.current.delete(sid);
-        groupStreamCharMapRef.current.delete(sid);
-        groupStreamActiveIdRef.current.delete(sid);
-        if (groupStreamCharMapRef.current.size === 0) setGroupStreaming(false);
-      });
-      if (cancelled) { unlistenYielded(); return; }
-    })();
-    return () => { cancelled = true; unlistenUser?.(); unlistenUserImage?.(); unlistenStart?.(); unlistenChunk?.(); unlistenDone?.(); unlistenError?.(); unlistenCancelled?.(); unlistenYielded?.(); if (typingDelayTimerRef.current !== null) { window.clearTimeout(typingDelayTimerRef.current); typingDelayTimerRef.current = null; } if (typingSafetyTimerRef.current !== null) { window.clearTimeout(typingSafetyTimerRef.current); typingSafetyTimerRef.current = null; } };
+      }
+      const buffer = (group ? groupStreamBuffersRef : streamBuffersRef).current.get(sid);
+      if (buffer?.trim()) {
+        const tail: ChatMessage = {
+          id: nextId(), role: 'assistant', content: buffer, timestamp: Date.now(),
+          streaming: false, error: failed,
+          character_id: group ? groupStreamCharMapRef.current.get(sid) : event.character_id,
+        };
+        const append = group ? setGroupMessages : setMessages;
+        append(prev => [...prev, tail]);
+      }
+      if (group) releaseGroupStream(sid);
+      else releasePrivateStream(sid);
+    };
+    on('chat:error', payload => interrupt(payload, true));
+    on('chat:cancelled', payload => interrupt(payload, false));
+    on('chat:yielded', payload => {
+      const sid = payload.stream_id;
+      if (sid && groupStreamCharMapRef.current.has(sid) && matchesGroup(sid, payload)) releaseGroupStream(sid);
+    });
+    on('chat:waiting-ended', payload => {
+      if (payload.abandoned) interrupt(payload, false);
+    });
+    return () => {
+      dispose();
+      if (typingDelayTimerRef.current !== null) window.clearTimeout(typingDelayTimerRef.current);
+      if (typingSafetyTimerRef.current !== null) window.clearTimeout(typingSafetyTimerRef.current);
+      typingDelayTimerRef.current = null;
+      typingSafetyTimerRef.current = null;
+    };
   }, []);
 
   const loadMore = useCallback(async () => {
@@ -2133,6 +1972,7 @@ const ChatWindow: React.FC = () => {
     if (msg.imageDataUrl || msg.imagePath) return 220;
     if (msg.voice) return 60;
     if (msg.fileMeta) return 96;
+    if (msg.linkCard?.pictures?.length) return 40 + Math.ceil(msg.linkCard.pictures.length / 2) * 164;
     if (msg.linkCard) return 128;
     const len = msg.content.length;
     const lines = Math.max(1, Math.ceil(len / 18) + (msg.content.match(/\n/g)?.length ?? 0));
@@ -2278,11 +2118,13 @@ const ChatWindow: React.FC = () => {
       // 必须保证它最终一定会被补发，否则用户会看到"自己发了消息但对方毫无反应"。
       if (presenceStates[privateCharId] === 'busy') {
         // 立即在聊天列表显示用户消息（不经过 ChatController，不会触发 chat:user_message 事件）
-        setMessages((prev) => [...prev, { id: nextId(), role: 'user', content: text, timestamp: Date.now(), queued: true }]);
-        pendingMessagesRef.current.push({ charId: privateCharId, text });
+        const streamId = generateStreamId();
+        const bubble: ChatMessage = { id: nextId(), role: 'user', content: text, timestamp: Date.now(), queued: true, pendingStreamId: streamId };
+        setMessages(prev => [...prev, bubble]);
+        pendingMessagesRef.current.push({ charId: privateCharId, text, streamId, bubble });
         console.info(`[ChatWindow] ${privateCharId} 处于忙碌，消息已暂存待发:`, text);
       } else if (text) {
-        void ChatController.sendMessage(text, privateCharId, 'wechat');
+        void ChatController.sendMessage(text, privateCharId, 'wechat').catch(() => {});
       }
     }
 
@@ -2304,6 +2146,7 @@ const ChatWindow: React.FC = () => {
   }, [input, view, characters, privateCharId, parseMentionedCharIds, presenceStates, draftImages, sendDraftImages, partnerPrivateChat]);
 
   const toggleRecording = useCallback(async () => {
+    if (callRef.current) return;
     const isRecording = recordingRef.current;
     try {
       if (isRecording) {
@@ -2618,7 +2461,7 @@ const ChatWindow: React.FC = () => {
     // home 视图不发送
     if (view === 'home') return;
     // 已在录音或 ASR 转文字模式中，不重复启动
-    if (voiceRecordingRef.current || recordingRef.current) return;
+    if (callRef.current || voiceRecordingRef.current || recordingRef.current) return;
     // 立即标记为录制中，防止 async 等待期间重复触发
     voiceRecordingRef.current = true;
 
@@ -2879,14 +2722,19 @@ const ChatWindow: React.FC = () => {
         if (targetView === 'private' && targetCharId) {
           // 私聊：本地添加语音气泡，然后发送转写文本给 LLM
           const userTs = Date.now();
+          const streamId = generateStreamId();
           const voiceMsg: ChatMessage = {
             id: nextId(),
+            pendingStreamId: messageText ? streamId : undefined,
+            queued: !!messageText && presenceStates[targetCharId] === 'busy',
             role: 'user',
             content: '',
             timestamp: userTs,
             voice: { audioPath, audioDataUrl: dataUrl, duration: durationSec },
           };
-          setMessages((prev) => [...prev, voiceMsg]);
+          if (viewRef.current === 'private' && privateCharIdRef.current === targetCharId) {
+            setMessages(prev => [...prev, voiceMsg]);
+          }
           setLastPreviews((prev) => ({
             ...prev,
             [targetCharId]: { content: messageText || t('chat.voice_preview'), timestamp: userTs, role: 'user' },
@@ -2902,15 +2750,11 @@ const ChatWindow: React.FC = () => {
 
           // 忙碌状态下暂存（补发时会带上 fileMetadata，语音元数据不丢）
           if (presenceStates[targetCharId] === 'busy') {
-            pendingMessagesRef.current.push({ charId: targetCharId, text: messageText, fileMetadata: voiceMeta });
+            pendingMessagesRef.current.push({ charId: targetCharId, text: messageText, fileMetadata: voiceMeta, streamId, bubble: voiceMsg });
             console.info(`[ChatWindow] ${targetCharId} 处于忙碌，语音消息已暂存待发`);
             return;
           }
-          // 标记跳过 chat:user_message 的文本气泡（本地已显示语音气泡）
-          skipNextUserMessageRef.current = true;
-          // 安全超时：2 秒后未匹配到 chat:user_message 则清除标记，避免卡住后续消息
-          setTimeout(() => { skipNextUserMessageRef.current = false; }, 2000);
-          void ChatController.sendMessage(messageText, targetCharId, 'wechat', undefined, voiceMeta);
+          void ChatController.sendMessage(messageText, targetCharId, 'wechat', undefined, voiceMeta, streamId).catch(() => {});
         }
       };
       reader.readAsDataURL(blob);
@@ -3263,12 +3107,13 @@ const ChatWindow: React.FC = () => {
 
   const handleStopGeneration = useCallback(() => {
     if (view === 'private' && privateCharId) {
-      void invoke('stop_generation', { characterId: privateCharId }).catch(() => {});
-      hasStreamingRef.current = false;
-      setPrivateTyping(false);
+      const streamId = currentChatStream(streamBuffersRef.current);
+      if (!streamId) return;
+      void invoke('stop_generation', { characterId: privateCharId, streamId }).catch(console.warn);
+      if (streamBuffersRef.current.size === 1) setPrivateTyping(false);
     } else if (view === 'group') {
-      for (const cid of new Set(groupStreamCharMapRef.current.values())) {
-        void invoke('stop_generation', { characterId: cid }).catch(() => {});
+      for (const [streamId, characterId] of groupStreamCharMapRef.current) {
+        void invoke('stop_generation', { characterId, streamId }).catch(console.warn);
       }
       setGroupStreaming(false);
     }
@@ -3286,7 +3131,7 @@ const ChatWindow: React.FC = () => {
       }
       if (!retryText) return;
       setMessages((prev) => prev.filter((m) => m.id !== failedMsg.id));
-      void ChatController.sendMessage(retryText, privateCharId, 'wechat');
+      void ChatController.sendMessage(retryText, privateCharId, 'wechat').catch(() => {});
     }
   }, [view, privateCharId, messages]);
 
@@ -3486,6 +3331,170 @@ const ChatWindow: React.FC = () => {
   const [trayDragging, setTrayDragging] = useState(false);
   const trayPullRef = useRef<{ id: number; startY: number; moved: boolean } | null>(null);
   const traySuppressClickRef = useRef(false);
+  const [lockScreenDragging, setLockScreenDragging] = useState(false);
+  const lockScreenDragRef = useRef<{
+    pointerId: number;
+    pointerType: string;
+    stage: 'pending' | 'dragging';
+    timer: ReturnType<typeof setTimeout> | null;
+    nativePending: boolean;
+  } | null>(null);
+  const suppressLockClickRef = useRef(false);
+  const suppressLockClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockScreenDragEligible = phonePage === 'lock' && screenAwake && !trayOpen && !trayDragging && !(call && !call.minimized);
+  const lockScreenDragEligibleRef = useRef(lockScreenDragEligible);
+  lockScreenDragEligibleRef.current = lockScreenDragEligible;
+  const resumeFromLockScreenRef = useRef(resumeFromLockScreen);
+  resumeFromLockScreenRef.current = resumeFromLockScreen;
+  const clearSuppressLockClick = useCallback(() => {
+    if (suppressLockClickTimerRef.current !== null) {
+      clearTimeout(suppressLockClickTimerRef.current);
+      suppressLockClickTimerRef.current = null;
+    }
+    suppressLockClickRef.current = false;
+  }, []);
+  const armSuppressLockClick = useCallback(() => {
+    if (suppressLockClickTimerRef.current !== null) clearTimeout(suppressLockClickTimerRef.current);
+    suppressLockClickRef.current = true;
+    // 兜底自动复位：Windows 原生拖动结束往往不会补发 DOM click，下一次真实 pointerdown 也会立即清掉此标记
+    suppressLockClickTimerRef.current = setTimeout(() => {
+      suppressLockClickTimerRef.current = null;
+      suppressLockClickRef.current = false;
+    }, 80);
+  }, []);
+  const cancelLockScreenDrag = useCallback(() => {
+    const session = lockScreenDragRef.current;
+    if (!session) return;
+    if (session.timer !== null) clearTimeout(session.timer);
+    lockScreenDragRef.current = null;
+    setLockScreenDragging(false);
+  }, []);
+  const completeLockScreenDrag = useCallback((session: NonNullable<typeof lockScreenDragRef.current>, shouldUnlock: boolean) => {
+    if (lockScreenDragRef.current !== session) return;
+    if (session.timer !== null) clearTimeout(session.timer);
+    lockScreenDragRef.current = null;
+    setLockScreenDragging(false);
+    armSuppressLockClick();
+    if (shouldUnlock) {
+      cancelPendingLock();
+      setScreenAwake(true);
+      resumeFromLockScreenRef.current();
+    }
+  }, [armSuppressLockClick]);
+  const beginLockScreenDrag = useCallback((session: NonNullable<typeof lockScreenDragRef.current>) => {
+    if (lockScreenDragRef.current !== session || session.stage !== 'pending') return;
+    if (!lockScreenDragEligibleRef.current) {
+      cancelLockScreenDrag();
+      return;
+    }
+    session.timer = null;
+    session.stage = 'dragging';
+    cancelPendingLock();
+    setLockScreenDragging(true);
+    const startFallbackDragging = () => {
+      void getCurrentWindow()
+        .startDragging()
+        .catch((error) => {
+          console.warn('[ChatWindow] 锁屏拖动窗口失败:', error);
+          if (lockScreenDragRef.current === session) cancelLockScreenDrag();
+        });
+    };
+    if (session.pointerType !== 'mouse') {
+      session.nativePending = false;
+      startFallbackDragging();
+      return;
+    }
+    session.nativePending = true;
+    void invoke<unknown>('drag_window_until_release')
+      .catch(() => 'fallback')
+      .then((result) => {
+        if (lockScreenDragRef.current !== session) return;
+        session.nativePending = false;
+        if (result === 'released') {
+          completeLockScreenDrag(session, true);
+          return;
+        }
+        if (result === 'aborted') {
+          cancelLockScreenDrag();
+          return;
+        }
+        startFallbackDragging();
+      });
+  }, [cancelLockScreenDrag, completeLockScreenDrag]);
+  useEffect(() => {
+    if (!lockScreenDragEligible) {
+      const session = lockScreenDragRef.current;
+      if (session?.stage === 'pending' || (session?.stage === 'dragging' && (phonePage !== 'lock' || trayOpen))) {
+        cancelLockScreenDrag();
+      }
+    }
+  }, [lockScreenDragEligible, phonePage, trayOpen, cancelLockScreenDrag]);
+  useEffect(() => {
+    const onPointerUp = (event: PointerEvent) => {
+      const session = lockScreenDragRef.current;
+      if (!session || event.pointerId !== session.pointerId) return;
+      if (session.stage === 'pending') {
+        cancelLockScreenDrag();
+        return;
+      }
+      completeLockScreenDrag(session, true);
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const session = lockScreenDragRef.current;
+      if (!session || event.pointerId !== session.pointerId) return;
+      if (session.stage === 'pending' && event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+        cancelLockScreenDrag();
+      }
+    };
+    const onPointerCancel = (event: PointerEvent) => {
+      const session = lockScreenDragRef.current;
+      if (!session || event.pointerId !== session.pointerId) return;
+      if (session.stage === 'pending' || !session.nativePending) {
+        cancelLockScreenDrag();
+      }
+    };
+    const onBlur = () => {
+      if (lockScreenDragRef.current?.stage === 'pending') cancelLockScreenDrag();
+    };
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointercancel', onPointerCancel, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointercancel', onPointerCancel, true);
+      window.removeEventListener('blur', onBlur);
+      cancelLockScreenDrag();
+      clearSuppressLockClick();
+    };
+  }, [cancelLockScreenDrag, clearSuppressLockClick, completeLockScreenDrag]);
+  const handleLockScreenPointerDownCapture = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    clearSuppressLockClick();
+    if (!lockScreenDragEligibleRef.current) return;
+    if (event.button !== 0 || !event.isPrimary) return;
+    const target = event.target as Element | null;
+    if (target?.closest('.chat-phone-status, .phone-system-tray, .dynamic-island')) return;
+    cancelLockScreenDrag();
+    const session = {
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      stage: 'pending' as const,
+      timer: null as ReturnType<typeof setTimeout> | null,
+      nativePending: false,
+    };
+    session.timer = setTimeout(() => beginLockScreenDrag(session), LOCK_SCREEN_DRAG_HOLD_MS);
+    lockScreenDragRef.current = session;
+  }, [beginLockScreenDrag, cancelLockScreenDrag, clearSuppressLockClick]);
+  const handleLockScreenClickCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (!suppressLockClickRef.current) return;
+    clearSuppressLockClick();
+    event.preventDefault();
+    event.stopPropagation();
+  }, [clearSuppressLockClick]);
+  const handleLockScreenWheelCapture = useCallback(() => {
+    if (lockScreenDragRef.current?.stage === 'pending') cancelLockScreenDrag();
+  }, [cancelLockScreenDrag]);
   const [openRemindersSignal, setOpenRemindersSignal] = useState(0);
   const [pendingReminderCount, setPendingReminderCount] = useState(0);
   useEffect(() => {
@@ -3602,10 +3611,11 @@ const ChatWindow: React.FC = () => {
   return (
     <div ref={rootRef} className="chat-device" data-tauri-drag-region
       onPointerEnter={() => { cancelPendingLock(); deviceRectRef.current = null; setScreenAwake(true); }} onPointerLeave={() => {
+        if (lockScreenDragRef.current?.stage === 'dragging') return;
         cancelPendingLock();
         lockTimer.current = setTimeout(() => {
           lockTimer.current = null;
-          if (keepScreenOnRef.current || privateTypingRef.current || groupStreamingRef.current || recordingRef.current || voiceRecordingRef.current) return;
+          if (lockScreenDragRef.current?.stage === 'dragging' || callRef.current || keepScreenOnRef.current || privateTypingRef.current || groupStreamingRef.current || recordingRef.current || voiceRecordingRef.current) return;
           setScreenAwake(false); setPhonePage('lock'); setHeaderMenuOpen(false);
         }, 30_000);
         rootRef.current?.style.setProperty('--phone-scene-x', '0px');
@@ -3623,7 +3633,10 @@ const ChatWindow: React.FC = () => {
         <i className="chat-device-antenna chat-device-antenna-bottom-left" />
         <i className="chat-device-antenna chat-device-antenna-bottom-right" />
       </div>
-      <div className={`chat-device-screen${view === 'phone' && phonePage === 'home' ? ' is-phone-home' : ''}${phonePage === 'lock' || !screenAwake ? ' is-lock-screen' : ''}${!screenAwake ? ' is-locked' : ''}`}
+      <div className={`chat-device-screen${view === 'phone' && phonePage === 'home' ? ' is-phone-home' : ''}${phonePage === 'lock' || !screenAwake ? ' is-lock-screen' : ''}${!screenAwake ? ' is-locked' : ''}${lockScreenDragging ? ' is-lock-dragging' : ''}`}
+      onPointerDownCapture={handleLockScreenPointerDownCapture}
+      onClickCapture={handleLockScreenClickCapture}
+      onWheelCapture={handleLockScreenWheelCapture}
       onClick={() => { if (phonePage === 'lock' && screenAwake) resumeFromLockScreen(); }} style={{
       fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif',
       color: 'var(--wx-text)',
@@ -3665,21 +3678,22 @@ const ChatWindow: React.FC = () => {
       )}
 
       <div className="chat-phone-overlays" data-phone-app-overlay {...{ inert: !screenAwake || phonePage === 'lock' || view === 'phone' ? '' : undefined }}>
-      {activeSnsGroup && snsGroups.find(group => group.id === activeSnsGroup) && (
-        <SnsGroupChat key={activeSnsGroup} group={snsGroups.find(group => group.id === activeSnsGroup)!} people={characters}
-          onClose={() => setActiveSnsGroup(null)} onSettings={() => openSnsPanel({ kind: 'group', id: activeSnsGroup }, { view: 'group', groupId: activeSnsGroup })}
-          onOpenImage={setImageViewerSrc} />
-      )}
+      <React.Suspense fallback={null}>
+        {activeSnsGroup && snsGroups.find(group => group.id === activeSnsGroup) && (
+          <SnsGroupChat key={activeSnsGroup} group={snsGroups.find(group => group.id === activeSnsGroup)!} people={characters}
+            onClose={() => setActiveSnsGroup(null)} onSettings={() => openSnsPanel({ kind: 'group', id: activeSnsGroup }, { view: 'group', groupId: activeSnsGroup })}
+            onOpenImage={setImageViewerSrc} />
+        )}
 
-      {/* ===== 聊天专属角色的模型设置（点头像 / 私聊三点菜单进入） ===== */}
-      {partnerModelTarget && (
-        <ChatPartnerModelSheet
-          partnerId={partnerModelTarget}
-          partnerName={charNameMap.get(partnerModelTarget) ?? partnerModelTarget}
-          onClose={() => setPartnerModelTarget(null)}
-        />
-      )}
-
+        {/* ===== 聊天专属角色的模型设置（点头像 / 私聊三点菜单进入） ===== */}
+        {partnerModelTarget && (
+          <ChatPartnerModelSheet
+            partnerId={partnerModelTarget}
+            partnerName={charNameMap.get(partnerModelTarget) ?? partnerModelTarget}
+            onClose={() => setPartnerModelTarget(null)}
+          />
+        )}
+      </React.Suspense>
       </div>
       {/* ===== Dynamic Island：媒体紧凑态，悬停展开 ===== */}
       <DynamicIsland />
@@ -3820,7 +3834,7 @@ const ChatWindow: React.FC = () => {
         onScreen={() => { void analyzeScreen({ saved: t('chat.screen_saved'), copied: t('chat.screen_copied') }); }}
       />
 
-      <div className="chat-phone-app" data-view={view} hidden={view === 'phone'} {...{ inert: !screenAwake || phonePage === 'lock' ? '' : undefined }}>
+      <div className="chat-phone-app" data-view={view} hidden={view === 'phone'} {...{ inert: !screenAwake || phonePage === 'lock' || (call && !call.minimized) ? '' : undefined }}>
       <ChatPageTransition
         pageKey={view === 'private' ? `private:${privateCharId}`
           : view === 'details' ? `details:${privateCharId}:${detailsSubView}`
@@ -3845,7 +3859,10 @@ const ChatWindow: React.FC = () => {
           onClick={() => {
             if (view === 'home' || view === 'assistant') { setActiveSnsGroup(null); setView('phone'); }
             else if (view === 'sns') closeSnsPanel();
-            else if (view === 'details' && detailsSubView === 'search') setDetailsSubView('main');
+            else if (view === 'details' && detailsSubView === 'search') {
+              setDetailsSubView('main');
+              if (detailsSearchOrigin === 'chat') setView('private');
+            }
             else if (view === 'details') { setView('private'); setDetailsSubView('main'); }
             else setView('home');
           }}
@@ -3895,9 +3912,22 @@ const ChatWindow: React.FC = () => {
 
         {(view === 'private' || view === 'home') && (
           <div ref={headerMenuRef} className="chat-nav-actions">
-            {view === 'home' ? <UserAvatar size={28} /> : (
+            {view === 'private' && privateCharId && !partnerPrivateChat && !call && (
+              <button type="button" className="chat-icon-button" title={t('realtime.contact_name')}
+                aria-label={t('realtime.contact_name')} disabled={recording || voiceRecording}
+                onClick={() => {
+                  if (voiceRecordingRef.current || recordingRef.current) return;
+                  cancelPendingLock();
+                  setBottomPanel('none');
+                  setHeaderMenuOpen(false);
+                  setCall({ characterId: privateCharId, minimized: false });
+                }}>
+                <Phone size={20} />
+              </button>
+            )}
+            {view === 'private' && (
               <button type="button" className="chat-icon-button" title={t('chat.search_placeholder')}
-                onClick={() => { setDetailsSearchQuery(''); setDetailsSubView('search'); setView('details'); }}>
+                onClick={() => { setDetailsSearchQuery(''); setDetailsSearchOrigin('chat'); setDetailsSubView('search'); setView('details'); }}>
                 <Search size={21} />
               </button>
             )}
@@ -4305,7 +4335,7 @@ const ChatWindow: React.FC = () => {
                           characterId={privateCharId ?? undefined}
                           groupedWithPrev={item.groupedWithPrev}
                           groupedWithNext={item.groupedWithNext}
-                          showSenderName={false}
+                          showSenderName
                           onAvatarClick={isChatPartner(privateCharId) ? handlePartnerAvatarClick : undefined}
                           consumeEntranceAnimation={consumeEntranceAnimation}
                         />
@@ -4363,7 +4393,7 @@ const ChatWindow: React.FC = () => {
                 }}>
                   <button
                     type="button"
-                    onClick={() => { setDetailsSubView('search'); setDetailsSearchQuery(''); setDetailsSearchResults([]); }}
+                    onClick={() => { setDetailsSearchOrigin('details'); setDetailsSubView('search'); setDetailsSearchQuery(''); setDetailsSearchResults([]); }}
                     style={detailsQuickActionStyle}
                   >
                     <Search size={18} strokeWidth={1.9} style={{ color: 'var(--wx-accent)' }} />
@@ -4467,7 +4497,7 @@ const ChatWindow: React.FC = () => {
                 {/* 查找聊天内容 */}
                 <button
                   type="button"
-                  onClick={() => { setDetailsSubView('search'); setDetailsSearchQuery(''); setDetailsSearchResults([]); }}
+                  onClick={() => { setDetailsSearchOrigin('details'); setDetailsSubView('search'); setDetailsSearchQuery(''); setDetailsSearchResults([]); }}
                   style={detailsRowStyle}
                   onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--wx-bg-hover)')}
                   onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
@@ -4773,19 +4803,19 @@ const ChatWindow: React.FC = () => {
               <div className="chat-composer-pill">
                 {draftImages.length > 0 && (
                   <div style={{
-                    display: 'flex', gap: 8, padding: '7px 6px 4px 0',
+                    display: 'flex', alignItems: 'center', gap: 8, padding: '7px 6px 4px 0',
                     overflowX: 'auto', scrollbarWidth: 'none', msOverflowStyle: 'none',
                   }}>
                     {draftImages.map((img) => (
-                      <div key={img.id} style={{ position: 'relative', flexShrink: 0, width: 52, height: 52 }}>
+                      <div key={img.id} style={{ position: 'relative', flexShrink: 0, minWidth: 18 }}>
                         <img
                           src={img.dataUrl}
                           alt={img.name}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 12, border: '0.5px solid var(--wx-border)' }}
+                          style={{ display: 'block', maxWidth: 104, maxHeight: 52, objectFit: 'contain', borderRadius: 10, boxShadow: '0 0 0 0.5px var(--wx-border)' }}
                         />
                         <button
                           type="button"
-                          title={t('chat.remove_image')}
+                          title={t('input_dialog.remove_image')}
                           onClick={() => removeDraftImage(img.id)}
                           style={{
                             position: 'absolute', top: -5, right: -5,
@@ -4928,6 +4958,7 @@ const ChatWindow: React.FC = () => {
                   ) : (
                     <button
                       type="button"
+                      disabled={!!call}
                       onClick={() => { void handleVoiceStart(); }}
                       title={t('chat.btn_voice_input')}
                       aria-label={t('chat.btn_voice_input')}
@@ -5017,6 +5048,7 @@ const ChatWindow: React.FC = () => {
                 <div className="chat-media-actions">
                   <button
                     type="button"
+                    disabled={!!call}
                     onClick={() => { setBottomPanel('none'); void toggleRecording(); }}
                     style={mediaTileBtnStyle}
                   >
@@ -5052,13 +5084,18 @@ const ChatWindow: React.FC = () => {
         <span />
       </button>
 
+      <React.Suspense fallback={null}>
+        {call && <RealtimeCallOverlay key={call.characterId} characterId={call.characterId}
+          minimized={call.minimized}
+          onClose={() => setCall(null)}
+          onMinimize={() => setCall({ ...call, minimized: true })}
+          onExpand={() => setCall({ ...call, minimized: false })} />}
+      </React.Suspense>
       <div className="chat-phone-overlays" {...{ inert: !screenAwake || phonePage === 'lock' ? '' : undefined }}>
       <ImageViewer src={imageViewerSrc} onClose={() => setImageViewerSrc(null)} />
-      <CameraCapture
-        open={cameraOpen}
-        onClose={() => setCameraOpen(false)}
-        onCaptured={handlePhotoCaptured}
-      />
+      {cameraOpen && <React.Suspense fallback={null}>
+        <CameraCapture open onClose={() => setCameraOpen(false)} onCaptured={handlePhotoCaptured} />
+      </React.Suspense>}
       </div>
       </div>
     </div>

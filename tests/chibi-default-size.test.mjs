@@ -1,3 +1,4 @@
+import { packs, registry, idleFiles } from './helpers/packaged-motions.mjs';
 /**
  * 四个桌宠「默认高度归一」的回归测试。
  *
@@ -90,11 +91,13 @@ const spread = Math.max(...renderedHeights) - Math.min(...renderedHeights);
 assert.ok(spread <= 0.5, `四个默认高度未统一，最大差 ${spread.toFixed(3)} 格内像素`);
 
 // 角色包的独立待机图和图集回退都必须踩在重力碰撞使用的脚底线上。
-for (const id of ['claude', 'deepseek', 'chatgpt']) {
-  const root = `character-packs/${id}`;
-  const { presentation: { defaultSize: { scale, translateY } } } = await readJson(`${root}/character.json`);
-  for (const file of [`${id}-atlas.webp`, `motion/${id}/${id}-idle-sheet.webp`]) {
-    const pixels = await sharp(`${root}/assets/chibi/${file}`)
+for (const { manifest, root } of packs) {
+  const { id, presentation: { defaultSize } } = manifest;
+  const { scale, translateY } = defaultSize;
+  assert.deepEqual(registry.defaultSizeTransform(id), defaultSize);
+  assert.deepEqual(registry.defaultSizeStyle(id), {scale: String(scale), translate: `0% ${translateY}%`});
+  for (const file of idleFiles(manifest)) {
+    const pixels = await sharp(`${root}/assets${file}`)
       .extract({ left: 0, top: 0, width: CELL, height: CELL })
       .ensureAlpha().raw().toBuffer();
     const { y1 } = bounds(pixels, CELL, CELL);
@@ -155,7 +158,7 @@ assert.deepEqual(
 );
 
 // 角色包的底边贴边保持帧也必须居中且脸部接触线准确落在下沿裁切线附近。
-for (const id of ['claude', 'deepseek', 'chatgpt']) {
+for (const {manifest: {id}} of packs) {
   const root = `character-packs/${id}`;
   const def = await readJson(`${root}/character.json`);
   const motion = def.animations?.['edge-bottom'];
@@ -175,7 +178,9 @@ for (const id of ['claude', 'deepseek', 'chatgpt']) {
   if (motion.bottomContactY !== undefined) {
     const line = motion.bottomContactY;
     assert.ok(line - contact >= 0 && line - contact <= 20, `${id}: 裁切线应贴近下巴`);
-    for (const [left, right] of [[189, 230], [280, 318]]) {
+    // Hands can be spread wider than the original pose. Check both sides
+    // of the chin while excluding the center and the outer background.
+    for (const [left, right] of [[112, 230], [280, 400]]) {
       let visible = 0;
       for (let x = left; x < right; x++) if (pixels[((line - 5) * CELL + x) * 4 + 3] > 200) visible++;
       assert.ok(visible >= 20, `${id}: 裁切线以上应看得见两只手`);
@@ -229,4 +234,4 @@ assert.ok(tsx.includes("import { defaultSizeStyle } from '../chibi/defaultSize'"
 assert.ok(tsx.includes("import { bottomDockContactPercent, bottomDockStyle } from '../chibi/dockSize'"),
   'ChibiPetCanvas.tsx 必须导入 bottomDockStyle');
 
-console.log(`Default size: ${vocab.characters.length} 个角色统一到 top=${config.target.top} / foot=${config.target.foot} / 高=${config.target.height}（512 格内），最大差 ${spread.toFixed(3)}px；底边贴边保留 idle 头部图和尺寸；CSS 组合矩阵与渲染层接线已验证。`);
+console.log(`Verified idle baseline, default CSS size and docking of ${packs.length} character packages.`);

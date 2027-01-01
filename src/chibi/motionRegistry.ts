@@ -1,5 +1,6 @@
 import { CHARACTER_IDS } from '../characters';
 import type { PoseBlinkSpec } from './poseBlink';
+import { isCornerPhone } from './cornerPhone';
 import { characterAssetSource, characterCellSize, characterFrameData, characterAnimation } from '../characterPackages';
 /**
  * Q 版桌宠动作词汇表。
@@ -54,8 +55,14 @@ export interface ChibiAnimationSpec {
   playback?: 'sheet';
   /** 有方向的动作为 ['left','right']，无方向为 null。 */
   directions: ChibiDirection[] | null;
+  /** Layout of the optional thinking-stages sheet. */
+  thoughtTrack?: string;
   /** Both directions share a left-facing sheet; render right by horizontal reflection. */
   mirrorRight?: boolean;
+  /** Keep a front-facing intro in its original orientation until this frame. */
+  mirrorRightFrom?: number;
+  /** Horizontal pivot in cell percentages while an off-centre idle settles into a mirrored pose. */
+  mirrorRightOriginX?: readonly number[];
   /** Registration of a separate eyelid strip for a walking sheet. */
   blink?: PoseBlinkSpec;
   /** Overrides the legacy left-side reflection for edge and lean. */
@@ -221,12 +228,26 @@ function hasIdleAsset(character: string): boolean {
   return idleAssetCandidates(character).some(path => Boolean(characterAssetSource(path)));
 }
 
-function resolveIdleAssetSource(character: string): string | null {
-  for (const path of idleAssetCandidates(character)) {
+function poseAssetSource(character: string, pose: string): string | null {
+  const preferred = `/chibi/${character}-${pose}-animated.webp`;
+  // The generic resolver passes unknown public URLs through. Check actual
+  // package membership before falling back, including sheet-only idle packs.
+  const paths = new Set([preferred, ...idleAssetCandidates(character)]);
+  for (const path of paths) {
+    const source = characterAssetSource(path);
+    if (source) return source;
+  }
+  for (const path of paths) {
     const source = optionalAssetSource(path);
     if (source) return source;
   }
   return null;
+}
+
+export function idleSheetSource(character: string): string | null {
+  const path = resolveIdleSheetPath(character);
+  if (hasIdleAsset(character)) return characterAssetSource(path);
+  return optionalAssetSource(path);
 }
 
 function resolveIdleSheetPath(character: string): string {
@@ -242,20 +263,29 @@ function resolveIdleSheetPath(character: string): string {
   return candidates[0];
 }
 
+// The two corner slots share one loop in mirrored packs. Original two-clip
+// packs still resolve their independent left and right artwork.
+function artworkName(character: string, name: string): string {
+  return isCornerPhone(name) && characterAnimation(character, 'corner-phone')?.mirrorRight
+    ? 'corner-phone' : name;
+}
+
 function forCharacter(spec: ChibiMotionSpec, character?: string): ChibiMotionSpec | null {
   if (!character || spec.kind !== 'animation') return spec;
   if (spec.excludedCharacters?.includes(character)) return null;
-  const packaged = characterAnimation(character, spec.name);
+  const artwork = artworkName(character, spec.name);
+  const packaged = characterAnimation(character, artwork);
   // 角色包必须为这个动作提供可播放的通道（自带图集或烤好的原生片段）。两者都没有时
   // 回落到格位/待机，否则 sprite 会拿到空地址、什么都不画。眨眼由眼睑图层单独绘制。
   const sheet = packaged?.sheet ?? spec.characterOverrides?.[character]?.sheet ?? spec.sheet;
   const directions = (packaged ? packaged.directions : spec.directions) ?? [null];
   const nativeClip = (direction: ChibiDirection | null) =>
-    characterAssetSource(`/chibi/${character}-${spec.name}${direction ? `-${direction}` : ''}-animated.webp`);
+    characterAssetSource(`/chibi/${character}-${artwork}${direction ? `-${direction}` : ''}-animated.webp`);
   if (!sheet && spec.name !== 'blink'
     && hasIdleAsset(character)
     && !directions.some(nativeClip)) return null;
-  if (packaged) return { ...packaged, kind: 'animation', name: spec.name };
+  if (packaged) return { ...packaged, kind: 'animation', name: spec.name,
+    label: artwork === spec.name ? packaged.label : spec.label };
   const override = spec.characterOverrides?.[character];
   return override ? { ...spec, ...override } : spec;
 }
@@ -375,13 +405,14 @@ export function nativeMotion(
   role: 'reverse' | null = null,
 ): NativeMotion | null {
   if (SHEET_PLAYBACK.has(spec.name) || (spec.kind === 'animation' && spec.playback === 'sheet')) return null;
-  const packaged = characterAnimation(character, spec.name);
+  const artwork = artworkName(character, spec.name);
+  const packaged = characterAnimation(character, artwork);
   if (!packaged || packaged.playback === 'sheet' || packaged.sheet) return null;
   // 有左右两套画的动作用方向后缀（转身、离边），其余动作只有一份素材。
   const sides = spec.kind === 'animation' && spec.directions ? `-${direction}` : '';
   const rel = role === 'reverse'
-    ? `/chibi/${character}-${spec.name}${sides}-reverse-animated.webp`
-    : `/chibi/${character}-${spec.name}${sides}-animated.webp`;
+    ? `/chibi/${character}-${artwork}${sides}-reverse-animated.webp`
+    : `/chibi/${character}-${artwork}${sides}-animated.webp`;
   const path = characterAssetSource(rel);
   if (!path) return null;
   const durationMs = packaged.durations.reduce((total, d) => total + d, 0);
@@ -418,8 +449,7 @@ export function frameStyle(
 } {
   const sheet = spec.kind === 'animation' ? spec.sheet : undefined;
   const poseSource = spec.kind === 'pose'
-    ? (optionalAssetSource(`/chibi/${character}-${spec.name}-animated.webp`)
-      ?? resolveIdleAssetSource(character))
+    ? poseAssetSource(character, spec.name)
     : null;
   // 静态姿态与原生动画均按 1×1 单格定位，不再依赖 3×2 atlas 精灵图。
   const cols = spec.kind === 'animation' ? spec.cols ?? 1 : 1;
@@ -440,7 +470,8 @@ export function frameStyle(
     backgroundSize: `${cols * 100}% ${rows * 100}%`,
     backgroundPosition: `${x}% ${y}%`,
   };
-  const mirroredRight = spec.kind === 'animation' && spec.mirrorRight && direction === 'right';
+  const mirroredRight = spec.kind === 'animation' && spec.mirrorRight && safeFrame >= (spec.mirrorRightFrom ?? 0)
+    && (isCornerPhone(spec.name) ? spec.name === 'corner-phone-right' : direction === 'right');
   const mirroredLeft = spec.kind === 'animation' && direction === 'left'
     && (spec.mirrorLeft ?? (spec.name === 'edge' || spec.name === 'lean'));
   const mirrored = mirroredRight || mirroredLeft;
@@ -460,7 +491,8 @@ export function frameStyle(
     const calibration = characterFrameData(path, 'scales')?.[frameIndex];
     if (calibration) {
       style.scale = mirrored ? `${-calibration[0]} ${calibration[0]}` : String(calibration[0]);
-      style.transformOrigin = `50% ${calibration[1]}%`;
+      const originX = mirroredRight ? spec.mirrorRightOriginX?.[frameIndex] ?? 50 : 50;
+      style.transformOrigin = `${originX}% ${calibration[1]}%`;
     }
   }
   return style;

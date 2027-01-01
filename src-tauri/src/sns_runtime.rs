@@ -223,7 +223,7 @@ async fn recognize_group_image(
     let (image, relative) = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let source = PathBuf::from(path);
         let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
-        let mime = crate::commands::config::detect_image_mime(&bytes).to_string();
+        let mime = crate::utils::image_mime::detect_image_mime(&bytes).to_string();
         std::fs::create_dir_all(&owned).map_err(|e| e.to_string())?;
         let target = owned.join(format!(
             "{}.{}",
@@ -292,7 +292,7 @@ pub async fn private_image(
             return Err("好友已删除".into());
         }
         let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
-        let mime = crate::commands::config::detect_image_mime(&bytes).to_string();
+        let mime = crate::utils::image_mime::detect_image_mime(&bytes).to_string();
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         std::fs::create_dir_all(&owned).map_err(|e| e.to_string())?;
         let target = owned.join(format!("{}.png", uuid::Uuid::new_v4()));

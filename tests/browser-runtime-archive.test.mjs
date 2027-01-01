@@ -1,3 +1,4 @@
+// @test-requires assets
 // The published runtime pays for its size with an LZMA payload: prove the archive still
 // yields a Node that matches the manifest hash and loads both entrypoints.
 import assert from 'node:assert/strict';

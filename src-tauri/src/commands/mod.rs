@@ -1,7 +1,6 @@
 pub mod character_packages;
 pub mod character_package_updates;
 pub mod characters;
-pub mod apartment;
 pub mod optional_resources;
 pub mod app_update;
 pub mod model_compatibility;
@@ -40,6 +39,7 @@ pub mod presence;
 pub mod proactive;
 pub mod rag;
 pub mod realtime_voice;
+pub mod moss_screen;
 pub mod relationship;
 pub mod speech;
 pub mod system;
@@ -52,8 +52,6 @@ pub mod tools;
 pub mod tts;
 pub mod user_facts;
 pub mod window;
-
-pub mod apartment_host;
 
 pub mod desktop_assistant;
 

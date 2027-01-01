@@ -8,6 +8,7 @@
 
 pub mod history;
 pub mod jsonl_index;
+mod voice_patch;
 pub mod intent_judge;
 
 use std::fs;
@@ -128,6 +129,8 @@ pub struct DialogueManager {
     jsonl_ready: Mutex<bool>,
     /// 串行化追加、清空和元数据修补，避免整文件重写覆盖新消息。
     history_io: Mutex<()>,
+    // Read before history_io or buffer. Only an uninstall can close this instance.
+    history_open: parking_lot::RwLock<bool>,
     history_index: Mutex<Option<jsonl_index::HistoryIndex>>,
     pub conversation_boundaries: crate::memory::conversation_semantics::ConversationBoundaryStore,
 }
@@ -148,6 +151,7 @@ impl DialogueManager {
             recorded_utterances: Mutex::new(std::collections::HashSet::new()),
             jsonl_ready: Mutex::new(false),
             history_io: Mutex::new(()),
+            history_open: parking_lot::RwLock::new(true),
             history_index: Mutex::new(None),
             conversation_boundaries: crate::memory::conversation_semantics::ConversationBoundaryStore::new(
                 crate::utils::path::get_companion_data_dir(char_id).join("history").join("conversation_boundaries.json")),
@@ -217,6 +221,7 @@ impl DialogueManager {
 
     /// 添加一条消息：同时加入内存近期列表与写入缓冲区
     pub fn add_message(&self, msg: ChatMessage) {
+        let Ok(_access) = self.history_access() else { return };
         // 1. 注入当前渠道标记到 ChatMessage.meta（用于工作记忆通道隔离过滤）
         let default_channel = self.current_channel.lock().clone();
         let session_id = self.current_session_id.lock().clone();
@@ -252,7 +257,7 @@ impl DialogueManager {
 
         // 4. 缓冲区满则立即刷新
         if need_flush {
-            if let Err(e) = self.flush_buffer() {
+            if let Err(e) = self.flush_pending() {
                 tracing::error!("缓冲区满触发刷新失败: {}", e);
             }
         }
@@ -301,7 +306,25 @@ impl DialogueManager {
     ///
     /// 用于图片消息等需要在 HistoryEntry.metadata 中附加 `kind`/`image_path` 的场景。
     /// 自定义字段会合并到默认 `{"source":"chat"}` 之上（同名键覆盖）。
-    pub fn add_message_with_metadata(&self, msg: ChatMessage, mut metadata: serde_json::Value) {
+    pub fn add_message_with_metadata(&self, msg: ChatMessage, metadata: serde_json::Value) {
+        self.record_message(msg, metadata);
+    }
+
+    pub(crate) fn record_message(&self, msg: ChatMessage, metadata: serde_json::Value)
+        -> Option<crate::types::response::EntryReceipt>
+    {
+        self.record_in_session(msg, metadata, self.get_session_id())
+    }
+
+    /// Background sends have their own session and must not change the interactive
+    /// turn's current_session_id. The receipt and the persisted row share the same ID.
+    pub(crate) fn record_in_session(
+        &self,
+        msg: ChatMessage,
+        mut metadata: serde_json::Value,
+        session_id: Option<String>,
+    ) -> Option<crate::types::response::EntryReceipt> {
+        let _access = self.history_access().ok()?;
         if metadata.is_object() { metadata["utterance_format"] = serde_json::json!("plain"); }
         // 话轮身份：显式给出 > 跨角色话轮 > 面对面话轮。wechat 私聊轮没有 spoken_turn
         // 上下文，因此取不到话轮 id —— 这正是想要的边界，话轮绑定只发生在"当场说话"的场合。
@@ -319,13 +342,12 @@ impl DialogueManager {
         if !split_identity {
             if let Some(id) = &message_id {
                 // Deduplicate before updating working memory, persistence, UI or the event ledger.
-                if !self.recorded_utterances.lock().insert(id.clone()) { return; }
+                if !self.recorded_utterances.lock().insert(id.clone()) { return None; }
             }
         }
         if let Some(turn) = &turn_id { metadata["utterance_id"] = serde_json::json!(turn); }
         // 1. 注入当前渠道标记到 ChatMessage.meta（用于工作记忆通道隔离过滤）
         let default_channel = self.current_channel.lock().clone();
-        let session_id = self.current_session_id.lock().clone();
         let mut msg_with_channel = msg.clone();
         let meta = msg_with_channel.meta.get_or_insert_with(Default::default);
         if meta.channel.is_none() {
@@ -362,6 +384,9 @@ impl DialogueManager {
         // 3. 构造 HistoryEntry 并合并自定义 metadata + 最终渠道标记 + 会话 ID
         let mut entry = Self::message_to_entry(&msg_with_channel, &session_id);
         if let Some(id) = message_id { entry.id = id; }
+        let receipt = crate::types::response::EntryReceipt {
+            id: entry.id.clone(), session_id, character_id: self.char_id.clone(),
+        };
         if let (Some(target), Some(patch)) =
             (entry.metadata.as_object_mut(), metadata.as_object())
         {
@@ -381,7 +406,7 @@ impl DialogueManager {
             buf.len() >= self.max_buffer_size
         };
         if need_flush {
-            if let Err(e) = self.flush_buffer() {
+            if let Err(e) = self.flush_pending() {
                 tracing::error!("缓冲区满触发刷新失败: {}", e);
             }
         }
@@ -406,6 +431,7 @@ impl DialogueManager {
             &metadata,
             occurred_at,
         );
+        Some(receipt)
     }
 
     /// 将 ChatMessage 转换为可持久化的 HistoryEntry
@@ -451,6 +477,18 @@ impl DialogueManager {
     /// This is not provider history; tool-call repair belongs to get_history().
     pub fn reflection_context(&self) -> (String, String) {
         reflection_context_from_messages(&self.messages.lock())
+    }
+
+    /// Local speaker selection needs no images, tool payloads or private history.
+    pub(crate) fn last_public_speaker(&self) -> Option<(Option<i64>, String)> {
+        self.messages.lock().iter().rev().find_map(|entry| {
+            let meta = entry.meta.as_ref()?;
+            if entry.role != "assistant" || entry.tool_calls.is_some() || meta.channel.as_deref() != Some("broadcast") {
+                return None;
+            }
+            let speaker = meta.communication.as_ref()?.speaker.clone()?;
+            Some((entry.timestamp.as_ref().map(|time| time.timestamp_millis()), speaker))
+        })
     }
 
     /// 获取按 channel 过滤的近期消息（用于工作记忆通道隔离）
@@ -526,24 +564,58 @@ impl DialogueManager {
         self.messages.lock().clear();
     }
 
+    fn history_access(&self) -> std::io::Result<parking_lot::RwLockReadGuard<'_, bool>> {
+        let open = self.history_open.read();
+        if !*open {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "角色已卸载"));
+        }
+        Ok(open)
+    }
+
+    /// Keep the final flush and package move in one exclusive section. On failure
+    /// the instance still accepts messages. Once removed, old timers and delayed
+    /// TTS receipts must not touch a reinstalled character's files.
+    pub(crate) fn retire_on_uninstall(
+        &self,
+        keep_data: bool,
+        remove: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut open = self.history_open.try_write_for(Duration::from_secs(3))
+            .ok_or_else(|| "角色正在读写聊天记录，请稍后再卸载".to_string())?;
+        if !*open { return Err("角色已卸载".into()); }
+        if keep_data {
+            self.flush_pending().map_err(|error| format!("保留聊天记录失败: {error}"))?;
+        }
+        remove()?;
+        *open = false;
+        self.buffer.lock().clear();
+        Ok(())
+    }
+
     /// 刷新缓冲区到磁盘（JSONL 追加写，带尾部重复检测）
     pub fn flush_buffer(&self) -> VivianResult<()> {
+        let Ok(_access) = self.history_access() else { return Ok(()) };
+        self.flush_pending()
+    }
+
+    // Caller holds history_open. Never reacquire a read lock behind a waiting writer.
+    fn flush_pending(&self) -> VivianResult<()> {
         let _io = self.history_io.lock();
         // 持锁直到写入成功，防止后台刷新与备份刷新并发或失败时丢失待写消息。
         let mut pending = self.buffer.lock();
         if pending.is_empty() {
             return Ok(());
         }
-        let messages_to_write = pending.clone();
+        let count = pending.len();
 
         // 2. 首次刷新：恢复尾部缓存
         self.ensure_jsonl_ready();
 
         // 3. 重复检测（仅比对已落盘尾部 20 条）后逐行序列化
-        let mut lines: Vec<String> = Vec::with_capacity(messages_to_write.len());
+        let mut lines: Vec<String> = Vec::with_capacity(count);
         let mut tail = self.written_tail.lock().clone();
         {
-            for msg in &messages_to_write {
+            for msg in pending.iter() {
                 if Self::is_duplicate(msg, tail.as_slice()) {
                     tracing::debug!("检测到重复消息，跳过: {}", msg.id);
                     continue;
@@ -602,7 +674,7 @@ impl DialogueManager {
         if let Some(index) = index.as_mut() {
             if let Err(error) = index.appended(&path, original_len, original_modified) { tracing::warn!("[Dialogue] append index update failed: {error}"); }
         } else { *index = Some(jsonl_index::HistoryIndex::restore(&path)); }
-        tracing::debug!("已追加 {} 条消息到磁盘", messages_to_write.len());
+        tracing::debug!("已追加 {} 条消息到磁盘", count);
         Ok(())
     }
 
@@ -758,6 +830,7 @@ impl DialogueManager {
 
     /// 清空历史文件（供命令层调用）：截断 JSONL 并重置尾部缓存
     pub fn clear_history_file(&self) -> VivianResult<()> {
+        let _access = self.history_access()?;
         let _io = self.history_io.lock();
         self.ensure_jsonl_ready();
         let path = self.history_jsonl_file();
@@ -870,6 +943,7 @@ impl DialogueManager {
     /// A queued turn may have survived the last two seconds of buffered history.
     /// Restore only IDs absent from both the JSONL index and the unflushed buffer.
     pub fn recover_extraction_sources(&self, sources: &[crate::memory::extraction_queue::SourceTurn]) -> VivianResult<()> {
+        let _access = self.history_access()?;
         let mut restored = Vec::new();
         {
             let _io = self.history_io.lock();
@@ -885,7 +959,7 @@ impl DialogueManager {
             }
         }
         if !restored.is_empty() {
-            self.flush_buffer()?;
+            self.flush_pending()?;
             let mut messages = self.messages.lock();
             for entry in restored {
                 self.recorded_utterances.lock().insert(entry.id.clone());
@@ -902,6 +976,7 @@ impl DialogueManager {
     /// Optimistic source version for background consolidation. An unchanged
     /// file and buffer need no full-history read after a provider call.
     pub fn history_source_stamp(&self) -> VivianResult<(u64, u128, u64)> {
+        let _access = self.history_access()?;
         use std::hash::{Hash, Hasher};
         let _io = self.history_io.lock();
         let pending = self.buffer.lock();
@@ -923,6 +998,7 @@ impl DialogueManager {
     /// 而前端 dialogue:changed + 500ms debounce 后调用 get_chat_history_all 时，
     /// AI 回复可能仍留在 buffer 中尚未 flush，预览被回退到更早的用户消息。
     pub fn get_all_history(&self) -> VivianResult<Vec<HistoryEntry>> {
+        let _access = self.history_access()?;
         // 1. 快照 buffer（快速释放锁，避免阻塞后续磁盘 I/O）
         let buffer_snapshot: Vec<HistoryEntry> = {
             let buf = self.buffer.lock();
@@ -969,6 +1045,7 @@ impl DialogueManager {
 
 
     fn indexed_page(&self, offset: usize, limit: usize, recent: bool) -> (Vec<HistoryEntry>, bool) {
+        let Ok(_access) = self.history_access() else { return (Vec::new(), false) };
         let _io = self.history_io.lock();
         self.ensure_jsonl_ready();
         let pending = self.buffer.lock().clone();
@@ -983,12 +1060,14 @@ impl DialogueManager {
     }
 
     pub fn history_page_before(&self, before: Option<&str>, limit: usize, channel: Option<&str>) -> VivianResult<(Vec<HistoryEntry>, bool)> {
+        let _access = self.history_access()?;
         let _io = self.history_io.lock(); let pending = self.buffer.lock().clone(); let path = self.history_jsonl_file();
         let mut cached = self.history_index.lock(); let index = cached.get_or_insert_with(|| jsonl_index::HistoryIndex::restore(&path)); index.refresh(&path)?;
         let (rows, more, _) = index.page_scoped(&path, &pending, 0, limit.min(1000), true, before, channel)?;
         Ok((rows, more))
     }
     pub fn history_preview(&self, channel: &str, watermark: Option<f64>) -> VivianResult<(Option<HistoryEntry>, usize)> {
+        let _access = self.history_access()?;
         let _io = self.history_io.lock(); let pending = self.buffer.lock().clone(); let path = self.history_jsonl_file();
         let mut cached = self.history_index.lock(); let index = cached.get_or_insert_with(|| jsonl_index::HistoryIndex::restore(&path)); index.refresh(&path)?;
         let count = watermark.map_or(0, |t| index.unread(&pending,channel,t));
@@ -999,6 +1078,7 @@ impl DialogueManager {
 
     /// Validate queued evidence after an async review without rereading historical bodies.
     pub fn existing_history_source_ids(&self, ids: &[String]) -> VivianResult<std::collections::HashSet<String>> {
+        let _access = self.history_access()?;
         let _io = self.history_io.lock();
         let pending = self.buffer.lock();
         let path = self.history_jsonl_file();
@@ -1027,194 +1107,95 @@ impl DialogueManager {
     /// 供主动对话判断「自己刚说过话」。普通聊天回复只写入本管理器，不更新
     /// `ProactiveState::last_proactive_speech_time`，因此需要直接读这里。
     pub fn last_assistant_timestamp(&self) -> Option<f64> {
-        self.messages
-            .lock()
-            .iter()
-            .rev()
-            .find(|msg| msg.role == "assistant")
-            .and_then(|msg| msg.timestamp)
-            .map(|ts| ts.timestamp() as f64)
+        self.messages.lock().iter().rev()
+            .find(|message| Self::is_own_utterance(message, &self.char_id))
+            .and_then(|message| message.timestamp)
+            .map(|ts| ts.timestamp_millis() as f64 / 1000.0)
     }
 
-    /// 用前端渲染时刻回传的时间戳覆盖最后一条 assistant 消息的 timestamp。
-    ///
-    /// 后端 `add_message` 持久化时用的是后端构造消息时刻（T1），而前端 `chat:done`
-    /// 渲染时用的是 `Date.now()`（T2）。T1 < T2 会导致 `refreshHistory` 合并时
-    /// 按时间戳过滤保留流式消息造成重复。此方法让存储的时间戳与前端渲染时刻对齐。
-    ///
-    /// 同时更新内存 `messages`、缓冲区 `buffer`（未 flush 时）和磁盘文件（已 flush 时）。
-    pub fn patch_last_assistant_timestamp(&self, timestamp_ms: i64) {
-        let timestamp_secs = timestamp_ms as f64 / 1000.0;
-        let new_dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(timestamp_ms)
-            .map(|dt| dt.with_timezone(&chrono::Local));
-
-        // 1. 更新内存近期消息中的最后一条 assistant 消息
-        {
-            let mut msgs = self.messages.lock();
-            for m in msgs.iter_mut().rev() {
-                if m.role == "assistant" {
-                    if let Some(dt) = new_dt {
-                        m.timestamp = Some(dt);
-                    }
-                    break;
-                }
-            }
-        }
-
-        // 2. 先在 buffer 中查找并更新
-        {
-            let mut buffer = self.buffer.lock();
-            for entry in buffer.iter_mut().rev() {
-                if entry.role == "assistant" {
-                    entry.timestamp = timestamp_secs;
-                    return;
-                }
-            }
-        }
-
-        // 3. buffer 中找不到（已 flush），回退到磁盘 JSONL
-        self.patch_last_on_disk("assistant", |e| e.timestamp = timestamp_secs);
+    /// Read only the visible tail. Polling the pet must never repair a history
+    /// while the main conversation is still waiting for tool results.
+    pub(crate) fn recent_utterances(&self, limit: usize) -> Vec<ChatMessage> {
+        let mut recent: Vec<_> = self.messages.lock().iter().rev()
+            .filter(|message| matches!(message.role.as_str(), "assistant" | "user")
+                && message.tool_calls.as_ref().is_none_or(Vec::is_empty)
+                && message.tool_call_id.is_none() && !message.content.trim().is_empty()
+                && message.meta.as_ref().is_none_or(|meta| meta.source.is_memory_eligible()))
+            .take(limit).cloned().collect();
+        recent.reverse();
+        recent
     }
 
-    /// Patch 最后一条用户消息的 timestamp。
-    ///
-    /// 用于修正并发发送场景下的消息顺序：用户消息在 brain.think 完成后才写入 dialogue，
-    /// timestamp 是 think 完成时刻而非用户实际发送时刻。调用此方法用排队时刻（send_message_stream
-    /// 获取 brain_lock 之前记录的时间）覆盖，确保 refreshHistory 按正确时间戳排序。
-    pub fn patch_last_user_timestamp(&self, queued_at: chrono::DateTime<chrono::Local>) {
-        let timestamp_secs = queued_at.timestamp_millis() as f64 / 1000.0;
-
-        // 1. 更新内存近期消息中的最后一条 user 消息
-        {
-            let mut msgs = self.messages.lock();
-            for m in msgs.iter_mut().rev() {
-                if m.role == "user" {
-                    m.timestamp = Some(queued_at);
-                    break;
-                }
-            }
-        }
-
-        // 2. 先在 buffer 中查找并更新
-        {
-            let mut buffer = self.buffer.lock();
-            for entry in buffer.iter_mut().rev() {
-                if entry.role == "user" {
-                    entry.timestamp = timestamp_secs;
-                    return;
-                }
-            }
-        }
-
-        // 3. buffer 中找不到（已 flush），回退到磁盘 JSONL
-        self.patch_last_on_disk("user", |e| e.timestamp = timestamp_secs);
+    pub(crate) fn is_own_utterance(message: &ChatMessage, char_id: &str) -> bool {
+        message.role == "assistant" && !message.content.trim().is_empty()
+            && message.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            && message.meta.as_ref().is_none_or(|meta| meta.source.is_memory_eligible()
+                && meta.communication.as_ref().and_then(|c| c.speaker.as_deref())
+                    .is_none_or(|speaker| speaker == char_id || speaker == "assistant"))
     }
 
-    /// Patch 最后一条用户消息的 HistoryEntry metadata。
-    ///
-    /// 在 brain.think 返回后调用，用于追加 `kind=file` 等标记到刚写入的用户消息。
-    /// 先在 buffer 中查找（未 flush），找不到则回退到磁盘文件。
-    pub fn patch_last_user_entry_metadata(&self, patch: serde_json::Value) {
-        // 1. 先在 buffer 中查找
-        let mut buffer = self.buffer.lock();
-        for entry in buffer.iter_mut().rev() {
-            if entry.role == "user" {
-                if let (Some(target), Some(src)) =
-                    (entry.metadata.as_object_mut(), patch.as_object())
-                {
-                    for (k, v) in src {
-                        target.insert(k.clone(), v.clone());
-                    }
-                }
-                return;
-            }
-        }
-        drop(buffer);
-
-        // 2. buffer 中找不到（已 flush），回退到磁盘 JSONL
-        self.patch_last_on_disk("user", |e| {
-            if let (Some(target), Some(src)) =
-                (e.metadata.as_object_mut(), patch.as_object())
-            {
-                for (k, v) in src {
-                    target.insert(k.clone(), v.clone());
-                }
-            }
-        });
+    pub(crate) fn is_user_utterance(message: &ChatMessage) -> bool {
+        message.role == "user" && !message.content.trim().is_empty()
+            && message.tool_call_id.is_none()
+            && message.meta.as_ref().is_none_or(|meta| meta.source == crate::messages::MessageSource::User
+                && meta.channel.as_deref() != Some("cross_character"))
+            && message.meta.as_ref().and_then(|meta| meta.communication.as_ref())
+                .and_then(|context| context.speaker.as_deref()).map_or_else(|| {
+                    crate::cross_character::parse_any_speaker_prefix(&message.content).1
+                        .as_deref().is_none_or(|name| !crate::mind::is_known_char_name(name) && name != "I")
+                }, |name| name.eq_ignore_ascii_case("user"))
     }
 
-    /// Patch 最后一条 assistant 消息的 metadata
-    ///
-    /// 用于在 TTS 合成完成后回写 voice 消息的 audio_path / duration，
-    /// 使历史刷新时能恢复语音气泡。先在 buffer 中查找（未 flush），找不到则回退到磁盘文件。
-    pub fn patch_last_assistant_entry_metadata(&self, patch: serde_json::Value) {
-        // 1. 先在 buffer 中查找
-        let mut buffer = self.buffer.lock();
-        for entry in buffer.iter_mut().rev() {
-            if entry.role == "assistant" {
-                if let (Some(target), Some(src)) =
-                    (entry.metadata.as_object_mut(), patch.as_object())
-                {
-                    for (k, v) in src {
-                        target.insert(k.clone(), v.clone());
-                    }
-                }
-                return;
-            }
-        }
-        drop(buffer);
-
-        // 2. buffer 中找不到（已 flush），回退到磁盘 JSONL
-        self.patch_last_on_disk("assistant", |e| {
-            if let (Some(target), Some(src)) =
-                (e.metadata.as_object_mut(), patch.as_object())
-            {
-                for (k, v) in src {
-                    target.insert(k.clone(), v.clone());
-                }
-            }
-        });
+    pub(crate) fn last_user_utterance_timestamp(&self) -> Option<f64> {
+        self.messages.lock().iter().rev().find(|message| Self::is_user_utterance(message))
+            .and_then(|message| message.timestamp)
+            .map(|ts| ts.timestamp_millis() as f64 / 1000.0)
     }
 
-    /// 在磁盘 JSONL 中 patch 最后一条指定角色的 HistoryEntry（低频操作，整文件重写）
-    ///
-    /// 同时同步尾部缓存中对应条目，保持重复检测视图一致。
-    fn patch_last_on_disk(&self, role: &str, patch_fn: impl FnOnce(&mut HistoryEntry)) {
+    /// Attach a late result only to the message which requested it. Clearing
+    /// history or reinstalling a character must never retarget the operation.
+    pub(crate) fn attach_voice(&self, receipt: &crate::types::response::EntryReceipt,
+        path: &str, duration: f64) -> std::io::Result<bool> {
+        let Ok(_access) = self.history_access() else { return Ok(false) };
+        if receipt.character_id != self.char_id { return Ok(false); }
+        let started = std::time::Instant::now();
         let _io = self.history_io.lock();
-        self.ensure_jsonl_ready();
-        let path = self.history_jsonl_file();
-        if !path.exists() {
-            return;
-        }
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            return;
+        let wait_us = started.elapsed().as_micros() as u64;
+        let matches = |e: &HistoryEntry| e.id == receipt.id && e.role == "assistant"
+            && e.session_id == receipt.session_id;
+        let patch = |e: &mut HistoryEntry| {
+            if !e.metadata.is_object() { e.metadata = serde_json::json!({}); }
+            e.metadata["kind"] = "voice".into();
+            e.metadata["audio_path"] = path.into();
+            e.metadata["duration"] = duration.into();
         };
-        let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
-        for line in lines.iter_mut().rev() {
-            let Ok(mut entry) = serde_json::from_str::<HistoryEntry>(line) else {
-                continue;
-            };
-            if entry.role != role {
-                continue;
-            }
-            patch_fn(&mut entry);
-            // 同步尾部缓存（按 id 匹配最后一条）
-            {
-                let mut tail = self.written_tail.lock();
-                if let Some(t) = tail.iter_mut().rev().find(|t| t.id == entry.id) {
-                    *t = entry.clone();
+        if let Some(entry) = self.buffer.lock().iter_mut().rev().find(|e| matches(e)) {
+            patch(entry);
+            tracing::debug!(wait_us, disk = false, bytes_written = 0, "history voice update");
+            return Ok(true);
+        }
+        let file = self.history_jsonl_file();
+        let modified = jsonl_index::file_modified(&file);
+        let updated = voice_patch::rewrite(&file, &receipt.id, matches, patch);
+        let elapsed_us = started.elapsed().as_micros() as u64;
+        let bytes_written = updated.as_ref().ok().and_then(|v| v.as_ref())
+            .filter(|update| update.written).map_or(0, |update| update.after);
+        tracing::debug!(wait_us, elapsed_us, disk = true, bytes_written, failed = updated.is_err(),
+            "history voice update");
+        let Some(updated) = updated? else { return Ok(false) };
+        if let Some(entry) = self.written_tail.lock().iter_mut().find(|e| matches(e)) {
+            *entry = updated.entry;
+        }
+        if updated.written {
+            let mut cache = self.history_index.lock();
+            if let Some(index) = cache.as_mut() {
+                if !index.voice_rewritten(&file, &receipt.id, updated.offset,
+                    (updated.before, modified), updated.after) {
+                    *cache = None;
                 }
             }
-            if let Ok(json) = serde_json::to_string(&entry) {
-                *line = json;
-            }
-            let mut out = lines.join("\n");
-            out.push('\n');
-            if let Err(e) = crate::utils::fs::write_atomic(&path, &out) {
-                tracing::error!("修补历史元数据失败: {e}");
-            }
-            return;
         }
+        Ok(true)
     }
 
 }
@@ -1246,6 +1227,101 @@ impl ChatMessageHistory for DialogueManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_data_flushes_before_removal_and_a_failed_flush_aborts_it() {
+        let id = format!("keep-{}", uuid::Uuid::new_v4());
+        let manager = DialogueManager::new(10, &id);
+        let file = manager.history_jsonl_file();
+        manager.add_message(ChatMessage::user("last buffered turn"));
+        // Make the JSONL destination unwritable without relying on host ACLs.
+        std::fs::create_dir(&file).unwrap();
+        assert!(manager.retire_on_uninstall(true, || panic!("must not uninstall")).is_err());
+        assert_eq!(manager.buffer.lock().len(), 1);
+        std::fs::remove_dir(&file).unwrap();
+        manager.retire_on_uninstall(true, || {
+            assert!(std::fs::read_to_string(&file).unwrap().contains("last buffered turn"));
+            Ok(())
+        }).unwrap();
+        manager.add_message(ChatMessage::user("late"));
+        manager.force_flush().unwrap();
+        let restored = DialogueManager::new(10, &id).get_all_history().unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].content, "last buffered turn");
+    }
+
+    #[test]
+    fn failed_move_reopens_history_and_successful_purge_rejects_old_writers() {
+        let id = format!("purge-{}", uuid::Uuid::new_v4());
+        let manager = DialogueManager::new(10, &id);
+        let file = manager.history_jsonl_file();
+        let receipt = manager.record_message(ChatMessage::assistant("old reply"),
+            serde_json::json!({"utterance_id":"retired"})).unwrap();
+        assert!(manager.retire_on_uninstall(false, || Err("file busy".into())).is_err());
+        assert!(manager.attach_voice(&receipt, "before.wav", 1.0).unwrap());
+        manager.add_message(ChatMessage::user("still installed"));
+        assert_eq!(manager.buffer.lock().len(), 2);
+
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                manager.force_flush().unwrap();
+                assert!(!manager.attach_voice(&receipt, "late.wav", 1.0).unwrap());
+                assert!(manager.record_message(ChatMessage::user("late"), serde_json::json!({})).is_none());
+            });
+            manager.retire_on_uninstall(false, || {
+                barrier.wait();
+                Ok(())
+            }).unwrap();
+        });
+        assert!(manager.buffer.lock().is_empty());
+        assert!(!file.exists());
+        // An old read/clear/voice callback must not touch a replacement instance.
+        let next = DialogueManager::new(10, &id);
+        next.record_message(ChatMessage::assistant("new reply"),
+            serde_json::json!({"utterance_id":"retired"})).unwrap();
+        next.force_flush().unwrap();
+        let before = std::fs::read(&file).unwrap();
+        assert!(manager.clear_history_file().is_err());
+        assert!(manager.get_all_history().is_err());
+        assert!(!manager.attach_voice(&receipt, "late.wav", 1.0).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn private_delivery_does_not_change_the_interactive_session() {
+        let manager = DialogueManager::new(10, "private-session-test");
+        manager.set_session_id(Some("desktop".into()));
+        let sent = manager.record_in_session(
+            ChatMessage::assistant("same"), serde_json::json!({"utterance_id":"outgoing"}),
+            Some("private".into()),
+        ).unwrap();
+        let reply = manager.record_message(
+            ChatMessage::assistant("same"), serde_json::json!({"utterance_id":"reply"}),
+        ).unwrap();
+        assert_eq!(sent.session_id.as_deref(), Some("private"));
+        assert_eq!(reply.session_id.as_deref(), Some("desktop"));
+        let buffer = manager.buffer.lock();
+        assert_eq!(buffer[0].session_id, sent.session_id);
+        assert_eq!(buffer[1].session_id, reply.session_id);
+    }
+
+    #[test]
+    fn buffered_voice_uses_the_actual_session_and_entry_id() {
+        let manager = DialogueManager::new(10, "voice-receipt-test");
+        manager.set_session_id(Some("session-a".into()));
+        let put = |id: &str| manager.record_message(ChatMessage::assistant("same"),
+            serde_json::json!({"utterance_id":id}));
+        let receipt = put("A").unwrap();
+        assert!(put("A").is_none());
+        manager.set_session_id(Some("session-b".into()));
+        put("B").unwrap();
+        manager.attach_voice(&receipt, "A.wav", 1.5).unwrap();
+        let buffer = manager.buffer.lock();
+        assert_eq!(buffer[0].metadata["audio_path"], "A.wav");
+        assert!(buffer[1].metadata.get("audio_path").is_none());
+    }
 
     #[test]
     fn stable_utterance_is_saved_once_and_distinct_repeats_survive() {

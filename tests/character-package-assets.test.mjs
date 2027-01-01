@@ -1,3 +1,4 @@
+import { packageIds } from './helpers/character-asset-path.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -5,7 +6,7 @@ import {resolve} from 'node:path';
 import {chromium} from 'playwright';
 const images=[];const files=new Map();
 const release=process.argv.includes('--release');
-for(const id of ['vivian','nana','deepseek','claude','chatgpt']){
+for(const id of packageIds()){
  const root=resolve(release?'tmp/character-release':'character-packs',id),m=JSON.parse(await readFile(root+'/character.json','utf8'));
  if(release)assert.ok(m.presentation?.bubbleTheme?.background,`${id}: packaged presentation carries a bubble theme`);
  for(const [name,hash] of Object.entries(m.files)){

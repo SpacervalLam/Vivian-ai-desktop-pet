@@ -23,10 +23,16 @@ use futures::future::{BoxFuture, FutureExt, Shared};
 
 type Analysis = Result<FastPerceptionResult, String>;
 
-fn start_analysis(analyzer: Arc<FastSemanticAnalyzer>, text: String) -> impl std::future::Future<Output = Analysis> + Send {
+fn start_analysis(analyzer: Arc<FastSemanticAnalyzer>, text: String, ready: impl FnOnce(Arc<Vec<f32>>) + Send + 'static) -> impl std::future::Future<Output = Analysis> + Send {
     // Submit immediately, even if the consumer won't poll until after assignment.
-    let job = tokio::task::spawn_blocking(move || analyzer.analyze(&text));
+    let job = tokio::task::spawn_blocking(move || analyzer.analyze_with_vector(&text, ready));
     async move { job.await.unwrap_or_else(|error| Err(format!("语义分类任务失败: {error}"))) }
+}
+
+pub(crate) struct SpeakerQuery {
+    pub(crate) vector: tokio::sync::oneshot::Receiver<Arc<Vec<f32>>>,
+    pub(crate) started: tokio::time::Instant,
+    pub(crate) budget: std::time::Duration,
 }
 
 pub(crate) struct SpokenAnalysis {
@@ -40,14 +46,21 @@ tokio::task_local! {
 }
 
 impl SpokenAnalysis {
-    pub(crate) fn start(analyzer: Arc<FastSemanticAnalyzer>, message: &str) -> Option<Self> {
+    pub(crate) fn start(analyzer: Arc<FastSemanticAnalyzer>, message: &str) -> Option<(Self, SpeakerQuery)> {
         let text = message.trim();
         if text.is_empty() || text.starts_with(['/', '[']) || text.len() > 4096
             || crate::pipeline::injection_guard::guard_user_content(text).1.is_injected() {
             return None;
         }
-        let result = start_analysis(analyzer.clone(), text.into()).boxed().shared();
-        Some(Self { analyzer, text: text.into(), result })
+        let (send, vector) = tokio::sync::oneshot::channel();
+        let query = SpeakerQuery {
+            vector, started: tokio::time::Instant::now(),
+            budget: crate::spoken_turn::followup_budget(analyzer.query_latency_p90()),
+        };
+        let result = start_analysis(analyzer.clone(), text.into(), move |embedding| {
+            let _ = send.send(embedding);
+        }).boxed().shared();
+        Some((Self { analyzer, text: text.into(), result }, query))
     }
 }
 
@@ -83,7 +96,8 @@ impl Runnable for FastSemanticStep {
 
         // 跨角色来话不是用户发言。不能把角色间的打趣/陈述误判成用户情绪、意图或关系信号，
         // 否则这些错误标签会被注入接收角色的回复提示（例如把闲聊判成 bored/goodbye/coldness）。
-        let (analyze_text, speaker_id) = parse_speaker_prefix(&state.user_input);
+        let input = state.user_input.strip_prefix("（你从忙碌状态下被用户呼唤）\n").unwrap_or(&state.user_input);
+        let (analyze_text, speaker_id) = parse_speaker_prefix(input);
         if speaker_id != "user" || state.current_channel == "cross_character" {
             tracing::debug!(
                 "[FastSemanticStep:{}] 跳过非用户输入的语义分类: speaker={}, channel={}",
@@ -107,7 +121,7 @@ impl Runnable for FastSemanticStep {
                     success = analysis.is_ok(), "[SpokenTurn] shared semantic analysis");
                 analysis
             }
-            None => start_analysis(self.analyzer.clone(), analyze_text).await,
+            None => start_analysis(self.analyzer.clone(), analyze_text, |_| {}).await,
         };
         match analysis {
             Ok(mut perception) => {

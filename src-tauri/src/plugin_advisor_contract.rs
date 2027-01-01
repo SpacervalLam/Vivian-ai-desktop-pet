@@ -8,6 +8,36 @@ pub fn needs_concrete_preview(name: &str) -> bool {
 }
 pub const DAY: i64 = 86_400;
 
+/// Settings actions are intentionally disjoint. In particular, inspection
+/// never doubles as installation, and installing requires a reviewed fingerprint.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", content = "input", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(crate) enum AdvisorAction {
+    Automatic { enabled: bool },
+    Record { need: String },
+    Resolve { gap_id: String },
+    Dismiss { recommendation_id: String },
+    Search { gap_id: String },
+    Inspect { gap_id: String, source: Option<String>, recommendation_id: Option<String> },
+    Draft { gap_id: String },
+    Install { recommendation_id: String, fingerprint: String },
+}
+
+impl AdvisorAction {
+    pub(crate) fn parse(action: String, input: Value) -> Result<Self, String> {
+        let command: Self = serde_json::from_value(serde_json::json!({"action":action,"input":input}))
+            .map_err(|error| format!("无效的插件建议操作：{error}"))?;
+        match &command {
+            Self::Inspect { source, recommendation_id, .. }
+                if source.is_some() == recommendation_id.is_some() => return Err("请选择一个插件来源".into()),
+            Self::Install { fingerprint, .. } if fingerprint.trim().is_empty() =>
+                return Err("请先检查具体插件包".into()),
+            _ => {}
+        }
+        Ok(command)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Gap {
@@ -193,6 +223,27 @@ pub fn validate_manifest(raw: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_actions_require_matching_arguments_and_separate_install_review() {
+        use serde_json::json;
+        let parse = |name: &str, payload| AdvisorAction::parse(name.into(), payload);
+        for (name, payload) in [
+            ("automatic", json!({"enabled":false})), ("record", json!({"need":"format"})),
+            ("resolve", json!({"gapId":"g"})), ("search", json!({"gapId":"g"})),
+            ("draft", json!({"gapId":"g"})), ("dismiss", json!({"recommendationId":"s"})),
+            ("inspect", json!({"gapId":"g","source":"sample.zip"})),
+            ("inspect", json!({"gapId":"g","recommendationId":"s"})),
+            ("install", json!({"recommendationId":"s","fingerprint":"review"})),
+        ] {
+            parse(name, payload).unwrap();
+        }
+        assert!(parse("install", json!({"recommendationId":"s"})).is_err());
+        assert!(parse("install", json!({"recommendationId":"s","fingerprint":" "})).is_err());
+        assert!(parse("inspect", json!({"gapId":"g","source":"x","recommendationId":"s"})).is_err());
+        assert!(parse("inspect", json!({"gapId":"g","source":"x","install":true})).is_err());
+        assert!(parse("unrecognized", json!({})).is_err());
+    }
+
     #[test]
     fn plugin_advisor_counts_independent_evidence_and_limits_background_search() {
         let mut ledger = Ledger::default();

@@ -85,15 +85,15 @@ fn perception_alignment(scope: &str, hints: RetrievalHints<'_>) -> f64 {
 }
 
 const MAX_EXAMPLES: usize = 3;
-const MAX_FRAGMENTS: usize = 4;
-const MAX_TOTAL_INJECTED: usize = 4;
+const MAX_FRAGMENTS: usize = 6;
+const MAX_TOTAL_INJECTED: usize = 6;
 const MAX_FRAGMENTS_PER_SCOPE: usize = 2;
 const FRAGMENT_SEMANTIC_THRESHOLD: f64 = 0.52;
 const FRAGMENT_CONTINUATION_CONTEXT_THRESHOLD: f64 = 0.55;
 const NON_LITERAL_PAIR_THRESHOLD: f64 = 0.55;
 const FALLBACK_SCORE_FLOOR: f64 = 0.65;
 const TOP_SCORE_MARGIN: f64 = 0.14;
-const MAX_CHARS: usize = 1800;
+const MAX_CHARS: usize = 2400;
 
 fn embedding_text(e: &Example) -> String {
     let recall = e.recall_desc.trim();
@@ -155,13 +155,13 @@ impl ExampleRetriever {
         let vectors = EmbeddingSnapshot::new(embedding.clone(), format!("examples_{char_id}"), texts);
         Self {
             entries, vectors, embedding, char_id: char_id.into(), revised: RwLock::new(None),
-            factory_key: example_library::fingerprint(&crate::character_packages::text(char_id, "voice_fragments.json")),
+            factory_key: example_library::fingerprint(&crate::character_packages::text(char_id, "voice_fragments.json").as_ref()),
             hot: RwLock::new(None),
         }
     }
 
     fn hot_corpus(&self) -> Option<Arc<Self>> {
-        let key = example_library::fingerprint(&crate::character_packages::text(&self.char_id, "voice_fragments.json"));
+        let key = example_library::fingerprint(&crate::character_packages::text(&self.char_id, "voice_fragments.json").as_ref());
         if key == self.factory_key { return None; }
         if let Some((cached_key, snapshot)) = &*self.hot.read() {
             if *cached_key == key { return Some(snapshot.clone()); }
@@ -234,7 +234,7 @@ impl ExampleRetriever {
             if ids.len() == limit { break; }
         }
         if ids.is_empty() { return None; }
-        out.push_str("[END RETRIEVED EXAMPLES — PHRASING ONLY]");
+        out.push_str("[END VOICE SAMPLES]");
         tracing::info!(char_id = %self.char_id, mode = "proactive_scopes", scopes = %scopes.join(","), examples = %ids.join(","), chars = out.chars().count(), "Persona example retrieval");
         Some(out)
     }
@@ -465,7 +465,7 @@ impl ExampleRetriever {
             if ids.len() == MAX_TOTAL_INJECTED { break; }
         }
         if ids.is_empty() { return None; }
-        out.push_str("[END RETRIEVED EXAMPLES — PHRASING ONLY]");
+        out.push_str("[END VOICE SAMPLES]");
         tracing::info!(char_id = %self.char_id, mode = "turn", examples = %ids.join(","), chars = out.chars().count(), continuation, "Persona example retrieval");
         Some(out)
     }
@@ -617,6 +617,11 @@ fn recent_context_window(user: &str, messages: &[ChatMessage], limit: usize) -> 
 
 fn is_continuation(user: &str) -> bool {
     crate::pipeline::message_context::is_short_followup(user)
+}
+
+#[cfg(test)]
+pub(crate) fn presentation_fixture() -> ExampleRetriever {
+    tests::presentation_fixture()
 }
 
 #[cfg(test)]
@@ -847,7 +852,7 @@ mod tests {
     }
     #[test]
     fn libraries_have_unique_ids_and_valid_output() {
-        for name in ["nana", "vivian"] {
+        for name in ["fixture-a", "fixture-b"] {
             let r = ExampleRetriever::new(name, default_embedding());
             let mut ids = std::collections::HashSet::new();
             assert!(r.entries.len() >= 24);
@@ -861,7 +866,7 @@ mod tests {
     }
     #[test]
     fn sourced_corpus_has_no_invented_user_turns_or_unbounded_quotes() {
-        for name in ["nana", "vivian"] {
+        for name in ["fixture-a", "fixture-b"] {
             let r = ExampleRetriever::new(name, default_embedding());
             let fragments: Vec<_> = r.entries.iter().filter(|e| e.is_fragment()).collect();
             assert!(!fragments.is_empty());
@@ -877,7 +882,7 @@ mod tests {
     }
     #[test]
     fn example_responses_stay_short_enough_for_the_char_budget() {
-        for name in ["nana", "vivian"] {
+        for name in ["fixture-a", "fixture-b"] {
             for e in ExampleRetriever::new(name, default_embedding()).entries {
                 for lang in ["zh", "ja", "en"] {
                     let n = e.text_for(lang).unwrap().chars().count();
@@ -937,6 +942,9 @@ mod tests {
         value["user"] = "".into();
         value
     }
+    pub(super) fn presentation_fixture() -> ExampleRetriever {
+        semantic_fixture(serde_json::json!([fragment("voice-presentation", "daily", "演讲前先试一次。")]))
+    }
     fn semantic_fixture(entries: serde_json::Value) -> ExampleRetriever {
         let mut r = fixture(entries);
         r.embedding = Arc::new(SemanticFixture(std::sync::atomic::AtomicUsize::new(0)));
@@ -960,7 +968,7 @@ mod tests {
         assert_eq!(out.lines().filter(|l|l.starts_with("Expression fragment ")).count(), MAX_FRAGMENTS);
         assert_eq!(out.matches("离别时停半拍。").count(), 1, "duplicate wording must not fill both slots");
         assert!(!out.contains("Fictional user:") && !out.contains("Example response:"));
-        assert!(out.contains("只参考用词与节奏："));
+        assert!(out.contains("你平时会这么说："));
         assert!(out.chars().count() <= MAX_CHARS);
         assert!(r.retrieve("不相关的话题", &[], Some(&[0.0, 1.0]), &[], "zh").is_some(), "topic similarity ranks voice references without a hard cutoff");
         assert!(r.retrieve("明天就要分别", &[], Some(&[1.0, 0.0]), &[], "en").is_none());

@@ -228,10 +228,27 @@ impl Queue {
         })
     }
     pub fn retry(&self, id: &str, now: f64) -> Result<(), String> {
+        const MAX_BATCH_ATTEMPTS: u32 = 5;
         self.change(|s| {
-            if let Some(b) = s.pending.front_mut().filter(|b| b.id == id) {
+            let dead_letter = if let Some(b) = s.pending.front_mut().filter(|b| b.id == id) {
                 b.attempts = b.attempts.saturating_add(1);
-                b.retry_at = now + (2f64.powi(b.attempts.min(8) as i32)).min(300.0);
+                if b.attempts >= MAX_BATCH_ATTEMPTS {
+                    tracing::error!(
+                        batch_id = %b.id,
+                        attempts = b.attempts,
+                        turns = b.sources.len(),
+                        "[ExtractionQueue] 毒丸批次达到最大重试次数，移出队列以防止永久队头死锁"
+                    );
+                    true
+                } else {
+                    b.retry_at = now + (2f64.powi(b.attempts.min(8) as i32)).min(300.0);
+                    false
+                }
+            } else {
+                false
+            };
+            if dead_letter {
+                s.pending.pop_front();
             }
         })
     }
@@ -254,10 +271,13 @@ pub fn source_for_quote<'a>(
         let permitted = match subject {
             "user" => speaker == "user" && s.role == "user",
             "self" => speaker == char_id && s.role == "assistant",
+            "general" => {
+                (speaker == "user" && s.role == "user")
+                    || (speaker == char_id && s.role == "assistant")
+            }
             _ => false,
         };
-        permitted && (s.content.contains(quote)
-            || (subject == "self" && s.evidence_text().contains(quote)))
+        permitted && (s.content.contains(quote) || s.evidence_text().contains(quote))
     })
 }
 

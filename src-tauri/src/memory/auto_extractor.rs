@@ -1032,16 +1032,33 @@ fn quote_source<'a>(conversation: &'a [ChatMessage], subject: &str, quote: &str,
     allow_short: bool) -> Option<&'a ChatMessage> {
     let length = quote.trim().chars().count();
     if length < 3 && !(allow_short && length == 2 && subject == "user") { return None; }
-    let source_role = if subject == "self" { "assistant" } else { "user" };
     conversation.iter().rev().find(|message| {
         // Two-character replies such as “看完” must be the entire utterance,
         // never a substring of “没看完”.
-        (length >= 3 || message.content.trim() == quote) &&
-        message.role == source_role && !message.is_memory_disabled()
-            && message.meta.as_ref().and_then(|m| m.communication.as_ref()).is_none_or(|c| {
-                if subject == "user" { c.speaker.as_deref().is_none_or(|s| s == "user") }
-                else { c.speaker.as_deref().zip(c.current_character.as_deref()).is_none_or(|(s, owner)| s == owner) }
-            })
+        let role_ok = match subject {
+            "self" => message.role == "assistant",
+            "user" => message.role == "user",
+            "general" => matches!(message.role.as_str(), "user" | "assistant"),
+            _ => message.role == "user",
+        };
+        let speaker_ok = message.meta.as_ref().and_then(|m| m.communication.as_ref()).is_none_or(|c| {
+            match subject {
+                "user" => c.speaker.as_deref().is_none_or(|s| s == "user"),
+                "self" => c.speaker.as_deref().zip(c.current_character.as_deref()).is_none_or(|(s, owner)| s == owner),
+                "general" => {
+                    if message.role == "user" {
+                        c.speaker.as_deref().is_none_or(|s| s == "user")
+                    } else {
+                        c.speaker.as_deref().zip(c.current_character.as_deref()).is_none_or(|(s, owner)| s == owner)
+                    }
+                }
+                _ => c.speaker.as_deref().is_none_or(|s| s == "user"),
+            }
+        });
+        (length >= 3 || message.content.trim() == quote)
+            && role_ok
+            && !message.is_memory_disabled()
+            && speaker_ok
             && message.content.contains(quote)
     })
 }

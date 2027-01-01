@@ -30,7 +30,7 @@ extern crate url as tauri;
 #[derive(Default)] struct State { calls:Vec<String>, fail:bool }
 static STATE:once_cell::sync::Lazy<parking_lot::Mutex<State>>=once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(State::default()));
 fn reset(fail:bool) { *STATE.lock()=State { fail,..Default::default() }; }
-pub mod brain { pub mod coding_agent { #[derive(Clone)] pub struct CodingImage; } }
+pub mod types { #[path="${src('types/attachment.rs')}"] pub mod attachment; }
 pub mod config { pub struct WebSearchConfig { pub max_results:u32 } }
 pub mod network {
  pub mod web {

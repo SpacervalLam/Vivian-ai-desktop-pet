@@ -35,10 +35,10 @@ export default function PluginSuggestionsPanel({ onInstalled }: { onInstalled: (
   }, [charId]);
   const action = async (action: string, input: Record<string, unknown>) => {
     if (pending.current) return;
-    pending.current = true; generation.current++; setBusy(true); setError(''); setMessage('');
+    pending.current = true; const version = ++generation.current; setBusy(true); setError(''); setMessage('');
     try {
       const result = await invoke<AdvisorState | { state: AdvisorState; candidate?: Suggestion; sessionId?: string }>('plugin_advisor_action', { charId, action, input });
-      if (!mounted.current) return;
+      if (!mounted.current || version !== generation.current) return;
       setState('state' in result ? result.state : result);
       if ('candidate' in result && result.candidate) setPreview(result.candidate);
       if (action === 'record') setNeed('');

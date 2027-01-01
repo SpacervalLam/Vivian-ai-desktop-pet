@@ -39,7 +39,7 @@ fn reply_evidence(report: &ExecutionReport) -> serde_json::Value {
         let bounded = execution_evidence(result);
         let mut evidence = serde_json::from_str::<serde_json::Value>(&bounded)
             .unwrap_or_else(|_| json!({"excerpt":bounded}));
-        if matches!(result.tool_name.as_str(), "wallpaper_set" | "wallpaper_list") {
+        if matches!(result.tool_name.as_str(), "wallpaper_control" | "wallpaper_set" | "wallpaper_list") {
             // Preserve exact observations without turning call IDs and arguments
             // into the conversational frame. Technical references remain available
             // when the human actually requests them.
@@ -72,8 +72,10 @@ fn reply_evidence(report: &ExecutionReport) -> serde_json::Value {
     evidence
 }
 
+const MAX_OBSERVATION_IMAGES: usize = 2;
+
 fn append_observation_images(messages:&mut Vec<ChatMessage>,report:&ExecutionReport) {
-    for image in report.results.iter().rev().filter_map(ToolCallResult::image_message).take(6).collect::<Vec<_>>().into_iter().rev() {
+    for image in report.results.iter().rev().filter_map(ToolCallResult::image_message).take(MAX_OBSERVATION_IMAGES).collect::<Vec<_>>().into_iter().rev() {
         if !messages.iter().any(|message|message.content==image.content) {messages.push(image);}
     }
 }
@@ -94,11 +96,55 @@ fn result_reply_request(messages: Vec<ChatMessage>, report: &ExecutionReport) ->
     AIResponseGenerationRunnable::build_native_chat_request(crate::providers::base::TASK_DIALOGUE, messages, vec![])
 }
 
+/// Distinguish read-only actions on multi-action dispatchers whose `Tool::is_read_only()`
+/// must return `false` because they also support mutating actions.
+fn is_read_only_receipt(result: &ToolCallResult, is_read_only: &impl Fn(&str) -> bool) -> bool {
+    if is_read_only(&result.tool_name) {
+        return true;
+    }
+    let action = result.arguments.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    match result.tool_name.as_str() {
+        "wallpaper_control" => action == "list",
+        "media_control" => action == "now_playing",
+        "local_audio" => matches!(action, "search" | "status"),
+        "manage_todo" | "manage_scheduled" => matches!(action, "list" | "get"),
+        "computer_state" => matches!(action, "list" | "applications" | "observe" | "foreground_app" | "active_window" | "memory_usage"),
+        "edit_file" => action == "view",
+        _ => false,
+    }
+}
+
 /// A refused attempt or an unconfirmed side effect needs a factual boundary.
 /// Confirmed outcomes and ordinary reads do not wait on a second model.
 pub(crate) fn needs_observation_review(results: &[ToolCallResult], is_read_only: impl Fn(&str) -> bool) -> bool {
     results.iter().any(|result| result.error.as_deref() == Some("PermissionDenied")
-        || (!result.goal_completed && !is_read_only(&result.tool_name)))
+        || (!result.goal_completed && !is_read_only_receipt(result, &is_read_only)))
+}
+
+const MAX_ACTIVE_DESKTOP_SCREENSHOTS: usize = 2;
+
+fn is_desktop_image_message(msg: &ChatMessage) -> bool {
+    msg.role == "user"
+        && msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty())
+        && (msg.content.starts_with("[Tool computer_state ")
+            || msg.content.starts_with("[Tool computer_action ")
+            || msg.content.starts_with("[Tool computer_plan ")
+            || msg.content.starts_with("[Tool take_screenshot "))
+}
+
+/// Keep only the most recent `keep` desktop screenshot messages in active tool-loop
+/// history, dropping older pixel payloads to prevent context bloat / HTTP 413.
+fn cap_desktop_observation_images(messages: &mut [ChatMessage], keep: usize) {
+    let mut seen = 0usize;
+    for msg in messages.iter_mut().rev() {
+        if is_desktop_image_message(msg) {
+            seen += 1;
+            if seen > keep {
+                msg.images = None;
+                msg.content = "[Earlier desktop screenshot omitted to preserve context budget; refer to the latest observation.]".into();
+            }
+        }
+    }
 }
 
 fn result_reply_context(messages: &[ChatMessage]) -> serde_json::Value {
@@ -560,6 +606,7 @@ async fn execute_session(
                 step_completed:result.goal_completed, pending:pending_result(result) });
         }
         messages.extend(results.iter().filter_map(ToolCallResult::image_message));
+        cap_desktop_observation_images(&mut messages, MAX_ACTIVE_DESKTOP_SCREENSHOTS);
         if !guiding {
             let next_task = crate::providers::base::task_after_tools(
                 task_type, decision_task, results.iter().map(|result| result.tool_name.as_str()),
@@ -608,7 +655,7 @@ fn is_scoped_recall(params: &ReactParams) -> bool {
         && params.tools.iter().any(|tool| tool.name == "search_memory")
 }
 
-pub(super) async fn run_companion_tools(
+pub(crate) async fn run_companion_tools(
     router: &ModelRouter, manager: &ToolCallManager, emitter: &SharedStreamEmitter, params: ReactParams,
 ) -> VivianResult<(String, Vec<ToolCallResult>, usize, Option<f64>)> {
     let recall = is_scoped_recall(&params);
@@ -783,6 +830,41 @@ pub(crate) mod tests {
         assert!(!needs_observation_review(&[result.clone()], |_| false), "confirmed effects need one character call");
         result.goal_completed=false; result.success=false; result.error=Some("PermissionDenied".into());
         assert!(needs_observation_review(&[result], |_| true), "refusal must not be misrepresented or pressured");
+
+        // Read-only actions on multi-action dispatchers must not trigger unnecessary judge review.
+        for (tool, action) in [
+            ("wallpaper_control", "list"),
+            ("media_control", "now_playing"),
+            ("local_audio", "search"),
+            ("computer_state", "list"),
+        ] {
+            let read_receipt = ToolCallResult {
+                images: None,
+                success: true,
+                result: Some(json!({})),
+                tool_name: tool.into(),
+                arguments: json!({"action": action}),
+                tool_call_id: "read-1".into(),
+                error: None,
+                status: crate::tools::tool_call_manager::ToolCallStatus::Success,
+                requires_confirmation: false,
+                goal_completed: false,
+            };
+            assert!(!needs_observation_review(&[read_receipt], |_| false), "{tool}({action}) is read-only");
+        }
+        let unconfirmed_set = ToolCallResult {
+            images: None,
+            success: true,
+            result: Some(json!({})),
+            tool_name: "wallpaper_control".into(),
+            arguments: json!({"action": "set", "workshop_id": "1"}),
+            tool_call_id: "set-1".into(),
+            error: None,
+            status: crate::tools::tool_call_manager::ToolCallStatus::Success,
+            requires_confirmation: false,
+            goal_completed: false,
+        };
+        assert!(needs_observation_review(&[unconfirmed_set], |_| false), "unconfirmed wallpaper set still needs review");
     }
 
     #[test]
@@ -1220,5 +1302,59 @@ pub(crate) mod tests {
         swap_route_reasoning(&mut messages, &mut saved, "computer_use", "reasoning");
         assert_eq!(messages[0].reasoning.as_deref(), Some("REASONING_ROUTE_THOUGHT"));
         assert!(messages[1].reasoning.is_none());
+    }
+
+    #[test]
+    fn observation_images_keep_only_latest_two_in_order() {
+        let mut report = ExecutionReport::new();
+        let results: Vec<ToolCallResult> = (1..=4).map(|i| ToolCallResult {
+            tool_name: "take_screenshot".into(),
+            tool_call_id: format!("c{i}"),
+            arguments: json!({}),
+            success: true,
+            status: crate::tools::tool_call_manager::ToolCallStatus::Success,
+            requires_confirmation: false,
+            result: Some(json!({})),
+            error: None,
+            goal_completed: false,
+            images: Some(vec![crate::brain::coding_agent::CodingImage {
+                media_type: "image/png".into(),
+                data: format!("img{i}"),
+                name: None,
+            }]),
+        }).collect();
+        report.record(results);
+        let mut messages = Vec::new();
+        append_observation_images(&mut messages, &report);
+        assert_eq!(messages.len(), MAX_OBSERVATION_IMAGES);
+        assert!(messages[0].content.contains("call c3"));
+        assert!(messages[1].content.contains("call c4"));
+    }
+
+    #[test]
+    fn active_desktop_screenshot_cap_keeps_latest_two_and_preserves_user_images() {
+        let img = || vec![crate::types::response::MessageImage {
+            media_type: "image/jpeg".into(),
+            data: "AAAA".into(),
+            url: None,
+            detail: None,
+        }];
+        let mut messages = vec![
+            ChatMessage::user_with_images("User uploaded reference photo", img()),
+            ChatMessage::user_with_images("[Tool computer_state observed pixels, call c1] ...", img()),
+            ChatMessage::user_with_images("[Tool computer_plan observed pixels, call c2] ...", img()),
+            ChatMessage::user_with_images("[Tool computer_action observed pixels, call c3] ...", img()),
+            ChatMessage::user_with_images("[Tool computer_state observed pixels, call c4] ...", img()),
+        ];
+        cap_desktop_observation_images(&mut messages, 2);
+        // User uploaded image is untouched.
+        assert!(messages[0].images.as_ref().is_some_and(|v| v.len() == 1));
+        // Older desktop screenshots c1 and c2 are stripped.
+        assert!(messages[1].images.is_none());
+        assert!(messages[1].content.contains("Earlier desktop screenshot omitted"));
+        assert!(messages[2].images.is_none());
+        // Latest two desktop screenshots c3 and c4 are kept intact.
+        assert!(messages[3].images.as_ref().is_some_and(|v| v.len() == 1));
+        assert!(messages[4].images.as_ref().is_some_and(|v| v.len() == 1));
     }
 }

@@ -421,7 +421,14 @@ impl WindowFlags {
       // title bar; on transparent undecorated windows those caption pixels are never
       // repainted and stay visible afterwards.
       let (mut style, style_ex) = new.to_adjusted_window_styles();
-      style &= !WS_VISIBLE;
+      // Only defer WS_VISIBLE when transitioning from hidden to visible so
+      // SetWindowPos(SWP_FRAMECHANGED) recalculates the borderless frame before
+      // first paint. Stripping WS_VISIBLE on an already-visible window and
+      // re-showing it with SW_SHOW activates that window and steals keyboard
+      // focus whenever a style flag (such as IGNORE_CURSOR_EVENT) changes.
+      if !self.contains(WindowFlags::VISIBLE) {
+        style &= !WS_VISIBLE;
+      }
 
       unsafe {
         SendMessageW(
@@ -461,7 +468,10 @@ impl WindowFlags {
 
     // This has to stay after the frame recalculation above; showing the window first
     // is what leaves a painted title bar behind on transparent undecorated windows.
-    if new.contains(WindowFlags::VISIBLE) {
+    // Only invoke ShowWindow when transitioning from hidden to visible: calling
+    // SW_SHOW on an already-visible window activates it and steals focus from
+    // whichever window the user is typing in.
+    if !self.contains(WindowFlags::VISIBLE) && new.contains(WindowFlags::VISIBLE) {
       unsafe {
         let _ = ShowWindow(
           window,

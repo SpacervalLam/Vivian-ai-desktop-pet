@@ -216,12 +216,15 @@ fn main() {
   assert.match(walkCmd, /crate::dock::accept/);
   const lib = await readFile('src-tauri/src/lib.rs', 'utf8');
   assert.match(lib, /commands::window::set_dock_walk_position,/);
-  assert.match(lib, /dock_tools::set_app_handle/);
+  assert.match(lib, /dock_tools::set_dock_host/);
 
   // 3c. ③ 拆工具：动作与状态分离，三语齐上且语料写意图不写对白。
   const dockTool = await readFile('src-tauri/src/tools/builtin/dock_tools.rs', 'utf8');
   assert.match(dockTool, /"dock_to_edge"/);
-  assert.match(dockTool, /crate::commands::window::dock_to_edge\(&app, &context\.char_id\)/);
+  assert.match(dockTool, /host\.dock_to_edge\(&context\.char_id\)/);
+  assert.match(dockTool, /host\.has_pet_window\(&context\.char_id\)/);
+  assert.match(source, /impl crate::tools::builtin::dock_tools::DockHost for AppHandle/);
+  assert.match(source, /dock_to_edge\(self, character\)/);
   assert.match(dockTool, /crate::dock::can_dock\(&context\.char_id\)/);
   assert.match(dockTool, /pub fn can_show_dock_tool/);
   assert.match(dockTool, /should_defer\(&self\) -> bool \{\s*true/);

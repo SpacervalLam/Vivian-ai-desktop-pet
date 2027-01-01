@@ -104,13 +104,14 @@ export default function CharacterPackageSettings({ autoUpdate, onAutoUpdateChang
     const keepData = !deleteData;
     void run('uninstalling', async () => {
       try {
-        await invoke('uninstall_character_package', { id: target.id, keepData });
+        const removal = await invoke<{ warning?: string; cleanup_pending: boolean }>('uninstall_character_package', { id: target.id, keepData });
         setUpdates(list => list?.filter(update => update.id !== target.id));
         setSelected(ids => ids.filter(id => id !== target.id));
         setUninstallTarget(null);
         setDeleteData(false);
         await refresh();
-        setNotice(copy.uninstalledNotice(target.name, keepData));
+        if (!removal?.cleanup_pending) setNotice(copy.uninstalledNotice(target.name, keepData));
+        if (removal?.warning) setError(removal.warning);
       } catch (err) {
         setUninstallTarget(null);
         setDeleteData(false);
@@ -205,6 +206,17 @@ export default function CharacterPackageSettings({ autoUpdate, onAutoUpdateChang
     </div>
     <p className="character-pack-hint"><Info size={12} aria-hidden="true"/><span>{copy.hint}</span></p>
     {status?.errors?.map((error,i)=><p role="alert" key={i}>{error}</p>)}
+    {status?.pending_cleanup?.map(({ id, ticket, error: reason }) => (
+      <div role="alert" key={ticket}>
+        <p>{copy.cleanupPending(id)} {reason}</p>
+        <button type="button" disabled={!!busy} onClick={() => void run('uninstalling', async () => {
+          try {
+            await invoke('retry_character_cleanup', { id, ticket });
+            setNotice(copy.uninstalledNotice(id, false));
+          } finally { await refresh(); }
+        })}>{copy.retryCleanup}</button>
+      </div>
+    ))}
     {notice && <p role="status"><Check size={13} aria-hidden="true"/><span>{notice}</span></p>}
     {updates?.length === 0 && !batch && !notice && <p role="status">{copy.noUpdates}</p>}
     {error && <p role="alert">{error}</p>}

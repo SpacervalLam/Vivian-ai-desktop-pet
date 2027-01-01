@@ -3754,6 +3754,7 @@ dependencies = [
  "chrono",
  "once_cell",
  "parking_lot",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "tauri",

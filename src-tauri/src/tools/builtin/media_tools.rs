@@ -24,7 +24,7 @@ pub(crate) fn effective_media_action(args: &Value) -> String {
 /// No file opening, search, or change to the system volume.
 pub(crate) fn routine_media_action(input: &Value) -> bool {
     matches!(effective_media_action(input).as_str(),
-        "now_playing" | "pause" | "resume" | "play_pause" | "next_track" | "previous_track")
+        "now_playing" | "pause" | "resume" | "stop" | "play_pause" | "next_track" | "previous_track")
 }
 
 /// 将 action 字符串映射到 (VK 码, 标签)

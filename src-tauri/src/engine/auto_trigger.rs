@@ -443,8 +443,8 @@ mod tests {
 
     #[test]
     fn sleep_idle_trigger_keeps_state_animation_name() {
-        let mf = crate::engine::manifest::ModelManifest::load_from_dir(std::path::Path::new("Vivian"))
-            .expect("Vivian motion vocabulary");
+        let mf = crate::engine::manifest::ModelManifest::from_chibi_vocab_for_test("custom-pet")
+            .expect("chibi motion vocabulary");
         let manifest = ResourceManifest::from_manifest(mf);
         let trigger = manifest.get_idle_trigger("idle_asleep").expect("sleep idle trigger");
         assert_eq!(trigger.0, "");

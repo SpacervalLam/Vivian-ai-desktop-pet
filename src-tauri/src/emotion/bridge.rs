@@ -454,15 +454,15 @@ impl EmotionBridge {
         // 容量控制：超过上限时清理过期项
         if cache.len() >= CACHE_MAX_ENTRIES {
             cache.retain(|_, entry| entry.timestamp.elapsed() < CACHE_TTL);
-            // 如果清理后仍超限，移除最早的一半
+            // 如果清理后仍超限，按时间戳升序移除最早的一半
             if cache.len() >= CACHE_MAX_ENTRIES {
-                let to_remove: Vec<String> = cache
+                let remove_count = (cache.len() / 2).max(1);
+                let mut entries: Vec<(String, Instant)> = cache
                     .iter()
-                    .min_by_key(|(_, e)| e.timestamp)
-                    .map(|(k, _)| k.clone())
-                    .into_iter()
+                    .map(|(k, e)| (k.clone(), e.timestamp))
                     .collect();
-                for k in to_remove {
+                entries.sort_by_key(|(_, ts)| *ts);
+                for (k, _) in entries.into_iter().take(remove_count) {
                     cache.remove(&k);
                 }
             }

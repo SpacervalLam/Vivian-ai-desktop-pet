@@ -58,9 +58,9 @@ impl IcebreakerGenerator {
         let elapsed = super::format_elapsed_lang(ctx.idle_seconds, lang);
         let level = level.as_str();
         let (scene, instruction) = match lang {
-            "en" => (format!("The user has been away for {elapsed} ({level} level)."), "If a greeting fits, share one brief, ordinary thought. Use memory only for a specific thread that still matters. A long absence alone does not call for a reunion. Otherwise choose DONT_NOTIFY."),
-            "ja" => (format!("ユーザーは{elapsed}離れていました（{level}）。"), "挨拶が自然なら短い一言だけ伝えてください。記憶は今も関係のある具体的な話題に使い、時間が空いたことだけで再会を演出せず、適切な話題がなければ DONT_NOTIFY を選んでください。"),
-            _ => (format!("用户已离开 {elapsed}（{level} 级别）。"), "适合打招呼时说一句简短、平常的话。记忆只用于具体且仍相关的话题。时间间隔用来校准语气。没有自然切口时选择 DONT_NOTIFY。"),
+            "en" => (format!("No keyboard or pointer activity for {elapsed} ({level}). The user may still be here."), "If a greeting fits, share one brief, ordinary thought. Use memory only for a specific thread that still matters. A long absence alone does not call for a reunion. Otherwise choose DONT_NOTIFY."),
+            "ja" => (format!("入力が{elapsed}途切れています（{level}）。離席したとは限りません。"), "挨拶が自然なら短い一言だけ伝えてください。記憶は今も関係のある具体的な話題に使い、時間が空いたことだけで再会を演出せず、適切な話題がなければ DONT_NOTIFY を選んでください。"),
+            _ => (format!("键鼠暂停活动约 {elapsed}（{level} 级别），用户可能仍在屏幕前。不要假设对方刚回来。"), "适合打招呼时说一句简短、平常的话。记忆只用于具体且仍相关的话题。时间间隔用来校准语气。没有自然切口时选择 DONT_NOTIFY。"),
         };
         Some((scene, String::new(), instruction.into()))
     }

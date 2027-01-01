@@ -301,7 +301,36 @@ pub fn confirmation_info(tool_name: &str, args: &serde_json::Value) -> (Confirma
             let after = if args["observe_after"].as_bool().unwrap_or(true) {
                 "，并在操作后观察窗口"
             } else { "" };
-            (ConfirmationRisk::High, format!("将在目标窗口（进程 {pid}）{action}{target}{after}"))
+            let bg = if args["background"].as_bool().unwrap_or(false) { "后台" } else { "" };
+            (ConfirmationRisk::High, format!("将在目标窗口（进程 {pid}）{bg}{action}{target}{after}"))
+        }
+        "computer_plan" => {
+            let pid = args["window"]["pid"].as_u64().map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+            let bg = if args["background"].as_bool().unwrap_or(false) { "后台" } else { "" };
+            let steps = args["steps"].as_array();
+            let count = steps.map_or(0, Vec::len);
+            let titles: Vec<String> = steps
+                .into_iter()
+                .flatten()
+                .take(4)
+                .filter_map(|s| s["title"].as_str())
+                .map(|t| {
+                    let clean: String = t.chars().filter(|c| !c.is_control()).take(24).collect();
+                    clean.trim().to_string()
+                })
+                .filter(|t| !t.is_empty())
+                .collect();
+            let preview = if titles.is_empty() {
+                String::new()
+            } else if count > titles.len() {
+                format!("：{} 等", titles.join(" → "))
+            } else {
+                format!("：{}", titles.join(" → "))
+            };
+            (
+                ConfirmationRisk::High,
+                format!("将在目标窗口（进程 {pid}）{bg}执行 {count} 步桌面计划{preview}"),
+            )
         }
         "write_file" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("?");
@@ -415,6 +444,14 @@ pub fn confirmation_info(tool_name: &str, args: &serde_json::Value) -> (Confirma
                 format!("将在后台标签页打开：{}", url),
             )
         }
+        "browser_visual" => {
+            let action = match args["action"].as_str() {
+                Some("drag") => format!("拖拽至 ({}, {})", args["end_x"], args["end_y"]),
+                Some("hover") => "悬停".to_owned(),
+                _ => "点击".to_owned(),
+            };
+            (ConfirmationRisk::Medium, format!("在内置浏览器标签 {} 的截图坐标 ({}, {}) {}", args["tab_id"], args["x"], args["y"], action))
+        }
         "browser_click" => {
             let index = args.get("index").map(|v| v.to_string()).unwrap_or_else(|| "?".into());
             (
@@ -501,6 +538,25 @@ mod tests {
         }));
         assert!(reason.contains("123") && reason.contains("输入文字") && reason.contains("#4"));
         assert!(!reason.contains("private"));
+    }
+
+    #[test]
+    fn computer_plan_confirmation_summarizes_steps_without_echoing_typed_text() {
+        let (risk, reason) = confirmation_info("computer_plan", &serde_json::json!({
+            "window": {"id": 10, "pid": 456},
+            "background": true,
+            "steps": [
+                {"kind": "set_value", "title": "填写搜索词", "element_index": 2, "label": "搜索", "text": "super-secret-query"},
+                {"kind": "click", "title": "点击搜索", "element_index": 3, "label": "Go"}
+            ]
+        }));
+        assert_eq!(risk, ConfirmationRisk::High);
+        assert!(reason.contains("456"));
+        assert!(reason.contains("后台"));
+        assert!(reason.contains("2 步"));
+        assert!(reason.contains("填写搜索词"));
+        assert!(reason.contains("点击搜索"));
+        assert!(!reason.contains("super-secret-query"));
     }
 
     #[test]

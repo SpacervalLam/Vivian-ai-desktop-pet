@@ -86,3 +86,15 @@ export function isMainLlmConfigured(config: ConfigObject): boolean {
     || endpoint.includes('127.0.0.1');
   return isLocalProvider && model.length > 0;
 }
+
+/** A rejected key must remain dirty and be submitted again on the next save. */
+export function acknowledgeConfig(
+  baseline: ConfigObject | null,
+  written: ConfigDiffEntry[],
+): ConfigObject {
+  const put = (parent: ConfigObject, [key, ...rest]: string[], value: ConfigValue): ConfigObject => {
+    const child = parent[key];
+    return { ...parent, [key]: rest.length ? put(isPlainObject(child) ? child : {}, rest, value) : value };
+  };
+  return written.reduce<ConfigObject>((next, entry) => put(next, entry.key.split('.'), entry.value), baseline ?? {});
+}

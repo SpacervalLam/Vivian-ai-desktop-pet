@@ -78,8 +78,7 @@ use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 use tracing::info;
 
-use crate::conversation::{CONVERSATION_MANAGER, ResponseMode};
-use crate::cross_character;
+use crate::brain::user_turn;
 use crate::memory::types::MemoryType;
 use crate::state::AppState;
 use crate::types::response::MessageImage;
@@ -92,6 +91,7 @@ use base64::Engine as _;
 /// 聊天请求
 #[derive(Deserialize)]
 pub struct ChatRequest {
+    pub stream_id: Option<String>,
     pub message: String,
     pub character_id: Option<String>,
     /// 消息渠道：direct / wechat（默认 wechat）
@@ -112,6 +112,7 @@ pub struct AsrRequest {
 /// 图片消息请求（base64 data URL）
 #[derive(Deserialize)]
 pub struct ImageChatRequest {
+    pub stream_id: Option<String>,
     /// 图片 data URL，形如 `data:image/png;base64,....`
     pub image_data: String,
     pub character_id: Option<String>,
@@ -791,22 +792,16 @@ async fn set_presence(
 async fn stop_generation(
     State(state): State<RemoteAppState>,
     Path(char_id): Path<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    state.app_state.set_generation_cancel(&char_id, true);
-    Ok(Json(serde_json::json!({ "stopped": true })))
+    let stopped = state.app_state.stop_generation(&char_id, params.get("stream_id").map(String::as_str));
+    Ok(Json(serde_json::json!({ "stopped": stopped })))
 }
 
 /// 发送消息（非流式，返回完整响应）
 ///
-/// 完整复刻 send_message_stream 的核心流程：
-/// - 会话生命周期（start_or_continue → update_after_round → 意图判断 close）
-/// - 在场状态唤醒（Rest/Offline → Online）
-/// - World Model 上下文抽取
-/// - 焦点租约（屏蔽其他角色主动打断）
-/// - Busy 状态延后处理
-/// - URL 知识抓取入库
-/// - 旁观记忆（direct 渠道）
-/// - 人格卡片轮次递增
+/// Spoken turns are dispatched to the desktop service. Text requests share
+/// admission and settlement, but return a single HTTP response.
 async fn chat_handler(
     State(state): State<RemoteAppState>,
     Json(req): Json<ChatRequest>,
@@ -843,23 +838,18 @@ async fn chat_handler(
     let channel_str = req.channel.clone();
     let message = req.message.clone();
 
-    // ── 渠道限制：direct 在 Offline 状态拒绝 ──
-    let current_presence = brain.presence.current();
-    let is_busy = current_presence == crate::presence::PresenceState::Busy;
-
-    if channel_str == "direct" && !current_presence.can_direct() {
-        let hint = match current_presence {
-            crate::presence::PresenceState::Offline => "对方不在，发微信留言",
-            _ => "对方不在场，发微信吧",
-        };
-        return Err((
-            StatusCode::FORBIDDEN,
-            format!("{}: {}", hint, current_presence.display_zh()),
-        ));
-    }
+    let is_busy = brain.presence.current() == crate::presence::PresenceState::Busy;
+    let queued_at = chrono::Local::now();
+    let stream_id = req.stream_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let generation = state.app_state.generations.queue(&char_id, &stream_id)
+        .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    let cancelled = || Ok(Json(serde_json::json!({
+        "cancelled": true, "character_id": &char_id, "stream_id": &stream_id,
+    })));
+    user_turn::cancel_close(&char_id);
 
     if let Some(app) = APP_HANDLE.get() {
-        crate::commands::chat::emit_channel_activity(app, &char_id, &channel_str);
+        crate::chat_delivery::emit_channel_activity(app, &char_id, &channel_str);
     }
 
     // ── Busy 状态下微信消息延后处理 ──
@@ -872,30 +862,33 @@ async fn chat_handler(
             if tokio::time::Instant::now() >= deadline {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            tokio::select! {
+                _ = generation.wait_cancelled() => return cancelled(),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+            }
         }
     }
 
     // ── 用户交互唤醒：从 Rest/Offline 回到 Online ──
     if let Some(event) = brain.presence.wake_on_user_interaction() {
+        brain.mind.executive.wake_from_rest(chrono::Utc::now().timestamp());
+        brain.psychology.set_resting(false);
         brain.proactive.signal_waking_up();
-        crate::commands::presence::record_presence_memory(&brain, &char_id, &event);
+        crate::presence_delivery::record_presence_memory(&brain, &char_id, &event);
     }
-
-    // ── 设置渠道 ──
 
     // ── 串行化 brain.think ──
     // 等待必须有上限：持锁方一旦卡死，无超时的 lock().await 会让 HTTP 请求永久挂起。
     let pending_input = state.app_state.session_coordinator.signal_user_input(&char_id);
-    let _foreground = state.app_state.session_coordinator.background_priority().enter();
     state.app_state.interrupt_companion_execution(&char_id);
     let _brain_lock = instance.think_lock.clone();
-    let _brain_guard = match tokio::time::timeout(
-        std::time::Duration::from_secs(REMOTE_THINK_LOCK_WAIT_SECS),
-        _brain_lock.lock(),
-    )
-    .await
-    {
+    let lock_result = tokio::select! {
+        _ = generation.wait_cancelled() => return cancelled(),
+        result = tokio::time::timeout(
+            std::time::Duration::from_secs(REMOTE_THINK_LOCK_WAIT_SECS), _brain_lock.lock(),
+        ) => result,
+    };
+    let _brain_guard = match lock_result {
         Ok(guard) => guard,
         Err(_) => {
             tracing::warn!(
@@ -909,215 +902,43 @@ async fn chat_handler(
             ));
         }
     };
-    state.app_state.reset_generation_cancel(&char_id);
+    state.app_state.ensure_current_character(&instance).map_err(err_status)?;
+    let Some(generation) = generation.start() else { return cancelled() };
     let channel_guard = state.app_state.session_coordinator.enter_channel(&brain.dialogue, &channel_str);
 
-    // ── 会话生命周期：获取或创建会话 ──
-    let conv = CONVERSATION_MANAGER
-        .start_or_continue("user", &char_id, &message)
-        .unwrap_or_else(|| {
-            CONVERSATION_MANAGER.force_new_session("user", &char_id, &message)
-        });
-    CONVERSATION_MANAGER.touch_user_message(&char_id);
-    let _session_guard = state.app_state.session_coordinator.enter_user_turn(&char_id, &conv.id, &brain.memory, &brain.dialogue);
+    let (conv, _session_guard) = user_turn::begin(&state.app_state, &brain, &char_id, &channel_str, &message);
     pending_input.admitted();
-    brain.presence.record_user_interaction();
 
     // ── World Model：抽取预期回归时间等 ──
     brain.world_state.ingest_dialogue(&message);
 
     // ── 焦点租约：think 期间屏蔽其他角色主动打断 ──
-    let _focus_lease = crate::commands::proactive::FocusLeaseGuard::acquire(&char_id);
+    let _focus_lease = crate::proactive::focus::FOCUS.acquire(&char_id);
 
-    // ── Busy 状态下 direct 渠道：注入忙碌被呼唤的语境 ──
-    let think_input = if is_busy && channel_str == "direct" {
-        format!("（你从忙碌状态下被用户呼唤）\n{}", message)
-    } else {
-        message.clone()
-    };
-
-    // 仅本次用户消息期间转发路由回退事件。
-    state.app_state.forward_route_fallback_events(true);
-
-    let result = brain.think(&think_input, false).await;
+    let route_scope = state.app_state.enter_route_fallback_scope(&char_id);
+    let submission = crate::brain::chat_chain::SubmittedMessage { queued_at, attachment: None };
+    let result = generation.scope(brain.think_submitted(&message, false, None, Some(submission))).await;
     drop(_focus_lease);
-
-    state.app_state.forward_route_fallback_events(false);
-
-    // ── 会话生命周期：think 完成后更新会话状态 + 意图判断 ──
-    {
-        let response_mode = result.as_ref().ok().map(|r| r.response_mode.clone()).unwrap_or_else(|| "speak".to_string());
-        let reply_text = result.as_ref().ok().map(|r| r.text.clone()).unwrap_or_default();
-        let mode = ResponseMode::from_str(&response_mode);
-        let _ = CONVERSATION_MANAGER.update_after_round(
-            &conv.id,
-            mode,
-            if mode.needs_speech() { Some(&reply_text) } else { None },
-            &message,
-        );
-
-        // 意图判断
-        let history: Vec<String> = brain.dialogue.get_history().iter().map(|m| m.content.clone()).collect();
-        let judge = crate::dialogue::intent_judge::IntentJudge::new(
-            state.app_state.model_router.read().as_ref().map(|r| std::sync::Arc::new(r.clone())),
-        );
-        let user_close = judge.judge_close_reason(&message, &history).await;
-        let agent_close = if user_close.is_none() {
-            judge.judge_close_reason(&reply_text, &history).await
-        } else {
-            None
-        };
-        if let Some(reason) = user_close.or(agent_close) {
-            let closed_conv = CONVERSATION_MANAGER.close_with_reason(&conv.id, reason);
-            // Episode 封包
-            if let Some(closed) = closed_conv {
-                let memory_ids = CONVERSATION_MANAGER.get_session_memory_ids(&closed.id);
-                if !memory_ids.is_empty() || closed.rounds > 0 {
-                    if let Some(ep_store) = brain.memory.episode_store() {
-                        let timestamps = vec![closed.created_at, closed.last_active_at];
-                        let importances = vec![0.5];
-                        let topic = if closed.topic.is_empty()
-                            || closed.topic == "(无话题)"
-                            || closed.topic == crate::conversation::manager::TOPIC_PENDING
-                        {
-                            None
-                        } else {
-                            Some(closed.topic.clone())
-                        };
-                        ep_store.seal_episode(memory_ids, &timestamps, &importances, topic, None, &[]);
-                    }
-                }
-                brain.mind.clear_working_memory();
-            }
-            // 用户说"去忙了" → 角色也跟着去做自己的事
-            if matches!(
-                reason,
-                crate::conversation::CloseReason::Interrupted | crate::conversation::CloseReason::GoodBye
-            ) {
-                let _ = brain.presence.transition(
-                    crate::presence::PresenceState::Busy,
-                    crate::presence::PresenceChangeReason::UserLeft,
-                );
-            }
-        }
-    }
-
-    // 清理流式回调 + 重置渠道
-    brain.set_stream_emitter(None);
+    drop(route_scope);
+    user_turn::finish_conversation_round(&state.app_state, &brain, instance.think_lock.clone(),
+        &char_id, &conv.id, &message, &result);
     drop(channel_guard);
     drop(_session_guard);
-    let was_cancelled = state.app_state.is_generation_cancelled(&char_id);
+    let was_cancelled = generation.finish();
     drop(_brain_guard);
-
-    // 检查取消
-    if was_cancelled {
-        return Err((StatusCode::OK, "已取消".to_string()));
-    }
+    if was_cancelled { return cancelled(); }
 
     let response = result.map_err(err_status)?;
 
     // 递增人格卡片轮次计数器
     brain.persona.tick_card_turn();
 
-    // ── URL 知识抓取入库（fire-and-forget）──
-    {
-        let memory = brain.memory.clone();
-        let msg_for_kb = message.clone();
-        tokio::spawn(async move {
-            if let Some(url) = crate::network::url_fetcher::extract_first_url(&msg_for_kb) {
-                tracing::info!("[Remote] 检测到用户分享链接，开始抓取: {}", url);
-                match crate::network::url_fetcher::fetch_page(&url).await {
-                    Ok(page) => {
-                        let tags = vec!["user_link".to_string()];
-                        if let Err(e) = memory
-                            .add_knowledge_document(&page.title, &page.text, tags, "user_link", Some(-1))
-                            .await
-                        {
-                            tracing::warn!("[Remote] 链接入库失败: {}", e);
-                        }
-                    }
-                    Err(e) => tracing::warn!("[Remote] 抓取链接 {} 失败: {}", url, e),
-                }
-            }
-        });
-    }
-
-    // ── 旁观记忆（direct 渠道，fire-and-forget）──
-    if channel_str == "direct" {
-        let speaker_id = char_id.clone();
-        let user_msg = message.trim().to_string();
-        let agent_reply = response.text.trim().to_string();
-        let channel_clone = channel_str.clone();
-        let base_importance = response.importance_user.max(response.importance_ai);
-        let observer_importance = (base_importance * 0.6).clamp(0.05, 0.85);
-
-        let observers: Vec<_> = {
-            let chars = state.app_state.characters.read();
-            chars
-                .iter()
-                .filter(|(id, _)| *id != &speaker_id)
-                .filter(|(_, inst)| *inst.online.read())
-                .map(|(id, inst)| {
-                    (
-                        id.clone(),
-                        inst.brain.memory.clone(),
-                        inst.name.clone(),
-                    )
-                })
-                .collect()
-        };
-
-        if !observers.is_empty() {
-            tokio::spawn(async move {
-                for (other_id, observer_memory, _observer_name) in observers {
-                    let user_prefix = cross_character::build_speaker_prefix("user", &speaker_id, &other_id);
-                    let user_observation = format!("{} {}", user_prefix, user_msg);
-                    let user_meta = serde_json::json!({
-                        "channel": channel_clone,
-                        "speaker": "user",
-                        "listener": speaker_id,
-                        "perspective": "observer",
-                        "knowledge_source": "observed",
-                        "observer_id": other_id,
-                    });
-                    let _ = observer_memory
-                        .add_memory_with_metadata(
-                            &user_observation,
-                            MemoryType::CasualConversation,
-                            observer_importance,
-                            vec!["dialogue".to_string(), "observer".to_string(), "overheard".to_string()],
-                            user_meta,
-                        )
-                        .await;
-
-                    let agent_prefix = cross_character::build_speaker_prefix(&speaker_id, "user", &other_id);
-                    let agent_observation = format!("{} {}", agent_prefix, agent_reply);
-                    let agent_meta = serde_json::json!({
-                        "channel": channel_clone,
-                        "speaker": speaker_id,
-                        "listener": "user",
-                        "perspective": "observer",
-                        "knowledge_source": "observed",
-                        "observer_id": other_id,
-                    });
-                    let _ = observer_memory
-                        .add_memory_with_metadata(
-                            &agent_observation,
-                            MemoryType::CasualConversation,
-                            observer_importance,
-                            vec!["dialogue".to_string(), "observer".to_string(), "overheard".to_string()],
-                            agent_meta,
-                        )
-                        .await;
-                }
-            });
-        }
-    }
+    user_turn::ingest_user_content(&brain, &message, None);
 
     // 语音回复：与桌面同一路径合成音频 —— 手机端据此渲染语音气泡，并把音频回写到
     // 该轮 assistant 消息的 metadata，下次拉历史时气泡仍然可播。
     let (voice_audio_path, voice_duration) = if response.voice_message {
-        crate::commands::chat::synthesize_voice_message(&brain, &response.text, &char_id, false).await
+        crate::commands::chat::synthesize_voice_message(&brain, &response.text, &char_id, false, response.assistant_entry.as_ref()).await
     } else {
         (None, None)
     };
@@ -1224,7 +1045,7 @@ async fn image_chat_handler(
         let raw = base64::engine::general_purpose::STANDARD
             .decode(image_data.trim())
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("base64 解码失败: {e}")))?;
-        let mime = crate::commands::config::detect_image_mime(&raw).to_string();
+        let mime = crate::utils::image_mime::detect_image_mime(&raw).to_string();
         drop(raw);
         (mime, image_data.trim().to_string())
     };
@@ -1260,7 +1081,7 @@ async fn image_chat_handler(
     let image_detail = state.app_state.config.read().get_typed::<String>("ai.image_detail", "auto".into());
     let image = MessageImage { media_type: mime, data: b64, url: None, detail: Some(image_detail) };
     let result = crate::commands::chat::respond_to_image(&state.app_state, app, &char_id, &channel_str,
-        image, "📷 [图片]", Some(&rel_path), "remote_image").await.map_err(err_status)?;
+        image, "📷 [图片]", Some(&rel_path), "remote_image", req.stream_id).await.map_err(err_status)?;
     let description = result.description;
     let reply = result.reply;
 
@@ -2015,7 +1836,7 @@ async fn get_user_image(Path(path): Path<String>) -> Response {
     }
     match std::fs::read(&file) {
         Ok(bytes) => {
-            let mime = crate::commands::config::detect_image_mime(&bytes);
+            let mime = crate::utils::image_mime::detect_image_mime(&bytes);
             Response::builder()
                 .header("Content-Type", mime)
                 .header("Cache-Control", "no-cache")
@@ -2037,7 +1858,7 @@ async fn get_user_image(Path(path): Path<String>) -> Response {
 async fn list_work_sessions(
     State(state): State<RemoteAppState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    use crate::commands::coding_agent::CODING_AGENT;
+    use crate::brain::coding_agent::CODING_AGENT;
     let mut sessions = CODING_AGENT.list_sessions();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     let arr: Vec<serde_json::Value> = sessions
@@ -2114,7 +1935,7 @@ struct WorkUpdateQuery { cursor: Option<String> }
 async fn get_work_session(State(state): State<RemoteAppState>, Path(id): Path<String>, Query(query): Query<WorkUpdateQuery>)
     -> Result<Json<crate::brain::work_session_view::Update<serde_json::Value>>, (StatusCode, String)> {
     let confirmation = state.app_state.tool_system.confirmation.clone();
-    tokio::task::spawn_blocking(move || crate::commands::coding_agent::CODING_AGENT.session_update(
+    tokio::task::spawn_blocking(move || crate::brain::coding_agent::CODING_AGENT.session_update(
         &id, query.cursor.as_deref(), Some(100), &confirmation, |m| serde_json::json!({
             "role":m.role,"content":m.content,"tool_name":m.tool_name,
             "tool_arguments":compact_tool_arguments(&m.tool_arguments),"tool_call_id":m.tool_call_id,
@@ -2129,7 +1950,7 @@ fn require_work_share(session: &str, headers: &HeaderMap) -> Result<(), (StatusC
     if !crate::brain::work_artifacts::valid_share_code(session, code) {
         return Err((StatusCode::UNAUTHORIZED, "请填写桌面工作台提供的本会话下载码".into()));
     }
-    if !crate::commands::coding_agent::CODING_AGENT.has_session(session) {
+    if !crate::brain::coding_agent::CODING_AGENT.has_session(session) {
         return Err((StatusCode::NOT_FOUND, "会话不存在".into()));
     }
     Ok(())
@@ -2151,7 +1972,7 @@ async fn work_harness_remote_download_requires_the_session_code_and_returns_the_
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("deliverable.txt");
     std::fs::write(&source, b"delivered version").unwrap();
-    let sid = crate::commands::coding_agent::CODING_AGENT.create_session("remote-fixture", dir.path().to_str().unwrap(), "standard").session_id;
+    let sid = crate::brain::coding_agent::CODING_AGENT.create_session("remote-fixture", dir.path().to_str().unwrap(), "standard").session_id;
     let artifact = crate::brain::work_artifacts::capture(&sid, &[dir.path().to_string_lossy().into_owned()], &source, "", 100).unwrap();
     std::fs::write(&source, b"changed afterward").unwrap();
     let router = Router::new().route("/work/:session/artifacts/:artifact", get(get_work_artifact));
@@ -2168,7 +1989,7 @@ async fn work_harness_remote_download_requires_the_session_code_and_returns_the_
     assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
     assert_eq!(&response.bytes().await.unwrap()[..], b"delivered version");
     server.abort();
-    crate::commands::coding_agent::CODING_AGENT.delete_session(&sid);
+    crate::brain::coding_agent::CODING_AGENT.delete_session(&sid);
 }
 
 /// 向工作会话发送消息（手机端驱动工作智能体）。
@@ -2190,7 +2011,7 @@ async fn create_work_session(
     State(state): State<RemoteAppState>,
     Json(req): Json<NewWorkSessionRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    use crate::commands::coding_agent::create_work_session as create_session;
+    use crate::brain::work_sessions::create_work_session as create_session;
     state.app_state.get_character(Some(&req.character_id)).map_err(err_status)?;
     let config = state.app_state.config.read().get_all();
     let directory = crate::utils::workspace::resolve_workspace(
@@ -2209,21 +2030,30 @@ async fn create_work_session(
 async fn stop_work_session(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    use crate::commands::coding_agent::CODING_AGENT;
+    use crate::brain::coding_agent::CODING_AGENT;
     if !CODING_AGENT.has_session(&id) {
         return Err((StatusCode::NOT_FOUND, "会话不存在".into()));
     }
+    let supervisor = crate::brain::work_supervisor::global();
+    supervisor.observe_manual_user_activity(&id);
+    supervisor.set_status(
+        &id,
+        crate::brain::work_supervisor::WatchStatus::Stopped,
+        Some("canceled_by_user_mobile".into()),
+        None,
+    );
     let canceled = CODING_AGENT.cancel(&id);
     Ok(Json(serde_json::json!({ "canceled": canceled })))
 }
 
 async fn resume_work_session(State(state): State<RemoteAppState>, Path(id): Path<String>)
     -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    crate::brain::work_supervisor::global().observe_manual_user_activity(&id);
     let app = APP_HANDLE.get().cloned().ok_or((StatusCode::SERVICE_UNAVAILABLE, "工作台尚未初始化".into()))?;
     let router = state.app_state.model_router.read().clone()
         .ok_or((StatusCode::SERVICE_UNAVAILABLE, "模型路由未初始化".into()))?;
     let max_rounds = state.app_state.config.read().get_all().tools.max_coding_rounds as usize;
-    crate::commands::coding_agent::CODING_AGENT.resume(app, id, router, state.app_state.tool_system.clone(), max_rounds)
+    crate::brain::coding_agent::CODING_AGENT.resume(app, id, router, state.app_state.tool_system.clone(), max_rounds)
         .map_err(|error| (StatusCode::CONFLICT, error))?;
     Ok(Json(serde_json::json!({"resumed": true})))
 }
@@ -2243,8 +2073,9 @@ async fn answer_work_question(
     if !registry.owns_question(&id, req.question_id) {
         return Err((StatusCode::CONFLICT, "这个问题已失效，请刷新会话".into()));
     }
+    crate::brain::work_supervisor::global().observe_manual_user_activity(&id);
     let app = APP_HANDLE.get().cloned().ok_or((StatusCode::SERVICE_UNAVAILABLE, "工作台尚未初始化".into()))?;
-    crate::commands::coding_agent::respond_work_question(app, &state.app_state, req.question_id, req.answer)
+    crate::brain::work_sessions::respond_work_question(app, &state.app_state, req.question_id, req.answer)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(serde_json::json!({ "answered": true })))
 }
@@ -2278,7 +2109,7 @@ async fn send_work_message(
     Path(id): Path<String>,
     Json(req): Json<WorkMessageRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    use crate::commands::coding_agent::CODING_AGENT;
+    use crate::brain::coding_agent::CODING_AGENT;
     if req.message.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "消息不能为空".into()));
     }
@@ -2294,6 +2125,7 @@ async fn send_work_message(
     let tool_system = state.app_state.tool_system.clone();
     // 单轮 LLM↔工具 循环预算（与设置-工具-编程智能体最大轮次一致）
     let max_rounds = state.app_state.config.read().get_all().tools.max_coding_rounds as usize;
+    crate::brain::work_supervisor::global().observe_manual_user_activity(&id);
     match CODING_AGENT.send_message(app, id.clone(), router, tool_system, req.message, Vec::new(), Vec::new(), max_rounds, false, false) {
         Ok(()) => Ok(Json(serde_json::json!({ "session_id": id, "sent": true }))),
         Err(e) => Err((StatusCode::CONFLICT, e)),

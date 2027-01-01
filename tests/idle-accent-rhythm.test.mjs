@@ -37,5 +37,11 @@ try{
  const cancelled=decoded.load('right-turn');await Promise.resolve();decoded.clear();
  assert.equal(await cancelled,false);decodes.shift()();await Promise.resolve();
  assert.equal(decoded.isReady('right-turn'),false,'a late decode cannot revive a cancelled sheet');
+ const evicted=decoded.load('pending');await Promise.resolve();decoded.clear(true);
+ assert.equal(await evicted,false);
+ const retried=decoded.load('pending');await Promise.resolve();
+ assert.equal(decodes.length,2,'cache eviction does not blacklist the asset');
+ decodes.shift()();await Promise.resolve();assert.equal(decoded.isReady('pending'),false);
+ decodes.shift()();assert.equal(await retried,true);
 }finally{if(prior===undefined)delete globalThis.Image;else globalThis.Image=prior;}
 console.log('Idle rhythm cooldown, quiet-time grace, jitter and pinned-frame cache passed.');

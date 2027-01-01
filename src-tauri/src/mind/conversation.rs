@@ -1,9 +1,9 @@
 //! Conversation opportunities belong to meanings and observed changes, not clock slots.
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ConversationIntent { #[default] Silent, Greet, FollowUp, Share, AskUser, AskPeer, SharePeer }
+pub enum ConversationIntent { #[default] Silent, Greet, FollowUp, OfferHelp, Share, AskUser, AskPeer, SharePeer }
 impl ConversationIntent {
     pub fn is_peer(self) -> bool { matches!(self, Self::AskPeer | Self::SharePeer) }
 }
@@ -87,6 +87,30 @@ pub struct ConversationOpportunity {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationEvent { pub id: String, pub kind: String, pub fact: String, pub at: f64 }
+
+/// A change of scene is an opening only while it still makes sense to react to
+/// it. A saved question, a personal interest or a work receipt has its own
+/// lifecycle and must not expire just because the user stayed busy.
+pub(crate) const RETURN_WINDOW_SECS: f64 = 120.0;
+pub(crate) const APP_CHANGE_SECS: f64 = 60.0;
+pub(crate) const OBSERVATION_SECS: f64 = 120.0;
+pub(crate) const HELP_CONTEXT_SECS: f64 = 1800.0;
+pub(crate) const HELP_DRAFT_SECS: f64 = 300.0;
+
+impl ConversationEvent {
+    pub(crate) fn is_current(&self, now: f64) -> bool {
+        let age = now - self.at;
+        let limit = match self.kind.as_str() {
+            "user_returned" => RETURN_WINDOW_SECS,
+            "window_changed" => APP_CHANGE_SECS,
+            "music_changed" | "environment_stimulus" => OBSERVATION_SECS,
+            "sunrise_sunset" => 300.0,
+            _ => f64::INFINITY,
+        };
+        age.is_finite() && (0.0..=limit).contains(&age)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConversationScene {
     pub user_present: bool,
@@ -102,9 +126,22 @@ impl ThoughtSynthesisOutput {
         if (!user_present && !self.conversation_intent.is_peer()) || !now.is_finite() || self.conversation_intent == ConversationIntent::Silent
             || self.conversation_topic.trim().is_empty() || self.conversation_reason.trim().is_empty()
             || normalize(&self.conversation_key).is_empty() { return None; }
-        let event = events.iter().find(|event| event.id == self.conversation_event_id && event.at <= now);
+        let event = events.iter().find(|event| event.id == self.conversation_event_id && event.is_current(now));
         if !self.conversation_event_id.is_empty() && event.is_none() { return None; }
         let evidence = self.conversation_evidence.trim();
+        if self.conversation_intent == ConversationIntent::OfferHelp {
+            // Only a recent, specific user statement can ground an offer. A
+            // newer turn can correct the problem, decline help or close it.
+            let &(latest, at) = user_quotes.iter().max_by_key(|(_, at)| *at)?;
+            if self.conversation_source != ConversationSource::UserMessage
+                || !self.conversation_event_id.is_empty()
+                || normalize(evidence).chars().count() < 4
+                || !(0.0..=HELP_CONTEXT_SECS).contains(&(now - at as f64))
+                || !latest.contains(evidence)
+            {
+                return None;
+            }
+        }
         if self.conversation_intent == ConversationIntent::AskUser && self.conversation_source != ConversationSource::ThoughtThread { return None; }
         if self.conversation_intent.is_peer() && self.conversation_source != ConversationSource::ThoughtThread { return None; }
         let grounded = match self.conversation_source {
@@ -134,9 +171,30 @@ fn normalize(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 fn same_meaning(a: &ConversationOpportunity, b: &ConversationOpportunity) -> bool {
-    a.intent.is_peer() == b.intent.is_peer()
-        && normalize(&a.meaning_key) == normalize(&b.meaning_key) && a.source == b.source
-        && normalize(&a.evidence) == normalize(&b.evidence) && a.event_id == b.event_id
+    if a.intent.is_peer() != b.intent.is_peer() || a.event_id != b.event_id {
+        return false;
+    }
+    // One physical change gets one reaction, even if the next synthesis uses
+    // another name or quotes a different part of the same observation.
+    if matches!(a.event_id.split_once(':').map(|(kind, _)| kind),
+        Some("user_returned" | "music_changed" | "window_changed" | "festival" | "sunrise_sunset"))
+    {
+        return true;
+    }
+    if a.source != b.source { return false; }
+    if a.source == ConversationSource::None && a.intent == ConversationIntent::Greet
+        && b.intent == ConversationIntent::Greet {
+        return true;
+    }
+    let left = normalize(&a.evidence);
+    let right = normalize(&b.evidence);
+    let same_quote = a.source == ConversationSource::UserMessage
+        && left.chars().count().min(right.chars().count()) >= 4
+        && (left.contains(&right) || right.contains(&left));
+    if same_quote && (a.intent == ConversationIntent::OfferHelp || b.intent == ConversationIntent::OfferHelp) {
+        return true;
+    }
+    normalize(&a.meaning_key) == normalize(&b.meaning_key) && (left == right || same_quote)
 }
 #[derive(Debug, Default)]
 pub struct ConversationOpportunities {
@@ -148,6 +206,8 @@ pub struct ConversationOpportunities {
     scene: Option<ConversationScene>,
     events: Vec<ConversationEvent>,
     event_sequence: u64,
+    pause_armed: bool,
+    last_pause_turn: Option<f64>,
 }
 impl ConversationOpportunities {
     pub fn apply_synthesis(&mut self, output: &ThoughtSynthesisOutput,
@@ -160,6 +220,29 @@ impl ConversationOpportunities {
         changed
     }
     pub fn replace(&mut self, proposal: Option<ConversationOpportunity>) { self.pending = proposal; }
+    /// A real activity → pause edge can invite one review of a recent user turn.
+    /// It contributes no new evidence and never authorizes a greeting by itself.
+    pub(crate) fn review_after_pause(&mut self, idle: f64, threshold: f64,
+        latest_turn: Option<f64>, now: f64) -> bool {
+        if !idle.is_finite() || idle < 0.0 || threshold <= 0.0 {
+            self.pause_armed = false;
+            return false;
+        }
+        if idle < threshold {
+            self.pause_armed = true;
+            return false;
+        }
+        if !std::mem::take(&mut self.pause_armed) { return false; }
+        let Some(turn) = latest_turn else { return false; };
+        if !(0.0..=HELP_CONTEXT_SECS).contains(&(now - turn))
+            || self.last_pause_turn.is_some_and(|previous| turn <= previous)
+        {
+            return false;
+        }
+        self.last_pause_turn = Some(turn);
+        self.fresh(now).is_none() && !self.threads.continuation.has_pending()
+    }
+
     /// Polling an unchanged scene does nothing. Edges request thought synthesis once.
     pub(crate) fn needs_immediate_review(&self, scene: &ConversationScene) -> bool {
         self.scene.as_ref().is_none_or(|prev| prev.user_present != scene.user_present
@@ -206,6 +289,9 @@ impl ConversationOpportunities {
         true
     }
     pub fn events(&self) -> &[ConversationEvent] { &self.events }
+    pub(crate) fn event_is_current(&self, id: &str, drafted_at: f64, now: f64) -> bool {
+        self.events.iter().any(|event| event.id == id && event.at <= drafted_at && event.is_current(now))
+    }
     /// Stable host receipts share the existing opportunity lifecycle. Pausing withdraws them.
     pub fn replace_committed_event(&mut self, kind: &str, event: Option<ConversationEvent>) -> bool {
         if self.events.iter().any(|old|old.kind==kind && event.as_ref().is_some_and(|new|new.id==old.id)) { return false; }
@@ -221,13 +307,15 @@ impl ConversationOpportunities {
         self.events.push(event);
         if self.events.len() > 8 { self.events.remove(0); }
     }
-    /// Deferral keeps the proposal. Context changes or handling retire it; its age is
-    /// supplied to the final generator so an awkward delayed remark can be declined.
+    /// Deferral keeps durable proposals. Recheck transient observations against
+    /// their original time, even if synthesis or playback was delayed.
     pub fn fresh(&self, now: f64) -> Option<ConversationOpportunity> {
         let proposal = self.pending.as_ref()?;
         if !now.is_finite() || now < proposal.generated_at || normalize(&proposal.meaning_key).is_empty()
+            || (proposal.intent == ConversationIntent::OfferHelp && now - proposal.generated_at > HELP_DRAFT_SECS)
             || (proposal.source == ConversationSource::ThoughtThread && !self.threads.permits(&proposal.event_id, proposal.intent, now as i64))
-            || (proposal.source != ConversationSource::ThoughtThread && !proposal.event_id.is_empty() && !self.events.iter().any(|event| event.id == proposal.event_id))
+            || (proposal.source != ConversationSource::ThoughtThread && !proposal.event_id.is_empty()
+                && !self.event_is_current(&proposal.event_id, proposal.generated_at, now))
             || self.spoken.iter().chain(&self.attempted).any(|previous| same_meaning(previous, proposal))
             || self.prepared.iter().any(|(previous, _)| same_meaning(previous, proposal)) { return None; }
         Some(proposal.clone())
@@ -326,6 +414,8 @@ mod tests {
         let mut state=ConversationOpportunities::default();state.replace(Some(greeting()));
         let proposal=state.take(1001.0).unwrap();state.replace(Some(proposal.clone()));
         assert!(state.fresh(1002.0).is_none());assert!(state.fresh(100000.0).is_none());
+        state.replace(Some(ConversationOpportunity { meaning_key: "say_hi_another_way".into(), ..proposal.clone() }));
+        assert!(state.fresh(100001.0).is_none());
         state.record_prepared(proposal,"嗨",1002.0);state.record_delivered("嗨",1003.0);
         assert_eq!(state.recent_topics(100000.0),vec!["问候"]);
     }
@@ -352,6 +442,90 @@ mod tests {
         assert!(state.observe_scene(scene(true,Some("Song B")),100001.0));assert_eq!(state.events().len(),1);
         assert!(!state.observe_scene(scene(true,Some("Song B")),100002.0));
     }
+    #[test]
+    fn a_delayed_return_cannot_be_revived_by_synthesis_or_renaming() {
+        let mut state = ConversationOpportunities::default();
+        state.observe_scene(scene(false, None), 1000.0);
+        state.observe_scene(scene(true, None), 1001.0);
+        let mut reply = output("greet", "scene_event", "回到桌面");
+        reply.conversation_event_id = state.events()[0].id.clone();
+        let proposal = reply.validated_opportunity(&[], &[], state.events(), true, 1005.0).unwrap();
+        state.replace(Some(proposal.clone()));
+        let claimed = state.take(1010.0).unwrap();
+        state.replace(Some(ConversationOpportunity {
+            meaning_key: "welcome_home_again".into(),
+            evidence: "用户刚从离开状态".into(),
+            ..proposal
+        }));
+        assert!(state.fresh(1012.0).is_none());
+        state.restore_after_failure(claimed);
+        assert!(state.fresh(1013.0).is_some());
+        assert!(state.fresh(1121.0).is_some());
+        assert!(state.fresh(1122.0).is_none());
+        assert!(reply.validated_opportunity(&[], &[], state.events(), true, 1122.0).is_none());
+    }
+
+    #[test]
+    fn a_new_track_replaces_the_old_opening_even_during_generation() {
+        let mut state = ConversationOpportunities::default();
+        state.observe_scene(scene(true, None), 500.0);
+        state.observe_scene(scene(true, Some("Song A")), 510.0);
+        let first = state.events()[0].id.clone();
+        assert!(state.event_is_current(&first, 511.0, 520.0));
+        state.observe_scene(scene(true, Some("Song B")), 525.0);
+        assert!(!state.event_is_current(&first, 511.0, 526.0));
+        let second = &state.events()[0].id;
+        assert!(!state.event_is_current(second, 511.0, 526.0));
+        assert!(state.event_is_current(second, 525.0, 526.0));
+        assert!(!state.event_is_current(second, 525.0, 650.0));
+    }
+
+    #[test]
+    fn quoting_more_of_the_same_unresolved_sentence_is_not_a_new_question() {
+        let mut state = ConversationOpportunities::default();
+        let topic = output("follow_up", "user_message", "明天面试")
+            .validated_opportunity(&[("我明天面试", 300)], &[], &[], true, 400.0).unwrap();
+        state.replace(Some(topic.clone()));
+        state.take(401.0).unwrap();
+        state.replace(Some(ConversationOpportunity { evidence: "我明天面试".into(), ..topic.clone() }));
+        assert!(state.fresh(402.0).is_none());
+        state.replace(Some(ConversationOpportunity { evidence: "面试改到周五".into(), ..topic }));
+        assert!(state.fresh(403.0).is_some());
+    }
+    #[test]
+    fn pause_review_requires_real_activity_and_only_happens_once_per_user_turn() {
+        let mut state = ConversationOpportunities::default();
+        assert!(!state.review_after_pause(305.0, 300.0, Some(1000.0), 1400.0));
+        for at in [1410.0, 1800.0] {
+            assert!(!state.review_after_pause(1.0, 300.0, None, at));
+            assert_eq!(state.review_after_pause(300.0, 300.0, Some(1000.0), at + 300.0), at == 1410.0);
+            assert!(!state.review_after_pause(310.0, 300.0, Some(1000.0), at + 310.0));
+        }
+        assert!(!state.review_after_pause(1.0, 300.0, None, 2200.0));
+        assert!(state.review_after_pause(305.0, 300.0, Some(2200.0), 2510.0));
+        assert!(state.events().is_empty());
+        assert!(state.fresh(2510.0).is_none());
+    }
+
+    #[test]
+    fn offers_require_a_current_user_quote_and_do_not_repeat_after_renaming() {
+        let user = "导出表格一直报错";
+        let proposal = output("offer_help", "user_message", "表格一直报错");
+        let original = [(user, 1000)];
+        let current = proposal.validated_opportunity(&original, &[], &[], true, 1120.0).unwrap();
+        assert!(proposal.validated_opportunity(&original, &[], &[], false, 1120.0).is_none());
+        assert!(proposal.validated_opportunity(&original, &[], &[], true, 2801.0).is_none());
+        assert!(proposal.validated_opportunity(&[(user, 1000), ("已经好了", 1010)], &[], &[], true, 1120.0).is_none());
+        assert!(output("offer_help", "world_observation", user)
+            .validated_opportunity(&[], &[user], &[], true, 1120.0).is_none());
+        let mut state = ConversationOpportunities::default();
+        state.replace(Some(current.clone()));
+        assert!(state.take(1121.0).is_some());
+        state.replace(Some(ConversationOpportunity { evidence: user.into(),
+            meaning_key: "retry_as_a_new_offer".into(), ..current }));
+        assert!(state.fresh(1122.0).is_none());
+    }
+
     #[test] fn only_receipts_record_a_topic_as_spoken() {
         let mut state=ConversationOpportunities::default();state.record_prepared(greeting(),"嗨",1000.0);
         state.record_delivered("other",1001.0);assert!(state.recent_topics(1002.0).is_empty());

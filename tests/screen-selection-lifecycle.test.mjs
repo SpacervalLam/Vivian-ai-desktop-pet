@@ -7,7 +7,7 @@ const fixtures={
  'react/jsx-runtime':`export const Fragment=Symbol.for("fragment");export const jsx=(type,props)=>({type,props}),jsxs=jsx;`,
  'react-i18next':`export const useTranslation=()=>({i18n:globalThis.__selector.language});`,
  'lucide-react':`export const ChevronDown=()=>null,Copy=()=>null,Download=()=>null,ScanLine=()=>null,Sparkles=()=>null,X=()=>null;`,
- '@tauri-apps/api/core':`export const invoke=(...args)=>globalThis.__selector.invoke(...args);`,
+ '@tauri-apps/api/core':`export const convertFileSrc=p=>p;export const invoke=(...args)=>globalThis.__selector.invoke(...args);`,
  '@tauri-apps/api/event':`export const listen=(name,fn)=>globalThis.__selector.listen(name,fn);`,
 };
 const prior={window:globalThis.window,performance:globalThis.performance,requestAnimationFrame:globalThis.requestAnimationFrame,cancelAnimationFrame:globalThis.cancelAnimationFrame,create:URL.createObjectURL,revoke:URL.revokeObjectURL};
@@ -97,12 +97,12 @@ try{
      toggle.props.onClick({currentTarget:{getBoundingClientRect:()=>({right:1900,top:1020,bottom:1054})}});tree=render();
      let menu=find(tree,n=>n.props?.role==='menu');assert.ok(menu);assert.equal(calls.length,before,'opening the drawer does not submit the screenshot');
      assert.ok(menu.props.style.left+280<=1920&&menu.props.style.top+214<=1080,'four-character menu stays within the screen');
-     assert.deepEqual(buttons(menu).map(button=>nodeText(button.props.children[1])),['Vivian','Nana','DeepSeek','Claude'].map(name=>`${action==='save_and_analyze'?'保存并':''}交由${name}分析`));
+     assert.deepEqual(buttons(menu).map(button=>nodeText(button.props.children[1])),['DeepSeek','Claude','Vivian','Nana'].map(name=>`${action==='save_and_analyze'?'保存并':''}交由${name}分析`));
      effects[1]();keys.get('keydown')({key:'Escape',preventDefault(){}});tree=render();
      assert.equal(find(tree,n=>n.props?.role==='menu'),null);assert.equal(calls.length,before,'Escape dismisses the menu without cancelling capture');
      if(character) {
        toggle.props.onClick({currentTarget:{getBoundingClientRect:()=>({right:1900,top:1020,bottom:1054})}});tree=render();menu=find(tree,n=>n.props?.role==='menu');
-       buttons(menu)[['vivian','nana','deepseek','claude'].indexOf(character)].props.onClick();await flush();
+       buttons(menu)[['deepseek','claude','vivian','nana'].indexOf(character)].props.onClick();await flush();
        assert.deepEqual(calls.at(-1).args,{sessionId:id,region:{x:20,y:30,width:200,height:100},action,analysisCharacter:character});
      } else {
        buttons(tree).find(n=>nodeText(n)===label).props.onClick();await flush();

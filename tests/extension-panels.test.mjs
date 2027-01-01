@@ -15,8 +15,9 @@ globalThis.window = {
   setInterval(fn) { const id = timers.size + 1; timers.set(id, fn); return id; },
   clearInterval(id) { timers.delete(id); },
 };
+globalThis.document = { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' };
 const mocks = {
-  react: `const h=globalThis.__extensionUI;export const useState=h.state,useRef=h.ref,useEffect=h.effect,useCallback=h.callback;export default {createElement:(type,props,...children)=>({type,props:{...props,children}})};`,
+  react: `const h=globalThis.__extensionUI;export const useState=h.state,useRef=h.ref,useEffect=h.effect,useCallback=h.callback,useId=()=>'test-id';export default {createElement:(type,props,...children)=>({type,props:{...props,children}})};`,
   'react/jsx-runtime': `export const jsx=(type,props)=>({type,props});export const jsxs=jsx;export const Fragment='fragment';`,
   'react-i18next': `export const useTranslation=()=>({i18n:{language:'zh'},t:key=>key});`,
   '@tauri-apps/api/core': `export const invoke=(...args)=>globalThis.__extensionUI.invoke(...args);`,

@@ -32,6 +32,20 @@ pub fn is_recallable(item: &MemoryItem, now: f64) -> bool {
     }
 }
 
+/// 还在当前对话历史窗口里的原话（无论用户、室友还是角色自己说的）不必再作为记忆重复注入；
+/// 滑出窗口后仍可正常召回，角色自己过往的发言也能被记起。
+pub fn dialogue_repeated_in_history(item: &MemoryItem, history: &HashSet<String>) -> bool {
+    if super::kinds::kind(item) != super::kinds::RecordKind::Dialogue {
+        return false;
+    }
+    let plain = if item.metadata["utterance_format"] == "plain" {
+        item.content.trim().to_string()
+    } else {
+        crate::cross_character::parse_any_speaker_prefix(&item.content).0.trim().to_string()
+    };
+    !plain.is_empty() && history.contains(&plain)
+}
+
 /// 检索融合后的最后一道去重：不同流水线可能为同一句话保存多个副本。
 pub fn dedup_recall(items: Vec<MemoryItem>, now: f64, limit: usize) -> Vec<MemoryItem> {
     let mut seen = HashSet::new();
@@ -100,5 +114,20 @@ mod tests {
         let excerpt = compact_excerpt(&text, 30);
         assert!(excerpt.chars().count() <= 30);
         assert!(excerpt.ends_with("明天面试"));
+    }
+
+    #[test]
+    fn dialogue_already_in_history_is_not_recalled_twice() {
+        let mut own = MemoryItem::new("[I say to User] 行，记住了".into(), Granularity::Turn, 0.3);
+        own.memory_type = "short_term".into();
+        own.metadata = serde_json::json!({"speaker":"chatgpt","listener":"user","record_kind":"dialogue"});
+        let history: HashSet<String> = ["行，记住了".to_string(), "你好".to_string()].into_iter().collect();
+        assert!(super::dialogue_repeated_in_history(&own, &history));
+        let mut older = own.clone();
+        older.content = "[I say to User] 昨天说过、已滑出历史窗口的话".into();
+        assert!(!super::dialogue_repeated_in_history(&older, &history));
+        let mut fact = own.clone();
+        fact.metadata = serde_json::json!({"record_kind":"fact"});
+        assert!(!super::dialogue_repeated_in_history(&fact, &history), "only dialogue records dedup against history");
     }
 }

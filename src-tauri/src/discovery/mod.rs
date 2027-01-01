@@ -229,6 +229,42 @@ pub struct RecommendationView {
     pub score: f64,
 }
 
+/// 后台低频自主内容发现（按角色 6 小时节流）：
+/// 避免仅在实时聊天调工具且库存为空时才阻塞 20-60 秒现搜，并将新鲜发现写入 OwnLifeEngine 供后续自然分享。
+pub async fn maybe_background_discover_round(char_id: &str) {
+    use once_cell::sync::Lazy;
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
+    static LAST_RUN: Lazy<Mutex<HashMap<String, i64>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+    const INTERVAL_SECS: i64 = 6 * 3600;
+    let now = chrono::Utc::now().timestamp();
+    {
+        let mut map = LAST_RUN.lock();
+        if map.get(char_id).is_some_and(|last| now - *last < INTERVAL_SECS) {
+            return;
+        }
+        map.insert(char_id.to_string(), now);
+    }
+    let mut profile = InterestProfile::load(char_id);
+    let result = engine::discover_round(char_id, &BILI_CLIENT, &mut profile).await;
+    profile.save(char_id);
+    if result.admitted > 0 {
+        let picked = recommend::pick_recommendations(char_id, 1);
+        if let Some(top) = picked.first() {
+            if let Some(brain) = crate::character_registry::get_brain(char_id) {
+                let takeaway = format!("在 {} 看到一个有意思的内容：{}", top.platform, top.title);
+                brain.mind.own_life.record_discovery(
+                    crate::mind::own_life::LifeEventKind::Reading,
+                    &top.title,
+                    &takeaway,
+                    vec![top.topic_group.clone(), top.platform.clone()],
+                    now,
+                );
+            }
+        }
+    }
+}
+
 /// 生成推荐（选取 + 文案 + 标记已推荐）
 pub async fn recommend_for_user(
     char_id: &str,

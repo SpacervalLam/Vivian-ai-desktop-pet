@@ -1,6 +1,33 @@
 //! Character-scoped ownership of resident tasks, independent of any webview.
 use std::collections::HashMap;
 
+/// Last observations belong to one running character generation. Rebuilding
+/// the brain must not report the previous generation's return or window.
+#[derive(Default)]
+pub(crate) struct ResidentObservations {
+    away_seconds: f64,
+    active_window: String,
+}
+
+impl ResidentObservations {
+    pub(crate) fn observe_idle(&mut self, present: bool, idle: f64) -> f64 {
+        if present {
+            std::mem::take(&mut self.away_seconds)
+        } else {
+            self.away_seconds = idle;
+            idle
+        }
+    }
+
+    pub(crate) fn window_changed(&mut self, title: &str) -> bool {
+        if title.is_empty() || title == self.active_window {
+            return false;
+        }
+        title.clone_into(&mut self.active_window);
+        true
+    }
+}
+
 pub struct TaskEntry<S> {
     pub task: tokio::task::JoinHandle<()>,
     pub state: S,
@@ -60,6 +87,24 @@ impl<S> Drop for ResidentTasks<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_reports_the_previous_absence_once_per_actor() {
+        let mut observations = ResidentObservations::default();
+        assert_eq!(observations.observe_idle(true, 0.0), 0.0);
+        assert_eq!(observations.observe_idle(false, 610.0), 610.0);
+        assert_eq!(observations.observe_idle(false, 900.0), 900.0);
+        assert_eq!(observations.observe_idle(true, 0.5), 900.0);
+        assert_eq!(observations.observe_idle(true, 1.0), 0.0);
+        assert!(observations.window_changed("Editor"));
+        assert!(!observations.window_changed(""));
+        assert!(!observations.window_changed("Editor"));
+        assert!(observations.window_changed("Browser"));
+        observations.observe_idle(false, 700.0);
+        let mut rebuilt = ResidentObservations::default();
+        assert_eq!(rebuilt.observe_idle(true, 1.0), 0.0);
+        assert!(rebuilt.window_changed("Browser"));
+    }
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,

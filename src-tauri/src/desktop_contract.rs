@@ -5,18 +5,20 @@ use serde_json::json;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopConfig {
+    pub co_drive: bool,
     pub user_idle_ms: u64,
     pub max_yield_wait_ms: u64,
     pub operation_timeout_ms: u64,
 }
 impl Default for DesktopConfig {
     fn default() -> Self {
-        Self { user_idle_ms: 750, max_yield_wait_ms: 15_000, operation_timeout_ms: 15_000 }
+        Self { co_drive: true, user_idle_ms: 750, max_yield_wait_ms: 15_000, operation_timeout_ms: 15_000 }
     }
 }
 impl DesktopConfig {
     pub fn bounded(&self) -> Self {
         Self {
+            co_drive: self.co_drive,
             user_idle_ms: self.user_idle_ms.clamp(250, 5_000),
             max_yield_wait_ms: self.max_yield_wait_ms.clamp(1_000, 30_000),
             operation_timeout_ms: self.operation_timeout_ms.clamp(1_000, 30_000),
@@ -43,6 +45,9 @@ impl ScreenBounds {
 pub fn settings_schema() -> serde_json::Value {
     let defaults = DesktopConfig::default();
     serde_json::json!([
+        {"key":"tools.desktop.co_drive","type":"boolean","default":defaults.co_drive,
+         "title":{"zh":"桌面共驾（仅后台操作）","en":"Co-drive (background only)","ja":"共同操作（バックグラウンドのみ）"},
+         "help":{"zh":"保留你的鼠标和键盘。可操作非活动窗口的控件，或在兼容画布上单击、按一次方向键、WASD 或空格。不支持时停止，不自动切到前台。应用自身仍可能弹窗或激活。","en":"Keep your pointer and keyboard. Use UI Automation or a canvas click or single key on compatible inactive windows. No foreground fallback. Apps may still activate themselves.","ja":"マウスとキーボードはユーザーが操作します。対応するコントロールと描画領域のみ操作し、前面操作に切り替えません。アプリ自体が前面に出る場合があります。"}},
         {"key":"tools.desktop.user_idle_ms","type":"integer","min":250,"max":5000,"step":50,"default":defaults.user_idle_ms,
          "title":{"zh":"操作前空闲时间（毫秒）","en":"Idle time before input (ms)","ja":"入力前のアイドル時間（ミリ秒）"}},
         {"key":"tools.desktop.max_yield_wait_ms","type":"integer","min":1000,"max":30000,"step":500,"default":defaults.max_yield_wait_ms,
@@ -117,13 +122,50 @@ mod tests {
     fn legacy_defaults_and_bounded_operator_settings() {
         let config: DesktopConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.user_idle_ms,DesktopConfig::default().user_idle_ms);
-        let bounded=DesktopConfig {user_idle_ms:0,max_yield_wait_ms:u64::MAX,operation_timeout_ms:0}.bounded();
+        assert!(config.co_drive);
+        let bounded=DesktopConfig {co_drive:false,user_idle_ms:0,max_yield_wait_ms:u64::MAX,operation_timeout_ms:0}.bounded();
+        assert!(!bounded.co_drive);
         assert_eq!((bounded.user_idle_ms,bounded.max_yield_wait_ms,bounded.operation_timeout_ms),(250,30000,1000));
     }
 }
 
+pub const VERIFY_PROPERTIES: &[&str] = &[
+    "window_title", "name", "value", "enabled", "focused",
+    "toggle_state", "selected", "expansion_state", "read_only",
+];
+
+/// Use the same typed conditions for action receipts and local plan checks.
+pub fn validate_condition(
+    property: &str,
+    automation_id: Option<&str>,
+    expected: &serde_json::Value,
+    contains: bool,
+) -> Result<(), String> {
+    if property != "window_title" && automation_id.is_none_or(|s| s.trim().is_empty()) {
+        return Err("Control verification requires automation_id".into());
+    }
+    let valid = match property {
+        "window_title" | "name" | "value" => expected.as_str()
+            .is_some_and(|s| !contains || !s.trim().is_empty()),
+        "enabled" | "focused" | "selected" | "read_only" => !contains && expected.is_boolean(),
+        "toggle_state" => !contains && matches!(expected.as_str(), Some("on" | "off" | "mixed")),
+        "expansion_state" => !contains && matches!(expected.as_str(),
+            Some("collapsed" | "expanded" | "partial" | "leaf")),
+        _ => false,
+    };
+    if !valid {
+        return Err(format!("Invalid property, expected value or contains for {property}"));
+    }
+    Ok(())
+}
+
 pub fn verify_observation(observation:&serde_json::Value,verify:&serde_json::Value)->serde_json::Value{
     let property=verify["property"].as_str().unwrap_or("");
+    if let Err(reason) = validate_condition(
+        property, verify["automation_id"].as_str(), &verify["expected"], verify["contains"] == true,
+    ) {
+        return json!({"passed":false, "reason":reason});
+    }
     let actual=if property=="window_title"{observation["window"].get("title").cloned()}else{
         let matches=observation["accessibility"]["elements"].as_array().map(|items|items.iter().filter(|item|item["automation_id"]==verify["automation_id"]).collect::<Vec<_>>()).unwrap_or_default();
         if matches.len()!=1{return json!({"passed":false,"reason":"Expected exactly one control with that automation_id","matches":matches.len()});}

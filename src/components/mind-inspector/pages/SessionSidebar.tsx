@@ -7,6 +7,9 @@ import './SessionSidebar.css';
 import './sessionSidebarStrings';
 import { getMindPortalRoot } from '../mindPortal';
 import { useMindConfirm } from '../MindConfirmDialog';
+import { CHARACTER_IDS, characterName } from '../../../characters';
+
+const projectAccessKey = (path: string) => path.trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
 
 interface Props<T extends SidebarSession> {
   sessions: T[]; activeId: string | null; unread: Set<string>; pinned: ReadonlySet<string>; waitingId?: string | null;
@@ -18,6 +21,8 @@ interface Props<T extends SidebarSession> {
   onRenameProject: (path: string) => void;
   onOpenProject: (path: string) => void;
   onDeleteProject?: (path: string) => void;
+  projectControllers?: Record<string, string[]>;
+  onToggleProjectCompanion?: (workspacePath: string, charId: string, allowed: boolean) => void;
   onHoverStart?: () => void;
   onHoverEnd?: () => void;
 }
@@ -160,18 +165,39 @@ export default function SessionSidebar<T extends SidebarSession>(props: Props<T>
     ) : <>
     {pinned.length > 0 && section('pinned', text('pinned'), pinned.map(row), pinned.length)}
     {state.groups.map(group => { const sessions = unpinned.filter(session => state.membership[session.session_id] === group.id).sort((a, b) => b.updated_at - a.updated_at); return section(group.id, group.name, sessions.length ? sessions.map(row) : <p className="session-sidebar-empty">{text('emptyGroup')}</p>, sessions.length, true); })}
-    {(projects.length > 0 || !props.sessions.length) && section('projects', text('projects'), projects.length ? projects.map(project => <details className="session-sidebar-project" key={project.path} open>
-      <summary onContextMenu={event => openMenu(event, 'project', project.path)} onMouseEnter={event => showDetails(event.currentTarget, { title: props.workspaceName(project.path), groups: [text('projects')], path: project.path, count: t('sessionSidebar.chatCount', { count: project.sessions.length, running: project.sessions.filter(session => session.status === 'running').length }) })} onMouseLeave={leaveDetails}>
-        <ChevronRight size={12} /><Folder size={14} /><span>{props.workspaceName(project.path)}</span><button type="button" aria-label={`${text('projectActions')} · ${props.workspaceName(project.path)}`} onClick={event => { event.preventDefault(); openMenu(event, 'project', project.path); }}><Ellipsis size={13} /></button><button type="button" aria-label={`${text('newSession')} · ${props.workspaceName(project.path)}`} onClick={event => { event.preventDefault(); props.onNewProjectSession(project.path); }}><Plus size={13} /></button>
+    {(projects.length > 0 || !props.sessions.length) && section('projects', text('projects'), projects.length ? projects.map(project => {
+      const controllers = props.projectControllers?.[projectAccessKey(project.path)] ?? [];
+      const aclNote = controllers.length > 0
+        ? t('sessionSidebar.projectControllersList', { names: controllers.map(characterName).join('、'), defaultValue: `操控权：${controllers.map(characterName).join('、')}` })
+        : t('sessionSidebar.projectReadOnlyAll', { defaultValue: '桌宠权限：全员只读' });
+      return <details className="session-sidebar-project" key={project.path} open>
+      <summary onContextMenu={event => openMenu(event, 'project', project.path)} onMouseEnter={event => showDetails(event.currentTarget, { title: props.workspaceName(project.path), groups: [text('projects'), aclNote], path: project.path, count: t('sessionSidebar.chatCount', { count: project.sessions.length, running: project.sessions.filter(session => session.status === 'running').length }) })} onMouseLeave={leaveDetails}>
+        <ChevronRight size={12} /><Folder size={14} /><span>{props.workspaceName(project.path)}</span>{controllers.length > 0 && <small className="session-sidebar-acl-badge" title={aclNote}>{controllers.length}</small>}<button type="button" aria-label={`${text('projectActions')} · ${props.workspaceName(project.path)}`} onClick={event => { event.preventDefault(); openMenu(event, 'project', project.path); }}><Ellipsis size={13} /></button><button type="button" aria-label={`${text('newSession')} · ${props.workspaceName(project.path)}`} onClick={event => { event.preventDefault(); props.onNewProjectSession(project.path); }}><Plus size={13} /></button>
       </summary>{(expandedProjects.has(project.path) ? project.rows : project.rows.filter((s, i) => i < 5 || s.session_id === props.activeId)).map(row)}{project.rows.length > 5 && <button type="button" className="session-sidebar-more" onClick={() => setExpandedProjects(current => { const next = new Set(current); next.has(project.path) ? next.delete(project.path) : next.add(project.path); return next; })}>{text(expandedProjects.has(project.path) ? 'less' : 'more')}</button>}
-    </details>) : <p className="session-sidebar-empty">{text('noProjects')}</p>, projects.length)}
+    </details>;
+    }) : <p className="session-sidebar-empty">{text('noProjects')}</p>, projects.length)}
     {unassigned.length > 0 && section('unassigned', text('noWorkspace'), unassigned.map(row), unassigned.length)}
     </>}
     {hover && createPortal(<div ref={card} className="session-sidebar-details" role="tooltip" data-browser-overlay="true" style={{ ...hover.theme, left: hover.x, top: hover.y }} onMouseEnter={() => { cardHovered.current = true; cancelHover(); props.onHoverStart?.(); }} onMouseLeave={() => { cardHovered.current = false; leaveDetails(); props.onHoverEnd?.(); }}><strong>{hover.title}</strong>{hover.count && <p>{hover.count}</p>}<div><Folder size={15} /><span>{hover.groups.join(' · ') || text('recent')}</span></div><div><FolderPlus size={15} /><span>{hover.path || text('noWorkspace')}</span></div></div>, getMindPortalRoot() ?? document.body)}
     {menu && createPortal(<div ref={menuRef} className="session-sidebar-menu" role="menu" data-browser-overlay="true" onMouseEnter={() => { cardHovered.current = true; props.onHoverStart?.(); }} onMouseLeave={() => { cardHovered.current = false; props.onHoverEnd?.(); }} style={{ ...menu.theme, left: menu.x, top: menu.y }}>
       {menu.kind === 'session' && <><strong>{text('assign')}</strong><button type="button" role="menuitem" onClick={() => assign(menu.id, '')}>{text('noCustomGroup')}</button>{state.groups.map(group => <button type="button" role="menuitem" key={group.id} onClick={() => assign(menu.id, group.id)}>{state.membership[menu.id] === group.id ? '✓ ' : ''}{group.name}</button>)}{!state.groups.length && <button type="button" onClick={() => { setMenu(null); setEditor({ id: null, name: '' }); }}>{text('newGroup')}</button>}</>}
       {menu.kind === 'group' && <><button type="button" role="menuitem" onClick={() => { setEditor({ id: menu.id, name: state.groups.find(group => group.id === menu.id)?.name || '' }); setMenu(null); }}>{text('rename')}</button><button type="button" role="menuitem" onClick={() => { const gid = menu.id; const gname = state.groups.find(g => g.id === gid)?.name || ''; setMenu(null); void confirmAction({ title: text('deleteGroup'), message: t('sessionSidebar.deleteGroupConfirm', { name: gname, defaultValue: `确定删除分组「${gname}」吗？（不会删除会话本身）` }), danger: true }).then((ok) => { if (ok) setState(current => removeSessionGroup(current, gid)); }); }}>{text('deleteGroup')}</button><small>{text('keepSessions')}</small></>}
-      {menu.kind === 'project' && <><button type="button" role="menuitem" onClick={() => { props.onOpenProject(menu.id); setMenu(null); }}>{text('openProject')}</button><button type="button" role="menuitem" onClick={() => { props.onRenameProject(menu.id); setMenu(null); }}>{text('renameProject')}</button>{props.onDeleteProject && <button type="button" role="menuitem" onClick={() => { props.onDeleteProject?.(menu.id); setMenu(null); }}>{t('mind_inspector.code_delete_workspace')}</button>}</>}
+      {menu.kind === 'project' && <>
+        <button type="button" role="menuitem" onClick={() => { props.onOpenProject(menu.id); setMenu(null); }}>{text('openProject')}</button>
+        <button type="button" role="menuitem" onClick={() => { props.onRenameProject(menu.id); setMenu(null); }}>{text('renameProject')}</button>
+        {props.onToggleProjectCompanion && CHARACTER_IDS.length > 0 && <>
+          <strong className="session-sidebar-menu-heading">{t('sessionSidebar.companionPermissions', { defaultValue: '桌宠操控权限（未勾选为只读）' })}</strong>
+          {CHARACTER_IDS.map(cid => {
+            const controllers = props.projectControllers?.[projectAccessKey(menu.id)] ?? [];
+            const enabled = controllers.includes(cid);
+            return <button key={cid} type="button" role="menuitemcheckbox" aria-checked={enabled}
+              onClick={() => props.onToggleProjectCompanion?.(menu.id, cid, !enabled)}>
+              {enabled ? '✓ ' : '○ '}{characterName(cid)}
+            </button>;
+          })}
+        </>}
+        {props.onDeleteProject && <button type="button" role="menuitem" onClick={() => { props.onDeleteProject?.(menu.id); setMenu(null); }}>{t('mind_inspector.code_delete_workspace')}</button>}
+      </>}
     </div>, getMindPortalRoot() ?? document.body)}
     {confirmDialog}
   </div>;

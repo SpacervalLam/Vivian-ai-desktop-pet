@@ -2,12 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
-import { getCharacterId } from '../characterContext';
+import { ChevronDown, Mic, MicOff, Phone, Volume2, VolumeX } from 'lucide-react';
+import { AiAvatar } from './chat/ChatAvatars';
+import RealtimeWorkPanel from './RealtimeWorkPanel';
+import RealtimeScreenPanel from './RealtimeScreenPanel';
 import { characterName } from '../characters';
 
 type CallState = 'idle' | 'connecting' | 'active' | 'closing' | 'error';
 
+interface AudioStatus {
+  moss?: boolean;
+  character_id: string;
+  call_id: string;
+  state: CallState;
+  muted: boolean;
+  speaker_on: boolean;
+}
+
 interface RealtimeEvent {
+  character_id: string;
   type: string;
   state?: CallState;
   dialog_id?: string;
@@ -27,88 +40,35 @@ function formatDuration(seconds: number): string {
 }
 
 interface RealtimeCallOverlayProps {
+  characterId: string;
+  minimized: boolean;
   onClose: () => void;
   onMinimize: () => void;
+  onExpand: () => void;
 }
 
-/* ===== iOS 风格 SVG 图标 ===== */
-const MicOnIcon: React.FC<{ size?: number; color?: string }> = ({ size = 24, color = '#fff' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <rect x="9" y="3" width="6" height="11" rx="3" stroke={color} strokeWidth="1.6" />
-    <path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-  </svg>
-);
-
-const MicOffIcon: React.FC<{ size?: number; color?: string }> = ({ size = 24, color = '#fff' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path d="M9 9V6a3 3 0 0 1 6 0v5" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-    <path d="M15 12.5a3 3 0 0 1-4.8-2.4" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-    <path d="M5 11a7 7 0 0 0 11.3 5.5M17.7 14.5A7 7 0 0 0 19 11" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-    <path d="M12 18v3M9 21h6" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-    <line x1="4" y1="4" x2="20" y2="20" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-  </svg>
-);
-
-const SpeakerOnIcon: React.FC<{ size?: number; color?: string }> = ({ size = 24, color = '#fff' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path d="M11 5L6.5 8.5H4v7h2.5L11 19V5z" stroke={color} strokeWidth="1.6" strokeLinejoin="round" />
-    <path d="M15.5 8.5a5 5 0 0 1 0 7M18 5.5a9 9 0 0 1 0 13" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-  </svg>
-);
-
-const SpeakerOffIcon: React.FC<{ size?: number; color?: string }> = ({ size = 24, color = '#fff' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path d="M11 5L6.5 8.5H4v7h2.5L11 19V5z" stroke={color} strokeWidth="1.6" strokeLinejoin="round" />
-    <line x1="15" y1="9" x2="20" y2="14" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-    <line x1="20" y1="9" x2="15" y2="14" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
-  </svg>
-);
-
-const HangupIcon: React.FC<{ size?: number; color?: string }> = ({ size = 28, color = '#fff' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path
-      d="M4.5 9.5c0-1 .8-1.8 1.8-1.8h.4c1 0 1.8.8 1.8 1.8v1c0 .4.3.8.8.8h.4c.5 0 .8-.4.8-.8v-1c0-1 .8-1.8 1.8-1.8h1c1 0 1.8.8 1.8 1.8v1c0 .4.3.8.8.8h.4c.5 0 .8-.4.8-.8v-1c0-1 .8-1.8 1.8-1.8h.4c1 0 1.8.8 1.8 1.8v2c0 2-1.6 3.6-3.6 3.6h-.2c-4.4 0-8.5-2.7-10.4-6.6-.3-.6-.4-1.2-.4-1.8v-.2z"
-      fill={color}
-    />
-  </svg>
-);
-
-const ChevronDownIcon: React.FC<{ size?: number; color?: string }> = ({ size = 20, color = 'rgba(255,255,255,0.7)' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path d="M6 9l6 6 6-6" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
-const AvatarIcon: React.FC<{ size?: number }> = ({ size = 80 }) => (
-  <svg width={size} height={size} viewBox="0 0 80 80" fill="none">
-    <circle cx="40" cy="40" r="40" fill="url(#avatarGrad)" />
-    <circle cx="40" cy="32" r="13" fill="rgba(255,255,255,0.9)" />
-    <path d="M16 68c4-13 15-20 24-20s20 7 24 20" fill="rgba(255,255,255,0.9)" />
-    <defs>
-      <linearGradient id="avatarGrad" x1="0" y1="0" x2="80" y2="80">
-        <stop offset="0%" stopColor="#667eea" />
-        <stop offset="100%" stopColor="#764ba2" />
-      </linearGradient>
-    </defs>
-  </svg>
-);
-
-/** 实时语音通话覆盖层 — 内嵌在 ChatWindow 中，全屏覆盖聊天界面 */
-export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCallOverlayProps) {
+export default function RealtimeCallOverlay({ characterId, minimized, onClose, onMinimize, onExpand }: RealtimeCallOverlayProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<CallState>('connecting');
   const [duration, setDuration] = useState(0);
   const [asrText, setAsrText] = useState('');
   const [aiText, setAiText] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const [muted, setMuted] = useState(false);
-  const [speakerOn, setSpeakerOn] = useState(true);
+  const [audio, setAudio] = useState<AudioStatus | null>(null);
+  const [screenOpen, setScreenOpen] = useState(false);
+  useEffect(() => { setScreenOpen(false); }, [minimized, audio?.call_id]);
+  const [audioBusy, setAudioBusy] = useState(false);
+  const [audioError, setAudioError] = useState('');
+  const muted = audio?.muted ?? false;
+  const speakerOn = audio?.speaker_on ?? true;
   const [aiSpeaking, setAiSpeaking] = useState(false);
   const [usage, setUsage] = useState<{ in: number; out: number } | null>(null);
-  const unlistenRef = useRef<UnlistenFn | null>(null);
   const stoppedRef = useRef(false);
   const wasActiveRef = useRef(false);
   const failedRef = useRef(false);
+  const [avatarMissing, setAvatarMissing] = useState(false);
+  const callbacks = useRef({ onClose, t });
+  callbacks.current = { onClose, t };
 
   useEffect(() => {
     let cancelled = false;
@@ -116,6 +76,7 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
     void (async () => {
       const fn = await listen<RealtimeEvent>('realtime:event', (e) => {
         const ev = e.payload;
+        if (cancelled || stoppedRef.current || ev.character_id !== characterId) return;
         switch (ev.type) {
           case 'state_changed':
             if (ev.state) {
@@ -125,7 +86,7 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
                 setAiSpeaking(false);
                 if (wasActiveRef.current && !stoppedRef.current && !failedRef.current) {
                   stoppedRef.current = true;
-                  setTimeout(() => onClose(), 500);
+                  callbacks.current.onClose();
                 }
               }
               if (ev.state === 'error') setAiSpeaking(false);
@@ -161,7 +122,7 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
             break;
           case 'error':
             failedRef.current = true;
-            setErrorMessage(ev.message ?? t('realtime.status_error'));
+            setErrorMessage(ev.message ?? callbacks.current.t('realtime.status_error'));
             setState('error');
             break;
         }
@@ -169,71 +130,101 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
 
       // 卸载竞态：cleanup 先于 listen resolve 执行时，必须当场解绑，
       // 否则监听器（含闭包引用链）永久残留
-      unlisten = fn;
-      if (cancelled) {
+      if (cancelled || stoppedRef.current) {
         fn();
         return;
       }
-      try {
-        const status = await invoke<{ state: CallState }>('get_realtime_status', { characterId: getCharacterId() ?? undefined });
-        if (cancelled) return;
-        if (status.state && status.state !== 'idle') {
-          setState(status.state);
-        } else {
-          setState('connecting');
-          try {
-            await invoke('start_realtime_call', { characterId: getCharacterId() ?? undefined });
-          } catch (err) {
-            if (cancelled) return;
-            failedRef.current = true;
-            setErrorMessage(String(err));
-            setState('error');
-          }
-        }
-      } catch {
-        // 忽略
+      unlisten = fn;
+      const status = await invoke<AudioStatus>('get_realtime_status', { characterId });
+      if (cancelled || stoppedRef.current) return;
+      if (status.state === 'active') wasActiveRef.current = true;
+      if (status.state !== 'idle') {
+        setState(status.state);
+      } else {
+        setState('connecting');
+        await invoke('start_realtime_call', { characterId });
       }
-    })();
+    })().catch((err) => {
+      if (cancelled || stoppedRef.current) return;
+      failedRef.current = true;
+      setErrorMessage(String(err));
+      setState('error');
+    });
 
     return () => {
       cancelled = true;
       unlisten?.();
-      unlistenRef.current = null;
     };
-  }, [t]);
+  }, [characterId]);
 
   const handleHangup = useCallback(async () => {
     if (stoppedRef.current) return;
     stoppedRef.current = true;
     setState('closing');
     try {
-      await invoke('stop_realtime_call', { characterId: getCharacterId() ?? undefined });
-    } catch {
-      // 忽略
+      await invoke('stop_realtime_call', { characterId });
+    } catch (err) {
+      stoppedRef.current = false;
+      failedRef.current = true;
+      setErrorMessage(String(err));
+      setState('error');
+      return;
     }
     onClose();
-  }, [onClose]);
+  }, [characterId, onClose]);
 
   const handleRetry = useCallback(async () => {
     setErrorMessage('');
+    setAiText('');
+    setAsrText('');
+    setDuration(0);
+    setUsage(null);
+    wasActiveRef.current = false;
     setState('connecting');
     try {
-      await invoke('stop_realtime_call', { characterId: getCharacterId() ?? undefined });
-      await new Promise((r) => setTimeout(r, 300));
-      await invoke('start_realtime_call', { characterId: getCharacterId() ?? undefined });
+      await invoke('stop_realtime_call', { characterId });
+      if (stoppedRef.current) return;
+      failedRef.current = false;
+      await invoke('start_realtime_call', { characterId });
     } catch (err) {
+      if (stoppedRef.current) return;
+      failedRef.current = true;
       setErrorMessage(String(err));
       setState('error');
     }
-  }, []);
+  }, [characterId]);
 
-  const toggleMute = useCallback(() => {
-    setMuted((m) => !m);
-  }, []);
+  // Restore native routing when attaching to an active call.
+  useEffect(() => {
+    setAudio(null);
+    setAudioError('');
+    if (state !== 'active') return;
+    let disposed = false;
+    void invoke<AudioStatus>('get_realtime_status', { characterId })
+      .then((status) => {
+        if (!disposed && status.character_id === characterId && status.state === 'active' && status.call_id) {
+          setAudio(status);
+        }
+      })
+      .catch((err) => { if (!disposed) setAudioError(String(err)); });
+    return () => { disposed = true; };
+  }, [state, characterId]);
 
-  const toggleSpeaker = useCallback(() => {
-    setSpeakerOn((s) => !s);
-  }, []);
+  async function updateAudio(change: { muted?: boolean; speakerOn?: boolean }) {
+    if (!audio || audioBusy || state !== 'active') return;
+    setAudioBusy(true);
+    setAudioError('');
+    try {
+      const next = await invoke<AudioStatus>('set_realtime_audio', {
+        characterId: audio.character_id, callId: audio.call_id, ...change,
+      });
+      setAudio((prev) => prev && next.call_id === prev.call_id && next.character_id === prev.character_id ? next : prev);
+    } catch (err) {
+      setAudioError(String(err));
+    } finally {
+      setAudioBusy(false);
+    }
+  }
 
   const isActive = state === 'active';
   const isConnecting = state === 'connecting';
@@ -243,24 +234,29 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
     switch (state) {
       case 'idle': return t('realtime.status_idle');
       case 'connecting': return t('realtime.status_connecting');
-      case 'active': return aiSpeaking ? t('realtime.ai_speaking') : t('realtime.listening');
+      case 'active': return muted ? t('realtime.muted') : aiSpeaking ? t('realtime.ai_speaking') : t('realtime.listening');
       case 'closing': return t('realtime.status_closing');
       case 'error': return t('realtime.status_error');
     }
   })();
 
   return (
+    <>
+    {minimized && <RealtimeCallBubble characterId={characterId} state={state} duration={duration}
+      muted={muted} aiSpeaking={aiSpeaking} onExpand={onExpand} />}
     <div
+      role="dialog" aria-modal="true" aria-label={t('realtime.contact_name')}
       style={{
         position: 'absolute',
         inset: 0,
         zIndex: 500,
-        display: 'flex',
+        display: minimized ? 'none' : 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'space-between',
         padding: '52px 28px 40px',
-        background: 'linear-gradient(180deg, #1C1C1E 0%, #1C1C1E 40%, #2C2C2E 100%)',
+        background: 'radial-gradient(ellipse at 15% 4%, #a0b9e340, transparent 62%), linear-gradient(154deg, #263349df, #1a2133f5 60%, #384052eb)',
+        backdropFilter: 'blur(36px) saturate(120%)',
         color: '#fff',
         userSelect: 'none',
         overflow: 'hidden',
@@ -270,6 +266,7 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
       {/* 顶部导航栏：返回 + 名称/状态 */}
       <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'relative' }}>
         <button
+          autoFocus
           onClick={onMinimize}
           title={t('realtime.minimize')}
           style={{
@@ -284,26 +281,32 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
           onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.2)')}
           onMouseLeave={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.1)')}
         >
-          <ChevronDownIcon />
+          <ChevronDown size={20} color="white" />
         </button>
         <div style={{ textAlign: 'center', position: 'absolute', left: '50%', transform: 'translateX(-50%)' }}>
           <div style={{ fontSize: 17, fontWeight: 600, letterSpacing: 0.3 }}>
-            {characterName(getCharacterId() || '') || t('realtime.contact_name')}
+            {characterName(characterId) || t('realtime.contact_name')}
           </div>
           <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)', marginTop: 2, height: 16 }}>
-            {isConnecting || isError ? statusText : formatDuration(duration)}
+            {isConnecting || isError ? statusText : [formatDuration(duration), muted && t('realtime.muted')].filter(Boolean).join(' · ')}
           </div>
         </div>
         <div style={{ width: 36 }} />
       </div>
 
       {/* 中部：头像 + 声波 + 字幕 */}
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 28, flex: 1, justifyContent: 'center', width: '100%' }}>
-        <div style={{ position: 'relative' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14, flex: 1, minHeight: 0, overflowY: 'auto', justifyContent: 'safe center', width: '100%', paddingBlock: 12 }}>
+        <div hidden={screenOpen} style={{ position: 'relative', flexShrink: 0 }}>
           <div
+            onErrorCapture={() => setAvatarMissing(true)}
+            onLoadCapture={() => setAvatarMissing(false)}
             style={{
               width: 120,
               height: 120,
+              display: 'grid',
+              placeItems: 'center',
+              background: 'linear-gradient(145deg, #b3d7f9b3, #788bbf88 55%, #e5edff6b)',
+              border: '1px solid #ffffff50',
               borderRadius: '50%',
               overflow: 'hidden',
               boxShadow: aiSpeaking
@@ -313,7 +316,10 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
               animation: aiSpeaking ? 'realtime-pulse 1.5s ease-in-out infinite' : 'none',
             }}
           >
-            <AvatarIcon size={120} />
+            {avatarMissing && <span style={{ fontSize: 48, fontWeight: 500 }}>
+              {Array.from(characterName(characterId) || characterId)[0]?.toUpperCase()}
+            </span>}
+            <div hidden={avatarMissing}><AiAvatar size={120} characterId={characterId} /></div>
           </div>
           {isActive && (
             <div
@@ -361,7 +367,11 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
         {/* 实时字幕 */}
         <div
           style={{
-            minHeight: 56,
+            minHeight: 38,
+            maxHeight: 112,
+            flexShrink: 0,
+            overflowY: 'auto',
+            overflowWrap: 'anywhere',
             maxWidth: 320,
             textAlign: 'center',
             fontSize: 14,
@@ -370,14 +380,14 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
           }}
         >
           {asrText && (
-            <div style={{ marginBottom: 8, color: 'rgba(255,255,255,0.45)' }}>
+            <div style={{ marginBottom: 8, color: 'rgba(255,255,255,0.84)' }}>
               <span style={{ marginRight: 6, color: 'rgba(255,255,255,0.3)' }}>{t('realtime.you')}:</span>
               {asrText}
             </div>
           )}
           {aiText && (
             <div>
-              <span style={{ marginRight: 6, color: 'rgba(255,255,255,0.3)' }}>{characterName(getCharacterId() || '') || t('realtime.contact_name')}:</span>
+              <span style={{ marginRight: 6, color: 'rgba(255,255,255,0.3)' }}>{characterName(characterId) || t('realtime.contact_name')}:</span>
               {aiText}
             </div>
           )}
@@ -386,6 +396,13 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
           )}
         </div>
 
+        {isActive && audio?.moss && !minimized && (
+          <RealtimeScreenPanel key={audio.call_id} characterId={audio.character_id} callId={audio.call_id} onExpand={setScreenOpen} />
+        )}
+        {isActive && audio && !screenOpen && (
+          <RealtimeWorkPanel key={audio.call_id} characterId={audio.character_id} callId={audio.call_id} transcript={asrText} />
+        )}
+        {audioError && <div role="alert" style={{ fontSize: 13, color: '#ffb8ae' }}>{audioError}</div>}
         {errorMessage && (
           <div
             style={{
@@ -393,6 +410,7 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
               color: '#FF453A',
               textAlign: 'center',
               maxWidth: 300,
+              overflowWrap: 'anywhere',
               padding: '10px 16px',
               background: 'rgba(255, 69, 58, 0.12)',
               borderRadius: 12,
@@ -412,17 +430,18 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
 
       {/* 底部：控制按钮 */}
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 20, width: '100%' }}>
-        <div style={{ display: 'flex', gap: 48, alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ display: 'flex', gap: 'clamp(12px, 7vw, 42px)', alignItems: 'center', justifyContent: 'center' }}>
           <CallControlButton
             label={muted ? t('realtime.unmute') : t('realtime.mute')}
             active={muted}
-            disabled={!isActive}
-            onClick={toggleMute}
+            disabled={!isActive || !audio || audioBusy}
+            onClick={() => void updateAudio({ muted: !muted })}
           >
-            {muted ? <MicOffIcon size={22} /> : <MicOnIcon size={22} />}
+            {muted ? <MicOff size={22} /> : <Mic size={22} />}
           </CallControlButton>
 
           <button
+            aria-label={t('realtime.hangup')}
             onClick={handleHangup}
             style={{
               width: 68,
@@ -447,16 +466,16 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
               e.currentTarget.style.boxShadow = '0 6px 24px rgba(255, 59, 48, 0.4)';
             }}
           >
-            <HangupIcon size={28} />
+            <Phone size={28} fill="currentColor" style={{ transform: 'rotate(135deg)' }} />
           </button>
 
           <CallControlButton
             label={speakerOn ? t('realtime.speaker_off') : t('realtime.speaker_on')}
             active={!speakerOn}
-            disabled={!isActive}
-            onClick={toggleSpeaker}
+            disabled={!isActive || !audio || audioBusy}
+            onClick={() => void updateAudio({ speakerOn: !speakerOn })}
           >
-            {speakerOn ? <SpeakerOnIcon size={22} /> : <SpeakerOffIcon size={22} />}
+            {speakerOn ? <Volume2 size={22} /> : <VolumeX size={22} />}
           </CallControlButton>
         </div>
 
@@ -493,6 +512,7 @@ export default function RealtimeCallOverlay({ onClose, onMinimize }: RealtimeCal
         }
       `}</style>
     </div>
+    </>
   );
 }
 
@@ -547,22 +567,22 @@ function CallControlButton({ label, active, disabled, onClick, children }: CallC
 
 /* ===== 悬浮小窗：通话最小化时显示，可拖动并吸附边缘 ===== */
 interface RealtimeCallBubbleProps {
+  characterId: string;
+  state: CallState;
+  duration: number;
+  muted: boolean;
+  aiSpeaking: boolean;
   onExpand: () => void;
-  onClose: () => void;
 }
 
 const BUBBLE_SIZE = 56;
 const BUBBLE_MARGIN = 12;
 const BUBBLE_TOP_MIN = 60;
 
-export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProps) {
+function RealtimeCallBubble({ characterId, state, duration, muted, aiSpeaking, onExpand }: RealtimeCallBubbleProps) {
   const { t } = useTranslation();
-  const [state, setState] = useState<CallState>('connecting');
-  const [duration, setDuration] = useState(0);
-  const [aiSpeaking, setAiSpeaking] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const unlistenRef = useRef<UnlistenFn | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     startX: number; startY: number;
@@ -572,55 +592,6 @@ export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProp
     x: number; y: number;
   } | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: UnlistenFn | undefined;
-    void (async () => {
-      const fn = await listen<RealtimeEvent>('realtime:event', (e) => {
-        const ev = e.payload;
-        switch (ev.type) {
-          case 'state_changed':
-            if (ev.state) {
-              setState(ev.state);
-              if (ev.state === 'idle') break;
-              if (ev.state === 'error') setAiSpeaking(false);
-            }
-            break;
-          case 'ai_audio_started':
-            setAiSpeaking(true);
-            break;
-          case 'ai_audio_finished':
-            setAiSpeaking(false);
-            break;
-          case 'duration_tick':
-            if (typeof ev.seconds === 'number') setDuration(ev.seconds);
-            break;
-        }
-      });
-
-      unlisten = fn;
-      if (cancelled) {
-        fn();
-        return;
-      }
-      try {
-        const status = await invoke<{ state: CallState }>('get_realtime_status', { characterId: getCharacterId() ?? undefined });
-        if (!cancelled && status.state) setState(status.state);
-      } catch { /* 忽略 */ }
-    })();
-
-    return () => {
-      cancelled = true;
-      unlisten?.();
-      unlistenRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (state === 'idle') onClose();
-  }, [state, onClose]);
-
-  // 初始定位到右上角
   useEffect(() => {
     if (pos !== null) return;
     const el = containerRef.current;
@@ -657,7 +628,7 @@ export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProp
     };
 
     setDragging(true);
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
   }, [pos]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
@@ -726,7 +697,7 @@ export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProp
     setPos({ x: snapX, y: snapY });
     dragRef.current = null;
 
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
 
     if (!wasDragging) {
       onExpand();
@@ -743,6 +714,9 @@ export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProp
   return (
     <div
       ref={containerRef}
+      role="button" tabIndex={0}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onExpand(); } }}
+      aria-label={t('realtime.contact_name')}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -769,7 +743,7 @@ export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProp
         overflow: 'visible',
         transform: dragging ? 'scale(1.05)' : 'scale(1)',
       }}
-      title={characterName(getCharacterId() || '') || t('realtime.contact_name')}
+      title={characterName(characterId) || t('realtime.contact_name')}
     >
       {/* 脉冲环 */}
       {(isActive || isConnecting) && !dragging && (
@@ -792,7 +766,7 @@ export function RealtimeCallBubble({ onExpand, onClose }: RealtimeCallBubbleProp
       )}
 
       {/* 图标/文字 */}
-      {isActive ? (
+      {isActive && muted ? <MicOff color="white" size={23} /> : isActive ? (
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
           <rect x="9" y="3" width="6" height="11" rx="3" fill="#fff" />
           <path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" opacity="0.9" />

@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::brain::coding_agent::CodingImage;
-use crate::commands::coding_agent::CODING_AGENT;
+use crate::brain::coding_agent::CODING_AGENT;
 use crate::state::AppState;
 use crate::tools::types::{
     PermissionResult, Tool, ToolCategory, ToolResult, ToolRiskTier, ToolUseContext, ValidationResult,
@@ -94,7 +94,7 @@ fn send_image_to_wechat(
         }
     }
 
-    crate::commands::chat::emit_channel_activity(app_handle, char_id, "wechat");
+    crate::chat_delivery::emit_channel_activity(app_handle, char_id, "wechat");
     // 实时插入 AI 图片气泡
     let _ = app_handle.emit(
         "chat:assistant_image",
@@ -116,7 +116,7 @@ fn send_image_to_wechat(
         // 走统一出口：横幅窗口空闲时被冻结，emit 前需先解冻。
         // 面对面时那句提醒走口头，横幅只报「有图」，不冒充 LINE 文本消息。
         let preview = if caption.is_empty() || face_to_face { "[图片]".to_string() } else { caption.to_string() };
-        crate::commands::window::emit_message_banner(
+        crate::webview_lifecycle::emit_message_banner(
             app_handle,
             json!({
                 "character_id": char_id,
@@ -290,7 +290,7 @@ impl Tool for SendImageTool {
                 }
                 Err(e) => return Err(format!("读取图片失败: {}", e)),
             };
-            let mime = crate::commands::config::detect_image_mime(&bytes).to_string();
+            let mime = crate::utils::image_mime::detect_image_mime(&bytes).to_string();
             let b64 = STANDARD.encode(&bytes);
             // 副本保存到用户数据目录 images/（历史重载时按相对路径懒加载）
             let data_dir = crate::utils::path::get_user_data_dir();

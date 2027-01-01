@@ -204,6 +204,15 @@ impl TakesFenceData {
 }
 
 impl TakesFence {
+    /// 清空全部 takes 围栏表格并持久化
+    pub fn clear_all(&self) {
+        {
+            let mut data = self.inner.write();
+            *data = TakesFenceData::new();
+        }
+        let _ = self.save_to_disk();
+    }
+
     pub fn new(store_path: PathBuf) -> Self {
         let mut data = TakesFenceData::new();
         if store_path.exists() {

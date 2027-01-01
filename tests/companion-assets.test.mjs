@@ -1,3 +1,4 @@
+// @test-requires assets
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import sharp from 'sharp';
@@ -42,7 +43,7 @@ const bundle = await build({ entryPoints: ['src/chibi/motionRegistry.ts'], bundl
 const { resolveMotion } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
 assert.equal(resolveMotion('gift', 'nana').name, 'idle');
 assert.equal(resolveMotion('gift', 'vivian').name, 'idle');
-assert.equal(resolveMotion('tend', 'vivian').name, 'idle');
+assert.equal(resolveMotion('tend', 'vivian').name, 'tend');
 // nana 没有 happy 帧序列，但图集里画过同名格位：角色门应回落到那张神态，而不是抹成 idle。
 assert.equal(resolveMotion('happy', 'nana').name, 'happy');
 assert.equal(resolveMotion('happy', 'vivian').name, 'happy');

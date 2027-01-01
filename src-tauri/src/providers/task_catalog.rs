@@ -5,6 +5,7 @@
 //! 契约、进哪个并发组、走哪条回退链，以及它自己的采样参数。
 use once_cell::sync::Lazy;
 use serde::Deserialize;
+use std::borrow::Cow;
 
 /// 用户可见的模型档位。只有这里会被渲染成一排可配置槽位。
 #[derive(Debug, Deserialize)]
@@ -17,7 +18,7 @@ pub struct TaskTierSpec {
     pub instruction: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRouteSpec {
     pub id: String,
@@ -58,49 +59,60 @@ struct Catalog {
     tasks: Vec<TaskRouteSpec>,
 }
 
-fn catalog()->&'static Catalog {
- static CACHE:Lazy<std::sync::Mutex<Option<(String,&'static Catalog)>>>=Lazy::new(||std::sync::Mutex::new(None));
- let key=crate::character_packages::active().iter().map(|p|p.id.clone()).collect::<Vec<_>>().join(",");let mut cache=CACHE.lock().unwrap();
- if let Some((k,value))=&*cache{if *k==key{return *value;}}
-    let mut value: serde_json::Value = serde_json::from_str(include_str!("../../prompts/routing/task_catalog.json")).expect("valid shared task route catalog");
-    let template = value["tasks"].as_array().unwrap().iter().find(|t|t["id"]=="dialogue").unwrap().clone();
-    let declared: std::collections::HashSet<String> = value["tasks"].as_array().unwrap().iter()
-        .filter_map(|t|t["id"].as_str().map(str::to_owned)).collect();
-    for package in crate::character_packages::active() {
-        let id=format!("companion_{}",package.id);
-        if declared.contains(&id) { continue; }
-        let mut task=template.clone(); task["id"]=id.into();
-        task["hidden"]=false.into(); task["labelKey"]=package.name.clone().into();
-        task["helpKey"]=format!("{} · model override",package.name).into();
-        value["tasks"].as_array_mut().unwrap().push(task);
+// Only the bundled catalog has process lifetime. Character overrides borrow
+// routing semantics from dialogue and own their display fields independently.
+static BASE: Lazy<Catalog> = Lazy::new(|| {
+    serde_json::from_str(include_str!("../../prompts/routing/task_catalog.json"))
+        .expect("valid shared task route catalog")
+});
+
+fn base_task(id: &str) -> Option<&'static TaskRouteSpec> {
+    BASE.tasks.iter().find(|spec| spec.id == id)
+}
+
+fn route_template(task: &str) -> Option<&'static TaskRouteSpec> {
+    base_task(task).or_else(|| {
+        let id = task.strip_prefix("companion_")?;
+        if !crate::character_packages::contains(id) { return None; }
+        base_task("dialogue")
+    })
+}
+
+fn companion(id: String, name: String) -> TaskRouteSpec {
+    TaskRouteSpec {
+        id, hidden: false, help_key: format!("{name} · model override"), label_key: name,
+        ..base_task("dialogue").expect("dialogue task template").clone()
     }
-    let catalog=Box::leak(Box::new(serde_json::from_value::<Catalog>(value).expect("valid character task route catalog")));
-    *cache=Some((key,catalog));catalog
 }
 
-pub fn tiers() -> &'static [TaskTierSpec] {
-    &catalog().tiers
+pub fn tiers() -> &'static [TaskTierSpec] { &BASE.tiers }
+
+pub fn tasks() -> Vec<Cow<'static, TaskRouteSpec>> {
+    let mut tasks: Vec<_> = BASE.tasks.iter().map(Cow::Borrowed).collect();
+    for (character, name) in crate::character_packages::active_identities() {
+        let id = format!("companion_{character}");
+        if base_task(&id).is_none() { tasks.push(Cow::Owned(companion(id, name))); }
+    }
+    tasks
 }
 
-pub fn tasks() -> &'static [TaskRouteSpec] {
-    &catalog().tasks
-}
-
-pub fn find(task: &str) -> Option<&'static TaskRouteSpec> {
-    catalog().tasks.iter().find(|spec| spec.id == task)
+pub fn find(task: &str) -> Option<Cow<'static, TaskRouteSpec>> {
+    if let Some(spec) = base_task(task) { return Some(Cow::Borrowed(spec)); }
+    let name = crate::character_packages::active_name(task.strip_prefix("companion_")?)?;
+    Some(Cow::Owned(companion(task.into(), name)))
 }
 
 pub fn find_tier(tier: &str) -> Option<&'static TaskTierSpec> {
-    catalog().tiers.iter().find(|spec| spec.id == tier)
+    tiers().iter().find(|spec| spec.id == tier)
 }
 
-/// 任务所属档位名；非 LLM 任务或未声明档位时返回 None。
 pub fn tier_of(task: &str) -> Option<&'static str> {
-    find(task).and_then(|spec| spec.tier.as_deref())
+    route_template(task).and_then(|spec| spec.tier.as_deref())
 }
 
 /// Logical task prompts remain unchanged when the provider falls back.
-pub fn prompt(spec: &TaskRouteSpec) -> String {
+pub fn prompt(spec: impl std::borrow::Borrow<TaskRouteSpec>) -> String {
+    let spec = spec.borrow();
     format!("[TASK CONTRACT: {}]\n{}\nThe caller's more specific output protocol and user constraints remain authoritative within this task.", spec.id, spec.instruction)
 }
 
@@ -111,7 +123,7 @@ pub fn prompt(spec: &TaskRouteSpec) -> String {
 pub fn route_keys(task: &str) -> Vec<&str> {
     let mut keys = vec![task];
     let mut current = task;
-    while let Some(parent) = find(current).and_then(|spec| spec.fallback.as_deref()) {
+    while let Some(parent) = route_template(current).and_then(|spec| spec.fallback.as_deref()) {
         if keys.contains(&parent) { break; }
         keys.push(parent);
         current = parent;
@@ -140,7 +152,8 @@ mod tests {
         let mut ids = HashSet::new();
         let mut instructions = HashSet::new();
         let defaults = crate::config::manager::AppConfig::default();
-        for spec in tasks().iter() {
+        let all = tasks();
+        for spec in &all {
             assert!(ids.insert(&spec.id), "duplicate task {}", spec.id);
             // companion_<角色> 是 companion 模板按角色生成的独立路由，指令有意复用。
             let companion_alias = spec.id.starts_with("companion_");
@@ -148,7 +161,8 @@ mod tests {
                 assert!(instructions.insert(&spec.instruction), "identical task prompt {}", spec.id);
             }
             assert!(spec.instruction.len() > 150);
-            assert!(spec.id.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+            assert!(spec.id.chars().all(|c| c.is_ascii_lowercase() || c == '_'
+                || (companion_alias && (c.is_ascii_digit() || c == '-'))));
             assert!(spec.group_key.starts_with("config.routing_group_"));
             if companion_alias {
                 // 角色专属路由在设置页直接显示角色名，而不是通用 i18n 键。
@@ -201,7 +215,8 @@ mod tests {
             assert!(!tier.instruction.trim().is_empty());
         }
         // 陪伴与工作两条产品线必须各自独占档位，不允许共用。
-        let work_members: Vec<&str> = tasks().iter()
+        let all = tasks();
+        let work_members: Vec<&str> = all.iter()
             .filter(|spec| spec.tier.as_deref() == Some("work"))
             .map(|spec| spec.id.as_str())
             .collect();

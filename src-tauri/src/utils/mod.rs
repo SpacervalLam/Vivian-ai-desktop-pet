@@ -1,5 +1,6 @@
 pub mod protocol_text;
 pub mod git_changes;
+pub(crate) mod git_repository;
 pub mod async_ttl_cache;
 pub mod action_text;
 pub mod autostart;
@@ -7,6 +8,8 @@ pub mod cancel_token;
 pub mod background_priority;
 pub mod environment;
 pub mod fs;
+pub(crate) mod text_file;
+pub(crate) mod image_mime;
 pub mod assets;
 pub mod sqlite;
 pub mod job_object;

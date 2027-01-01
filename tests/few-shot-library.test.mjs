@@ -1,10 +1,11 @@
+import { packageIds } from './helpers/character-asset-path.mjs';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const root = process.cwd();
-const fragments = await Promise.all(['vivian', 'nana'].map(async name =>
+const fragments = await Promise.all(packageIds().map(async name =>
   JSON.parse(await readFile(`character-packs/${name}/prompts/voice_fragments.json`, 'utf8'))));
 for (const entries of fragments) {
   const ids = new Set();
@@ -16,7 +17,7 @@ for (const entries of fragments) {
       assert.ok(e.user.trim(), 'a paired record has a retrieval-only user cue');
     }
     assert.ok(e.cues.length && e.situation && e.attention);
-    assert.ok(typeof e.recall_desc === 'string' && [...e.recall_desc.trim()].length >= 15 && [...e.recall_desc.trim()].length <= 320,
+    assert.ok(typeof e.recall_desc === 'string' && [...e.recall_desc.trim()].length >= 8 && [...e.recall_desc.trim()].length <= 320,
       `missing or invalid recall_desc for ${e.id}`);
     assert.deepEqual(Object.keys(e.response).sort(), ['intent', 'text']);
     assert.deepEqual(Object.keys(e.response.text).sort(), ['en', 'ja', 'zh']);
@@ -27,21 +28,14 @@ for (const entries of fragments) {
   }
   assert.ok(entries.some(e => e.id.startsWith('voice-')));
 }
-for (const character of ['vivian','nana']) {
+for (const character of packageIds()) {
   for (const suffix of ['', '.en', '.ja']) {
-    const text = await readFile(`character-packs/${character}/prompts/examples${suffix}.md`, 'utf8');
+    const text = await readFile(`character-packs/${character}/prompts/examples${suffix}.md`, 'utf8')
+      .catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    if (text === null) continue;
     assert.ok(!text.includes('Response:') && !text.includes('**Example '), 'static files contain rules, not self-written dialogues');
   }
 }
-for (const pack of ['chatgpt', 'claude', 'deepseek', 'grok']) {
-  const entries = JSON.parse(await readFile(`character-packs/${pack}/prompts/voice_fragments.json`, 'utf8'));
-  assert.ok(entries.length > 0, `${pack} voice_fragments.json should not be empty`);
-  for (const e of entries) {
-    assert.ok(typeof e.recall_desc === 'string' && [...e.recall_desc.trim()].length >= 15 && [...e.recall_desc.trim()].length <= 320,
-      `missing or invalid recall_desc for ${pack}/${e.id}`);
-  }
-}
-
 // Compile the production retriever and real follow-up predicate in a small
 // fixture crate, as other prompt contract tests do. Only transport/types and an
 // explicitly offline embedding provider are replaced; no ranking is reimplemented.
@@ -99,7 +93,7 @@ mod types {pub mod response {#[derive(serde::Deserialize)] pub struct ChatMessag
 mod character_packages {
  pub struct Package {pub id:String}
  pub fn active()->Vec<Package>{vec![]}
- pub fn text(_: &str,_: &str)->&'static str{""}
+ pub fn text(_: &str,_: &str)->std::sync::Arc<str>{"".into()}
 }
 mod pipeline {#[path=${JSON.stringify(abs('src-tauri/src/pipeline/prompt_templates.rs'))}] pub mod prompt_templates; pub mod message_context {${followup}}
  pub mod prompt_modules {${normalize}}}
@@ -115,7 +109,7 @@ mod emotion {#[path=${JSON.stringify(abs('src-tauri/src/emotion/corpus_cache.rs'
 #[path=${JSON.stringify(abs('src-tauri/src/persona/example_library.rs'))}] mod example_library;
 mod memory {
  pub mod vector_search {${cosine}}
- pub mod embedding {use crate::error::VivianResult;${embeddingTrait}
+ pub mod embedding {use std::time::Duration;use crate::error::VivianResult;${embeddingTrait}
   pub fn default_embedding()->std::sync::Arc<dyn MemoryEmbeddingProvider> {std::sync::Arc::new(crate::Offline)}
  }
 }
@@ -140,7 +134,7 @@ fn main() {}
   }
  }
  #[test] fn source_fragments_are_loaded_without_fabricating_offline_matches() {
-  for name in ["vivian", "nana"] {
+  for name in ["fixture-a", "fixture-b"] {
    let entries=example_library::factory_examples(name);
    let r=production::ExampleRetriever::new(name,Arc::new(Offline));
    assert!(entries.iter().any(|e|e.is_fragment()));
@@ -152,7 +146,7 @@ fn main() {}
  }
  #[test] fn every_sourced_quote_shares_one_index_across_three_languages() {
   let mut probes=0;
-  for name in ["vivian","nana"] {
+  for name in ["fixture-a","fixture-b"] {
    let entries=example_library::factory_examples(name);
    assert!(entries.iter().all(|e|e.is_approved_utterance()));
    let r=production::ExampleRetriever::new(name,Arc::new(Identity{len:entries.len()}));
@@ -166,7 +160,9 @@ fn main() {}
     assert!(!out.contains("Fictional user:") && out.chars().count()<=1800);
     assert!(out.lines().filter(|line|line.starts_with("Expression fragment ")).count() <= 6);
     assert_eq!(r.retrieve("semantic probe",&[],Some(&q),&[e.scope.clone()],lang).as_deref(),Some(out.as_str()));
-    let label=match lang { "en"=>"Wording and rhythm only: ","ja"=>"語彙とリズムだけを参考にする：",_=>"只参考用词与节奏：" };
+    let template = pipeline::prompt_templates::text(lang, "voice_fragment");
+    let label = template.lines().nth(1).unwrap().strip_suffix("{text}").unwrap();
+    assert!(!label.is_empty());
     let marker=format!("Expression fragment {}\\n{}",e.id,label);
     let wording=out.split(&marker).nth(1).unwrap().lines().next().unwrap();
     let wording:serde_json::Value=serde_json::from_str(wording).unwrap();

@@ -1,11 +1,20 @@
 {
   "name": "vivian",
   "version": "1.0.19",
+  "license": "Apache-2.0",
   "description": "Vivian AI Desktop Pet - Rust + Tauri + React",
   "type": "module",
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:frontend": "node scripts/run-tests.mjs --frontend",
+    "prepare:sqlite-vec": "python scripts/prepare-sqlite-vec.py",
+    "test:logic": "node scripts/run-tests.mjs --logic",
+    "test:native": "node scripts/run-tests.mjs --native",
+    "test:assets": "node scripts/run-tests.mjs --assets",
+    "test:renderer": "node scripts/run-tests.mjs --renderer",
+    "test:companion": "cargo test --locked --manifest-path src-tauri/companion-contracts/Cargo.toml -j 1",
+    "test:providers": "cargo test --locked --manifest-path src-tauri/provider-contracts/Cargo.toml -j 1",
+    "test:character-contracts": "cargo test --locked --manifest-path src-tauri/character-package-contracts/Cargo.toml -j 1 -- --test-threads=1",
     "test:desktop": "node scripts/run-tests.mjs --live",
     "test:rust": "node scripts/run-rust-tests.mjs",
     "test:extensions": "node tests/extension-panels.test.mjs && node scripts/run-rust-tests.mjs --extensions",
@@ -22,12 +31,14 @@
     "eval:prompts": "node scripts/evaluate-prompts.mjs",
     "eval:prompts:live": "node scripts/evaluate-prompts.mjs --live",
     "eval:prompts:snapshot": "node scripts/evaluate-prompts.mjs --snapshot",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p plugins/3d-apartment/tsconfig.json",
-    "check": "npm run typecheck && npm test && npm run test:contracts && npm run test:tools && npm run test:speech",
+    "typecheck": "tsc --noEmit",
+    "check": "node scripts/check-project.mjs",
+    "check:core": "node scripts/check-project.mjs --without-packs",
+    "check:all": "node scripts/check-project.mjs --with-packs",
     "predev": "npm run build:mobile",
     "dev": "vite",
     "build:mobile": "esbuild src/mobileMemory.ts --bundle --format=iife --global-name=MemoryPresentation --target=es2020 --outfile=src-tauri/src/remote/frontend/memory-presentation.js",
-    "build": "npm run build:mobile && tsc && vite build && npm run package:resources && npm run package:characters && node scripts/check-apartment-plugin.mjs --core",
+    "build": "npm run build:mobile && tsc && vite build && npm run package:resources && npm run package:characters",
     "package:resources": "node scripts/package-resources.mjs",
     "package:bundle": "node scripts/package-bundle.mjs",
     "audit:rust-size": "node scripts/audit-rust-size.mjs",
@@ -44,9 +55,6 @@
     "check:chibi-scale": "node scripts/check-chibi-scale.mjs",
     "downscale:wallpapers": "node scripts/downscale-wallpapers.mjs",
     "calibrate:chibi-default-size": "node scripts/calibrate-chibi-default-size.mjs",
-    "check:agent-track": "esbuild plugins/3d-apartment/tools/room/check-agent-track.ts --bundle --platform=node --format=esm --outfile=tmp/check-agent-track.mjs --log-level=warning && node tmp/check-agent-track.mjs",
-    "check:world-route": "node plugins/3d-apartment/tools/room/check-world-route.mjs",
-    "build:apartment": "npm run build --workspace @vivian/3d-apartment",
     "package:small": "node scripts/package-small.mjs",
     "package:sparse": "node scripts/package-small.mjs --sparse",
     "package:compatibility": "node scripts/package-compatibility.mjs",
@@ -90,8 +98,5 @@
     "sharp": "^0.35.4",
     "typescript": "^5.6.3",
     "vite": "^5.4.10"
-  },
-  "workspaces": [
-    "plugins/3d-apartment"
-  ]
+  }
 }

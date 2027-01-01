@@ -99,13 +99,15 @@ impl GeminiProvider {
             "temperature": self.base.effective_temperature(),
             "maxOutputTokens": self.base.effective_max_tokens(),
         });
-        // Structured Outputs: Gemini 通过 generationConfig.responseSchema 约束输出
-        // 与 responseMimeType=application/json 配合使用
-        // 注意：Gemini 不支持 JSON Schema 的 $ref / $defs，需内联解析后再注入
+        // Google official endpoints accept JSON Schema directly via responseJsonSchema.
+        // Third-party/reverse-proxy gateways receive an OpenAPI 3.0-compatible responseSchema.
         if let Some(schema) = json_schema {
             generation_config["responseMimeType"] = json!("application/json");
-            let sanitized = Self::resolve_schema_refs(schema);
-            generation_config["responseSchema"] = sanitized;
+            if Self::supports_native_json_schema_endpoint(&self.base.base_url) {
+                generation_config["responseJsonSchema"] = schema.clone();
+            } else {
+                generation_config["responseSchema"] = Self::sanitize_legacy_schema(schema);
+            }
         }
         // Thinking fields belong to the request adapter.
         if let Some(cfg) = generation_config.as_object_mut() {
@@ -167,6 +169,61 @@ impl GeminiProvider {
     ///
     /// Gemini 的 `responseSchema` 不支持 `$ref` / `$defs`，
     /// 需要在发送前将所有引用展开为内联定义。
+    fn supports_native_json_schema_endpoint(base_url: &str) -> bool {
+        reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|host| {
+                host == "generativelanguage.googleapis.com"
+                    || host == "aiplatform.googleapis.com"
+                    || host.ends_with("-aiplatform.googleapis.com")
+            })
+    }
+
+    /// Convert a standard JSON Schema into the OpenAPI 3.0 subset accepted by legacy
+    /// Gemini `responseSchema` gateways: inline `$ref`/`$defs`, drop `additionalProperties`,
+    /// and rewrite `type: ["T", "null"]` unions into `type: "T", nullable: true`.
+    fn sanitize_legacy_schema(schema: &serde_json::Value) -> serde_json::Value {
+        Self::convert_legacy_schema_node(Self::resolve_schema_refs(schema))
+    }
+
+    fn convert_legacy_schema_node(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(mut obj) => {
+                obj.remove("additionalProperties");
+                if let Some(types) = obj.get("type").and_then(|v| v.as_array()) {
+                    let mut non_null: Vec<&str> = Vec::new();
+                    let mut has_null = false;
+                    for item in types {
+                        match item.as_str() {
+                            Some("null") => has_null = true,
+                            Some(other) => non_null.push(other),
+                            None => {}
+                        }
+                    }
+                    if non_null.len() == 1 {
+                        let single = non_null[0].to_string();
+                        obj.insert("type".to_string(), json!(single));
+                        if has_null {
+                            obj.insert("nullable".to_string(), json!(true));
+                        }
+                    }
+                }
+                let converted = obj
+                    .into_iter()
+                    .map(|(k, v)| (k, Self::convert_legacy_schema_node(v)))
+                    .collect();
+                serde_json::Value::Object(converted)
+            }
+            serde_json::Value::Array(arr) => serde_json::Value::Array(
+                arr.into_iter()
+                    .map(Self::convert_legacy_schema_node)
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
     fn resolve_schema_refs(schema: &serde_json::Value) -> serde_json::Value {
         let defs = schema
             .get("$defs")
@@ -953,6 +1010,34 @@ mod routing_protocol_tests {
     }
 
     #[test]
+    fn native_json_schema_preserves_constraints_and_gateways_keep_legacy_format() {
+        let schema = json!({
+            "type":"object", "additionalProperties":false,
+            "properties":{"item":{"$ref":"#/$defs/item"}},
+            "$defs":{"item":{"type":["string","null"]}}, "required":["item"]
+        });
+        let build = |endpoint: &str| {
+            let provider =
+                GeminiProvider::new("test", "gemini-helium", endpoint, 0.0, 128, None, None);
+            provider
+                .base
+                .finalize_body(provider.build_body(&[], &Some(schema.clone())))
+        };
+        let native = build("https://generativelanguage.googleapis.com");
+        assert_eq!(native["generationConfig"]["responseJsonSchema"], schema);
+        let vertex = build("https://us-central1-aiplatform.googleapis.com/v1beta1");
+        assert_eq!(vertex["generationConfig"]["responseJsonSchema"], schema);
+        let proxy = build("https://gateway.invalid");
+        let config = &proxy["generationConfig"];
+        assert_eq!(
+            config["responseSchema"]["properties"]["item"],
+            json!({"type": "string", "nullable": true})
+        );
+        assert!(config["responseSchema"].get("additionalProperties").is_none());
+        assert!(config.get("responseJsonSchema").is_none());
+    }
+
+    #[test]
     fn gemini_38_plain_speech_and_structured_output_are_separate() {
         let provider =
             GeminiProvider::new("local-test", "gemini-3.8-flash", "", 1.0, 2048, None, None);
@@ -985,9 +1070,13 @@ mod routing_protocol_tests {
             structured["generationConfig"]["responseMimeType"],
             "application/json"
         );
+        assert_eq!(
+            structured["generationConfig"]["responseJsonSchema"]["properties"]["text"]["type"],
+            "string"
+        );
         assert!(structured["generationConfig"]
             .get("responseSchema")
-            .is_some());
+            .is_none());
         let legacy =
             GeminiProvider::new("local-test", "gemini-2.5-flash", "", 1.0, 2048, None, None);
         legacy.set_request_customization(

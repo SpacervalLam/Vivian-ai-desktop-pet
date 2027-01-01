@@ -1,8 +1,27 @@
 //! Source attribution shared by recall, tools and conversation evidence.
 use serde_json::Value;
 
+/// Explicit provenance wins over the legacy ID heuristic. Orientation is a
+/// character's initial experience, while fictional background stays attributed.
+pub fn authored_context(id: &str, meta: &Value) -> bool {
+    if meta["fictional_backstory"] == true {
+        return true;
+    }
+    if meta["seed_kind"] == "orientation" {
+        return false;
+    }
+    match field(meta, "source") {
+        Some("system_seed" | "environment_preset") => true,
+        Some("direct") if field(meta, "speaker") == Some("user") => false,
+        _ => id.starts_with("seed_"),
+    }
+}
+
 /// UI visibility does not affect storage or recall eligibility.
 pub fn visible_in_memory_page(meta: &Value) -> bool {
+    if meta["seed_kind"] == "orientation" {
+        return meta["fictional_backstory"] != true;
+    }
     meta["fictional_backstory"] != true
         && !matches!(meta["source"].as_str(),
             Some("system_seed" | "environment_preset" | "quiet_control"))
@@ -57,6 +76,7 @@ pub fn recall_label(meta: &Value) -> &'static str {
         Some("subjective") => "角色想法；非已确认事实",
         Some("reference") => "参考资料；非用户经历",
         Some("ongoing_task") => "关注与约定；按维护范围和状态理解，候选不代表已授权",
+        Some("work_record") => "工作侧执行记录（含过程、产物与验证）；非用户逐字原话",
         Some("self_state") => "她自述的当前状态；非用户经历",
         Some("fact") if field(meta, "evidence_kind") == Some("sticker") => "已发送贴纸的记录；非口头原话",
         Some("fact")
@@ -151,6 +171,17 @@ pub fn recall_key(meta: &Value, plain: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn explicit_history_and_fictional_background_override_legacy_seed_ids() {
+        use serde_json::json;
+        assert!(authored_context("seed_legacy", &json!({})));
+        assert!(!authored_context("seed_user", &json!({"source":"direct", "speaker":"user"})));
+        assert!(authored_context("seed_unknown", &json!({"source":"unknown"})));
+        assert!(authored_context("imported", &json!({"source":"environment_preset"})));
+        assert!(!authored_context("seed_orientation", &json!({"source":"system_seed","seed_kind":"orientation"})));
+        assert!(authored_context("seed_orientation", &json!({"seed_kind":"orientation","fictional_backstory":true})));
+    }
+
     #[test]
     fn direct_is_not_a_global_visibility_grant() {
         let m = json!({"speaker":"user","listener":"nana","knowledge_source":"direct"});

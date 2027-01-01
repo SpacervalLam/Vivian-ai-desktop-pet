@@ -119,6 +119,7 @@ impl CodingAgentService {
             "resume" => session.input_queue.pause(false),
             _ => return Err("未知的待发消息操作".into()),
         }
+        session.revision = session.revision.saturating_add(1);
         session.updated_at = chrono::Utc::now().timestamp_millis();
         drop(sessions);
         self.persist();
@@ -164,6 +165,7 @@ impl CodingAgentService {
                 true,
                 false,
                 Some(next),
+                None,
             ) {
                 tracing::warn!("Queued input remains pending: {error}");
             }
@@ -207,27 +209,37 @@ impl CodingAgentService {
                     tool_call_id: None,
                     timestamp: chrono::Utc::now().timestamp_millis(),
                 };
+                let resolved_actor = input
+                    .payload
+                    .actor
+                    .clone()
+                    .filter(|a| !a.trim().is_empty())
+                    .unwrap_or_else(|| "user".into());
                 if session.input_queue.remove(&input.id).is_err() {
                     break;
                 }
+                let msg_idx = session.messages.len();
                 session.messages.push(message.clone());
+                session.message_actors.insert(msg_idx, resolved_actor.clone());
+                Self::record_participant_locked(session, &resolved_actor);
+                session.revision = session.revision.saturating_add(1);
                 session.updated_at = message.timestamp;
-                messages.push((input.id, message));
+                messages.push((input.id, message, resolved_actor));
             }
         }
         if !messages.is_empty() {
             self.persist();
             self.emit_input_queue(app, id);
-            for (queued_id, message) in messages {
+            for (queued_id, message, actor) in messages {
                 super::super::coding_event_log::record(
                     id,
                     None,
                     "steering_delivered",
-                    serde_json::json!({"queued_id":queued_id,"content":message.content}),
+                    serde_json::json!({"queued_id":queued_id,"actor":actor,"content":message.content}),
                 );
                 let _ = app.emit(
                     "coding:user_message",
-                    serde_json::json!({"session_id":id,"queued_id":queued_id,"message":message}),
+                    serde_json::json!({"session_id":id,"queued_id":queued_id,"actor":actor,"message":message}),
                 );
             }
         }

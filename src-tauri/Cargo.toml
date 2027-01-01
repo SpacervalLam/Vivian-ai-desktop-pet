@@ -1,6 +1,7 @@
 [package]
 name = "vivian"
 version = "1.0.19"
+license = "Apache-2.0"
 description = "Vivian AI Desktop Pet"
 authors = ["Vivian"]
 edition = "2021"
@@ -97,6 +98,7 @@ tiktoken-rs = "0.12"
 # JavaScript 插件宿主（boa_engine 0.21）——让插件贡献任意可执行 JS 代码
 boa_engine = { version = "0.21", features = [] }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+quick-xml = "0.41"
 # 可选资源包里的重型二进制以 .lz 存放（纯 Rust，无 C 依赖）：
 # 同一份 node.exe，DEFLATE 压到 31.5 MiB，LZMA 只要 21.1 MiB
 lzma-rs = "0.3"
@@ -164,6 +166,7 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_Media_Multimedia",
+    "Win32_System_Performance",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Variant",

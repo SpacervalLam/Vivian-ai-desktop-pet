@@ -16,6 +16,9 @@ function memoryFixture(owner) {
   const event=(id,quote,phase)=>({id:'walk',title:'一起完成散步计划',detail:quote,phase,source_message_id:id,source_quote:quote});
   const summary=(record,events,status='complete')=>({id:'summary-'+record.id,content:name+'的会话摘要（时间待定）',tags:[],created_at:record.ended_at,metadata:{record_kind:'session_summary',conversation_id:record.id,event_schema_version:1,summary_status:status,completed_parts:1,total_parts:2,summary_parts:[{events}]}});
   return {conversations:[first,second],memories:[
+    ...(reviewFixture ? [{id:owner+'-work',content:'季度报告',tags:['work_record'],created_at:1780000001,
+      metadata:{record_kind:'work_record',work_record:{session_id:'review-1',title:'季度报告',status:'completed',
+        review_notes:['第一版图例缺失','修订版图例完整'],lessons:['逐页核对图例<script>']}}}] : []),
     ...(ongoingFixtures ? [{id:owner+'-ongoing',content:'近期项目摘要',tags:['ongoing_task'],created_at:1780100100,
       metadata:{record_kind:'ongoing_task',ongoing_task:{title:'番剧清单',goal:'整理看番记录',trigger:'追番进展',status:'candidate',mode:'continuous',updated_at:1780100100,
         entries:[{key:'frieren',label:'葬送的芙莉莲<script>',state:'planned',detail:'以后想看',evidence:{source_id:owner+'-turn-0',quote:'想看芙莉莲',timestamp:1780000000}}]}}}] : []),
@@ -30,6 +33,7 @@ function memoryFixture(owner) {
 const requests=[];
 let memoryFailure=false, emptyMemory=false;
 let ongoingFixtures=false;
+let reviewFixture=false;
 let agreementPlanFixtures=false;
 const agreementPlans=[{id:'agreement-vivian',owner:'vivian',task:{title:'番剧清单',goal:'持续维护看番记录',trigger:'聊到追番进展',status:'active',mode:'continuous',revision:1,updated_at:1,entries:[]}},
   {id:'agreement-nana',owner:'nana',task:{title:'读书记录',goal:'持续维护读书记录',trigger:'聊到读书进度',status:'candidate',mode:'continuous',revision:1,updated_at:1,entries:[]}}];
@@ -119,25 +123,19 @@ try {
     const bounds=await evaluate(`(() => { const input=document.querySelector('.direct-input-bar').getBoundingClientRect(), nav=document.querySelector('.mobile-nav').getBoundingClientRect(), app=document.querySelector('.app').getBoundingClientRect(), layer=document.querySelector('.pet-layer').getBoundingClientRect();return {overflow:document.documentElement.scrollWidth>innerWidth, inputBottom:input.bottom, navTop:nav.top, navBottom:nav.bottom, appHeight:app.height,layerHeight:layer.height};})()`);
     assert(!bounds.overflow,JSON.stringify(bounds));assert(bounds.inputBottom<=h+1,JSON.stringify(bounds));assert(Math.abs(bounds.appHeight-h)<2,JSON.stringify(bounds));assert(bounds.layerHeight>0,JSON.stringify(bounds));
     assert.equal(await evaluate(`document.querySelector('.home-heading, #stageToggle')`),null);
-    await evaluate(`document.querySelector('[data-character="nana"]').click()`);
-    assert.equal(await evaluate(`document.querySelector('[data-character="nana"]').getAttribute('aria-pressed')`),'true');
-    await evaluate(`document.querySelector('[data-character="both"]').click()`);
-    assert.equal(await evaluate(`petBothMode`),true);
-    await evaluate(`document.querySelector('[data-character="vivian"]').click()`);
-    // Stage swipes and scrolling chat must not change the selected character or both mode.
-    for (const mode of ['single','both']) {
-      await evaluate(`setBothMode(${mode==='both'})`);
-      for (const target of ['petStage','directMessages']) for (const [dx,dy] of [[100,0],[-100,0],[0,-100],[0,100]]) {
-        const result=await evaluate(`(() => {
-          const el=document.getElementById('${target}');
-          const emit=(type,x,y)=>{const ev=new Event(type,{bubbles:true});Object.defineProperty(ev,'touches',{value:[{clientX:x,clientY:y}]});Object.defineProperty(ev,'changedTouches',{value:[{clientX:x,clientY:y}]});el.dispatchEvent(ev);};
-          emit('touchstart',150,200);emit('touchmove',150+${dx},200+${dy});emit('touchend',150+${dx},200+${dy});
-          closeNavigation();return {char:petActiveChar,both:petBothMode};
-        })()`);
-        assert.equal(result.char,'vivian');assert.equal(result.both,mode==='both');
-      }
+    await evaluate(`document.getElementById('stageSelect').click();document.querySelector('[data-character="nana"]').click()`);
+    assert.equal(await evaluate(`document.getElementById('petFigure').dataset.characterId`),'nana');
+    await evaluate(`document.getElementById('stageSelect').click();document.querySelector('[data-character="vivian"]').click()`);
+    // Stage swipes and scrolling chat must not change the selected character.
+    for (const target of ['petStage','directMessages']) for (const [dx,dy] of [[100,0],[-100,0],[0,-100],[0,100]]) {
+      const result=await evaluate(`(() => {
+        const el=document.getElementById('${target}');
+        const emit=(type,x,y)=>{const ev=new Event(type,{bubbles:true});Object.defineProperty(ev,'touches',{value:[{clientX:x,clientY:y}]});Object.defineProperty(ev,'changedTouches',{value:[{clientX:x,clientY:y}]});el.dispatchEvent(ev);};
+        emit('touchstart',150,200);emit('touchmove',150+${dx},200+${dy});emit('touchend',150+${dx},200+${dy});
+        closeNavigation();return currentCharId;
+      })()`);
+      assert.equal(result,'vivian');
     }
-    await evaluate(`document.querySelector('[data-character="vivian"]').click()`);
     if(w===390)await shot('home');
     // A right swipe starting in the middle of the screen opens the left drawer.
     await evaluate(`(() => {
@@ -198,7 +196,13 @@ try {
       memoryFailure=false;emptyMemory=true;await evaluate(`selectMemoryLayer('recent');loadMemories()`);
       assert.equal(await evaluate(`document.querySelectorAll('#memoryList .memory-turn').length`),0);
       assert(await evaluate(`document.getElementById('memoryList').textContent.includes('还没有对话记录')`));
-      emptyMemory=false;await evaluate(`selectMemoryLayer('facts');loadMemories();goHome()`);await delay(200);
+      emptyMemory=false;reviewFixture=true;await evaluate(`selectMemoryLayer('facts');loadMemories()`);await delay(250);
+      await evaluate(`document.getElementById('memorySearch').value='逐页核对';document.getElementById('memorySearch').dispatchEvent(new Event('input',{bubbles:true}))`);
+      assert.equal(await evaluate(`document.querySelectorAll('#memoryList .memory-entry').length`),1);
+      assert(await evaluate(`document.querySelector('#memoryList .memory-work-record[open]').textContent.includes('修订版图例完整')`));
+      assert.equal(await evaluate(`document.querySelector('#memoryList script')`),null);
+      console.log('PASS mobile work review history and lesson search');
+      reviewFixture=false;await evaluate(`document.getElementById('memorySearch').value='';document.getElementById('memorySearch').dispatchEvent(new Event('input',{bubbles:true}));loadMemories();goHome()`);await delay(200);
     }
     await evaluate(`toggleChatPanel()`);assert.equal(await evaluate(`getComputedStyle(document.querySelector('.chat-panel')).display`),'none');
     await evaluate(`toggleChatPanel()`);
@@ -322,17 +326,20 @@ try {
   }
   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});await evaluate(`navigateMobile('mind')`);await delay(250);await shot('mind-dark');
-  assert.equal(await evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()`),'#211f28');
+  const theme = () => evaluate(`['--bg','--text','--switch-bg'].map(key=>getComputedStyle(document.documentElement).getPropertyValue(key).trim())`);
+  assert.deepEqual(await theme(), ['#000000','#E7E7E7','rgba(255,255,255,.06)']);
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});await evaluate(`navigateMobile('diary')`);await delay(250);await shot('diary-light');
+  assert.deepEqual(await theme(), ['#F7F7FC','#2D3046','#EEEEF7']);
   await evaluate(`navigateMobile('mind')`);await delay(250);await shot('mind-light');
   await evaluate(`navigateMobile('todo');newTask();document.querySelector('[data-reminder-minutes="30"]').click()`);
   assert.equal(await evaluate(`document.getElementById('taskTime').type`),'datetime-local');
   assert(await evaluate(`Math.abs(new Date(document.getElementById('taskTime').value).getTime()-Date.now()-1800000)<61000`));
   await evaluate(`document.getElementById('taskMessage').value='半小时后喝水';document.getElementById('taskRepeat').value='3600';saveTask()`);await delay(150);
   const reminder=requests.findLast(r=>r.path==='/api/tasks'&&r.method==='POST');assert(reminder);assert.equal(JSON.parse(reminder.body).repeat_interval,3600);
-  await evaluate(`newTask();document.getElementById('taskMessage').value='每天打卡';document.getElementById('taskTime').value='2027-01-04T09:00';document.getElementById('taskRepeat').value='daily';saveTask()`);
+  const nextJanuary = `${new Date().getFullYear()+1}-01-04T09:00`;
+  await evaluate(`newTask();document.getElementById('taskMessage').value='每天打卡';document.getElementById('taskTime').value='${nextJanuary}';document.getElementById('taskRepeat').value='daily';saveTask()`);
   const daily=requests.findLast(r=>r.path==='/api/tasks'&&r.method==='POST');
-  assert.deepEqual(JSON.parse(daily.body),{message:'每天打卡',daily_start:'2027-01-04T09:00'});
+  assert.deepEqual(JSON.parse(daily.body),{message:'每天打卡',daily_start:nextJanuary});
   connectionFailure=true;await evaluate(`document.getElementById('mobileConnection').click()`);await delay(150);
   assert.equal(await evaluate(`document.getElementById('connectionBanner').hidden`),false);
   connectionFailure=false;await evaluate(`document.querySelector('[data-mobile-action="reconnect"]').click()`);await delay(250);

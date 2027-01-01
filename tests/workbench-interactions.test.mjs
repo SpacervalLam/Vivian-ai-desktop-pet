@@ -102,6 +102,121 @@ async function check(name, query, run) {
 }
 
 try {
+  await check('Rolling and stacking snow leaves the work draft and keyboard focus intact', '',
+    async ({ page, q, draft, editor, choose, calls, called }) => {
+      await expect(q('.composer-landing .composer-snow-bank')).toBeVisible();
+      await draft();
+      await expect(q('.composer-snow-bank')).toBeVisible();
+      await expect(q('.composer-snowfall')).toBeHidden();
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await expect(q('.composer-snowfall')).toBeVisible();
+      await editor.focus();
+      const { x, y, width } = await q('.ced-dock').boundingBox();
+      const mouse = page.mouse;
+      const start = async (fraction, height = 4) => {
+        await mouse.move(x + width * fraction, y - height);
+        await mouse.down();
+      };
+      const bank = q('.composer-snow-bank');
+      const fresh = await bank.getAttribute('d');
+      await start(.45);
+      await mouse.move(x + width * .15, y - 4, { steps: 8 });
+      await mouse.up();
+      await expect(bank).not.toHaveAttribute('d', fresh);
+      await start(.6);
+      await mouse.move(x + width * .72, y - 4, { steps: 6 });
+      await mouse.up();
+      await expect(q('.composer-snow [data-ball]')).toHaveCount(2);
+      await start(.72, 8);
+      await mouse.move(x + width * .72, y - 60, { steps: 4 });
+      await mouse.move(x + width * .15, y - 60, { steps: 12 });
+      // Let go without horizontal momentum.
+      await page.waitForTimeout(120);
+      await mouse.up();
+      await expect(q('.composer-snowman')).toBeVisible();
+      await expect(q('.composer-snow [data-ball]')).toHaveCount(1);
+      await expect(editor).toBeFocused();
+      await page.keyboard.insertText('雪人');
+      await expect(editor).toHaveText('雪人');
+      await expect(q('.composer-snowfall')).toHaveCount(0);
+      assert.deepEqual(await calls(send), []);
+      const startY = (await q('.codex-composer').boundingBox()).y;
+      // Pause the three coordinated animations at the same instant, independent
+      // of how long session creation takes on this machine.
+      await page.evaluate(() => {
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+          const animation = animate.apply(this, args);
+          if (this.closest('.composer-landing') && this.matches('.composer-landing, .ced-dock, .composer-snow')) {
+            animation.pause();
+            animation.currentTime = animation.effect.getTiming().duration / 2;
+          }
+          return animation;
+        };
+      });
+      await editor.press('Enter');
+      await called(send);
+      const landing = q('.composer-landing');
+      await expect(landing.locator('.ced-dock[inert]')).toHaveCount(1);
+      const midY = (await q('.codex-composer').boundingBox()).y;
+      const snowY = (await q('.composer-snow').boundingBox()).y;
+      assert.ok(midY > startY && midY > snowY && midY - snowY < startY - y);
+      assert.ok(Math.abs((await q('.ced-dock').boundingBox()).y - snowY) < 1);
+      await landing.evaluate(node => node.getAnimations({ subtree: true }).forEach(a => a.play()));
+      await expect(q('.ced-dock')).toHaveCount(0);
+      const end = await q('.codex-composer').boundingBox();
+      assert.ok(end.y > midY && Math.abs((await q('.composer-snow').boundingBox()).y - end.y) < 1);
+      await expect(landing.locator('.composer-snowman')).toBeVisible();
+      const cleared = await bank.getAttribute('d');
+      await expect(bank).not.toHaveAttribute('d', cleared);
+      await mouse.move(end.x + 320, end.y - 4);
+      await mouse.down();
+      await mouse.move(end.x + 500, end.y - 4, { steps: 6 });
+      await mouse.up();
+      await expect(landing.locator('[data-ball]')).toHaveCount(2);
+      await editor.fill('再来一次');
+      await editor.press('Enter');
+      await called(send, 2);
+      await expect(landing.locator('[data-ball]')).toHaveCount(2);
+      await choose('A');
+      await expect(q('.composer-snow [data-ball]')).toHaveCount(0);
+    });
+
+  await check('Snowballs falling outside the composer leave the window', 'empty&dark',
+    async ({ page, q }) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await expect(q('.composer-snow-bank')).toBeVisible();
+      const { x, y } = await q('.ced-dock').boundingBox();
+      const mouse = page.mouse;
+      await mouse.move(x + 80, y - 4);
+      await mouse.down();
+      await mouse.move(x + 210, y - 4, { steps: 8 });
+      await mouse.move(80, 110, { steps: 10 });
+      const outside = q('.composer-snow-window [data-ball]');
+      await expect(outside).toBeVisible();
+      await page.waitForTimeout(120);
+      await mouse.up();
+      await expect(outside).toHaveCount(0);
+      await expect(q('.composer-snow [data-ball]')).toHaveCount(0);
+    });
+
+  await check('A slow first send stays docked and preserves snow on failure', 'empty&fail',
+    async ({ page, q, editor, gate, release }) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await expect(q('.composer-snow-bank')).toBeVisible();
+      const { x, y } = await q('.ced-dock').boundingBox();
+      await page.mouse.click(x + 100, y - 4);
+      await editor.fill('检查转场');
+      await editor.press('Enter');
+      await gate('failSend');
+      await expect(q('.composer-landing .ced-dock')).toHaveCount(0);
+      await expect(q('.codex-chat-inner')).toContainText('检查转场');
+      await expect(q('.composer-landing [data-ball]')).toHaveCount(1);
+      await release('failSend');
+      await expect(editor).toHaveText('检查转场');
+      await expect(q('.composer-landing [data-ball]')).toHaveCount(1);
+    });
+
   await check('Only the focused card can approve', 'approval', async ({ q, editor, calls, called }) => {
     const once = q('button:has(kbd)').filter({ hasText: 'Alt+Y' });
     await once.waitFor();
@@ -753,6 +868,32 @@ try {
       await expect(editor).toHaveText('B 的草稿');
       await choose('A');
       await expect(q('.codex-attachment-thumb img')).toHaveAttribute('alt', 'private.png');
+    });
+
+  await check('Delivery diff and verification evidence live in overview without repeating reply text in chat',
+    'delivery', async ({ q, page }) => {
+      await expect(q('.codex-chat .codex-delivery-card, .codex-chat .codex-delivery-overview')).toHaveCount(0);
+      if (await q('.codex-inspector.collapsed').count()) {
+        await q('.codex-topbar-actions button[aria-expanded="false"]').last().click();
+      }
+      const overview = q('.codex-inspector .codex-delivery-overview');
+      await expect(overview).toBeVisible();
+      await expect(overview).toContainText('交付验收');
+      await expect(overview).toContainText('1 Diff');
+      await expect(overview).toContainText('1 验证');
+      await expect(overview).toContainText('1 证据');
+      await expect(overview).not.toContainText('UNIQUE_SUMMARY_NOT_IN_OVERVIEW');
+      await overview.locator('.codex-delivery-summary').first().click();
+      await expect(overview).not.toContainText('UNIQUE_SUMMARY_NOT_IN_OVERVIEW');
+      await expect(overview).toContainText('变更与 Diff');
+      await expect(overview).toContainText('验证与证据');
+      await overview.locator('.codex-delivery-sub > summary', { hasText: 'app.py' }).first().click();
+      await expect(overview.locator('.codex-diff-add')).toContainText('+new');
+      await overview.locator('.codex-delivery-sub > summary', { hasText: 'run_command' }).click();
+      await expect(overview.locator('.codex-delivery-cmd')).toContainText('python -m py_compile app.py');
+      await expect(overview).toContainText('app.py syntax OK');
+      await overview.locator('.codex-delivery-sub > summary', { hasText: 'read_file' }).click();
+      await expect(overview).toContainText('G:/sample/alpha/app.py');
     });
 } finally {
   await browser.close();

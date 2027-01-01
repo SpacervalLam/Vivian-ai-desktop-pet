@@ -183,13 +183,7 @@ async fn fetch_document(url: &str, refresh: bool, allow_local: bool) -> VivianRe
     }
     Ok(page)
 }
-pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
-    else if bytes.starts_with(&[0xff, 0xd8, 0xff]) { Some("image/jpeg") }
-    else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { Some("image/gif") }
-    else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") { Some("image/webp") }
-    else { None }
-}
+pub use crate::utils::image_mime::image_mime;
 pub fn image_extension(mime: &str) -> Option<&'static str> {
     match mime { "image/png" => Some("png"), "image/jpeg" => Some("jpg"), "image/gif" => Some("gif"), "image/webp" => Some("webp"), _ => None }
 }

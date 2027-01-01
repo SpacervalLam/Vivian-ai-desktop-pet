@@ -14,8 +14,13 @@ use windows::Win32::{
 pub(super) const TAG: usize = 0x56495649;
 use super::TAKEOVER;
 static STOP: AtomicBool = AtomicBool::new(false);
+static ESC_ONLY: AtomicBool = AtomicBool::new(false);
+static LAST_ESC_MS: AtomicU64 = AtomicU64::new(0);
+static MONO_EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 static EXPECTED: AtomicU64 = AtomicU64::new(0);
 static LAST_STOP: Mutex<Option<Instant>> = Mutex::new(None);
+
+const ESC_DOUBLE_WINDOW_MS: u64 = 900;
 
 fn packed(x: i32, y: i32) -> u64 {
     (x as u32 as u64) << 32 | y as u32 as u64
@@ -25,6 +30,19 @@ fn displaced(expected: u64, p: POINT) -> bool {
     let dx = p.x.abs_diff((expected >> 32) as i32);
     let dy = p.y.abs_diff(expected as i32);
     dx > 3 || dy > 3
+}
+
+/// Lock-free double-Esc detector safe to call inside `WH_KEYBOARD_LL`.
+/// Returns true when two Esc keydowns arrive within `ESC_DOUBLE_WINDOW_MS`.
+fn record_esc_press(slot: &AtomicU64, now_ms: u64) -> bool {
+    let stamp = now_ms.max(1);
+    let prev = slot.swap(stamp, Ordering::AcqRel);
+    if prev != 0 && stamp.saturating_sub(prev) <= ESC_DOUBLE_WINDOW_MS {
+        slot.store(0, Ordering::Release);
+        true
+    } else {
+        false
+    }
 }
 
 fn interrupts(message: u32, tag: usize, point: POINT, expected: u64) -> bool {
@@ -42,6 +60,18 @@ fn interrupts(message: u32, tag: usize, point: POINT, expected: u64) -> bool {
 unsafe extern "system" fn hook(code: i32, msg: WPARAM, param: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && param.0 != 0 {
         let message = msg.0 as u32;
+        if ESC_ONLY.load(Ordering::Acquire) {
+            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                let event = &*(param.0 as *const KBDLLHOOKSTRUCT);
+                if event.dwExtraInfo != TAG && event.vkCode == VK_ESCAPE.0 as u32 {
+                    let now_ms = MONO_EPOCH.elapsed().as_millis() as u64;
+                    if record_esc_press(&LAST_ESC_MS, now_ms) {
+                        STOP.store(true, Ordering::Release);
+                    }
+                }
+            }
+            return CallNextHookEx(None, code, msg, param);
+        }
         let (tag, point) = match message {
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
                 let event = &*(param.0 as *const KBDLLHOOKSTRUCT);
@@ -68,16 +98,20 @@ impl Drop for Installed {
     }
 }
 
-fn monitor(ready: mpsc::Sender<u32>) {
+fn monitor(ready: mpsc::Sender<u32>, esc_only: bool) {
     unsafe {
         let Ok(key) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else {
             return;
         };
         let _key = Installed(key);
-        let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), None, 0) else {
-            return;
+        let _mouse = if esc_only {
+            None
+        } else {
+            let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), None, 0) else {
+                return;
+            };
+            Some(Installed(mouse))
         };
-        let _mouse = Installed(mouse);
         let mut msg = MSG::default();
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         if ready.send(GetCurrentThreadId()).is_err() {
@@ -99,6 +133,16 @@ pub(super) struct Guard {
 
 impl Guard {
     pub fn start() -> Result<Self, String> {
+        Self::start_mode(false)
+    }
+
+    /// Background-plan emergency stop monitor: only double-pressing Esc within
+    /// 900ms stops execution; normal mouse/keyboard activity is left untouched.
+    pub fn start_esc_only() -> Result<Self, String> {
+        Self::start_mode(true)
+    }
+
+    fn start_mode(esc_only: bool) -> Result<Self, String> {
         if LAST_STOP
             .lock()
             .unwrap()
@@ -106,14 +150,18 @@ impl Guard {
         {
             return Err(TAKEOVER.into());
         }
-        let mut p = POINT::default();
-        unsafe { GetCursorPos(&mut p) }.map_err(|e| e.to_string())?;
-        EXPECTED.store(packed(p.x, p.y), Ordering::Release);
+        if !esc_only {
+            let mut p = POINT::default();
+            unsafe { GetCursorPos(&mut p) }.map_err(|e| e.to_string())?;
+            EXPECTED.store(packed(p.x, p.y), Ordering::Release);
+        }
+        ESC_ONLY.store(esc_only, Ordering::Release);
+        LAST_ESC_MS.store(0, Ordering::Release);
         STOP.store(false, Ordering::Release);
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
-            .name("desktop-takeover".into())
-            .spawn(move || monitor(tx))
+            .name(if esc_only { "desktop-esc-stop" } else { "desktop-takeover" }.into())
+            .spawn(move || monitor(tx, esc_only))
             .map_err(|e| e.to_string())?;
         let id = rx
             .recv()
@@ -133,6 +181,8 @@ impl Drop for Guard {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        ESC_ONLY.store(false, Ordering::Release);
+        LAST_ESC_MS.store(0, Ordering::Release);
         if STOP.load(Ordering::Acquire) {
             *LAST_STOP.lock().unwrap() = Some(Instant::now());
         }
@@ -227,5 +277,17 @@ mod tests {
             expected
         ));
         assert!(!interrupts(WM_MOUSEMOVE, TAG, POINT::default(), expected));
+    }
+
+    #[test]
+    fn double_esc_within_window_triggers_and_resets_cleanly() {
+        let slot = AtomicU64::new(0);
+        assert!(!record_esc_press(&slot, 1000));
+        assert!(record_esc_press(&slot, 1500));
+        // Third press immediately after a spent pair must not re-fire.
+        assert!(!record_esc_press(&slot, 1700));
+        // Press after window expiry starts a fresh pair instead of firing.
+        assert!(!record_esc_press(&slot, 2700));
+        assert!(record_esc_press(&slot, 3600));
     }
 }

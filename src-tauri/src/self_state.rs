@@ -499,7 +499,7 @@ impl SelfState {
             .clamp(0.0, 1.0);
 
         // last_spoken
-        let last_spoken_secs_ago = crate::commands::proactive::last_spoken_ago(&self.char_id);
+        let last_spoken_secs_ago = crate::proactive::arbitration::last_spoken_ago(&self.char_id);
 
         // current_activity: 折叠多个碎片
         let current_activity = self.resolve_current_activity(
