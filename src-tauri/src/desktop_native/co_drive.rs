@@ -285,6 +285,13 @@ impl Engine {
         if Some(dest) != bound {
             return Err("Canvas receiver changed. Locate again.".into());
         }
+        // Recheck the live control after the pointer animation and pixel check.
+        if a.action == "click" && (a.check_non_sensitive_target || a.check_input_target) {
+            let review = self.visual_click_review(a, h, r)?;
+            if review == ClickReview::Once || (a.check_non_sensitive_target && review != ClickReview::Direct) {
+                return Err("Visual target changed during pointer travel; observe again".into());
+            }
+        }
         check.mark_input(d)?;
         focus.unchanged()?;
         d.check()?;

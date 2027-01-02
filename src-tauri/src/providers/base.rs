@@ -232,7 +232,9 @@ pub const TASK_COMPUTER_USE: &str = "computer_use";
 pub fn task_after_tools<'a, 'b>(default: &'a str, previous: &str, names: impl Iterator<Item = &'b str>) -> &'a str {
     for name in names {
         match name {
-            "computer_state" | "computer_action" | "computer_plan" => return TASK_COMPUTER_USE,
+            "computer_state" | "computer_action" | "computer_plan" | "open_url"
+            | "mcp__browser__tabs" | "mcp__browser__snapshot" | "mcp__browser__click"
+            | "mcp__browser__visual" | "mcp__browser__screenshot" => return TASK_COMPUTER_USE,
             // Paging a truncated window list is still part of the same observation.
             "read_spilled_result" if previous == TASK_COMPUTER_USE => return TASK_COMPUTER_USE,
             _ => {}
@@ -244,12 +246,14 @@ pub fn task_after_tools<'a, 'b>(default: &'a str, previous: &str, names: impl It
 #[test]
 fn computer_use_routes_only_desktop_batches_in_both_modes() {
     for default in ["reasoning", TASK_WORK_AGENT] {
-        for tool in ["computer_state", "computer_action", "computer_plan"] {
+        for tool in ["computer_state", "computer_action", "computer_plan", "open_url",
+            "mcp__browser__tabs", "mcp__browser__snapshot", "mcp__browser__click"] {
             assert_eq!(task_after_tools(default, default, ["read_file", tool].into_iter()), TASK_COMPUTER_USE);
         }
         assert_eq!(task_after_tools(default, TASK_COMPUTER_USE, ["read_spilled_result"].into_iter()), TASK_COMPUTER_USE);
         assert_eq!(task_after_tools(default, default, ["read_spilled_result"].into_iter()), default);
         assert_eq!(task_after_tools(default, TASK_COMPUTER_USE, ["read_file"].into_iter()), default);
+        assert_eq!(task_after_tools(default, TASK_COMPUTER_USE, ["mcp__browser__task_tab"].into_iter()), default);
         assert_eq!(task_after_tools(default, default, std::iter::empty()), default);
     }
 }

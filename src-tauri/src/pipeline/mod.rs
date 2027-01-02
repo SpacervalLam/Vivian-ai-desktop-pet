@@ -18,6 +18,7 @@ pub mod compaction_reminder;
 pub mod context_compress;
 pub mod decorators;
 pub mod doom_loop;
+pub(crate) mod dialogue_decision;
 pub(crate) mod execution_control;
 pub(crate) mod execution_task;
 pub(crate) mod gather;

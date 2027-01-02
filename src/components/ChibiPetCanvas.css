@@ -50,7 +50,8 @@
   background: radial-gradient(ellipse, rgba(53, 39, 67, 0.28), rgba(53, 39, 67, 0));
   filter: blur(3px);
   transform-origin: center;
-  animation: chibi-shadow-breathe 4.1s ease-in-out infinite;
+  opacity: .62;
+  animation: chibi-shadow-breathe 4.1s ease-in-out infinite paused;
   pointer-events: none;
 }
 
@@ -71,6 +72,8 @@
   animation:
     chibi-life-breath var(--life-breath-sec, 4.4s) ease-in-out var(--life-phase, 0s) infinite,
     chibi-life-sway var(--life-sway-sec, 13s) ease-in-out var(--life-phase, 0s) infinite;
+  /* The stage samples these curves and its shadow together, independent of display Hz. */
+  animation-play-state: paused;
   will-change: scale, translate, rotate;
 }
 
@@ -193,11 +196,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chibi-pet-sprite,
-  .chibi-pet-shadow {
+  .chibi-pet-sprite {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
   }
+  .chibi-pet-shadow,
   .chibi-pet-life { animation: none !important; }
 }
 

@@ -58,7 +58,8 @@ impl Tool for OpenUrlTool {
         &[
             "Open local files or folders (use open_folder instead)",
             "Launch applications (use open_application instead)",
-            "Search the web (first use open_url to open a search engine, or instruct the user to search themselves)",
+            "Research public information (use web_search)",
+            "Follow a visible link in the embedded browser (use its live snapshot and click)",
         ]
     }
 
@@ -277,11 +278,62 @@ impl Tool for GetActiveWindowTool {
     }
 }
 
-/// get_memory_usage 工具 - 查询系统内存占用概况与占用内存最高的进程/应用
-///
-/// 用户问"内存谁占的 / 电脑怎么这么卡 / 怎么优化内存"时，LLM 调用本工具
-/// 拿到总览 + 按可执行名聚合的 Top 内存进程，才能给出具体优化建议。
-/// 进程枚举按需执行（几十到几百毫秒），只读、无副作用。
+fn resource_result(s: crate::world::resource_usage::Sample) -> ToolResult {
+    use crate::world::resource_usage::Usage;
+    let mut by_memory: Vec<_> = s.groups().filter(|p| p.bytes > 0).collect();
+    by_memory.sort_by_key(|p| std::cmp::Reverse(p.bytes));
+    by_memory.truncate(10);
+    let mut by_cpu: Vec<_> = s.groups().filter(|p| p.cpu_pct > 0.).collect();
+    by_cpu.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct));
+    by_cpu.truncate(5);
+    let memory_pct = 100. * s.used as f64 / s.total as f64;
+    let row = |p: &Usage| json!({
+        "name": p.name, "process_count": p.count,
+        "total_memory_bytes": p.bytes, "peak_memory_bytes": p.peak,
+        "cpu_usage_pct": (p.cpu_pct * 100.).round() / 100.,
+    });
+    let describe = |p: &Usage| format!("{} ({}): {:.1}% CPU, {:.0} MiB",
+        p.name, p.count, p.cpu_pct, p.bytes as f64 / 1048576.);
+    let leaders = |groups: &[&Usage]| groups.iter().take(3)
+        .map(|p| describe(p)).collect::<Vec<_>>().join(", ");
+    let own = s.companion.as_ref().map(describe).unwrap_or_else(|| "unknown".into());
+    let message = format!(
+        "采样 {} ms，整机 CPU {:.1}%，内存 {:.1}%（{:.1}/{:.1} GiB）。Vivian 含子进程合计 {}。可测 CPU 前列 [{}]。内存前列 [{}]。其余按同名进程合计，工作集可能重复计入共享页。部分进程不可测，短时采样无法确定风扇噪声原因。",
+        s.elapsed_ms, s.cpu_pct, memory_pct, s.used as f64 / 1073741824.,
+        s.total as f64 / 1073741824., own, leaders(&by_cpu), leaders(&by_memory)
+    );
+    ToolResult::standard_success(&message, Some(json!({
+        "sample_ms": s.elapsed_ms, "cpu_usage_pct": s.cpu_pct,
+        "memory_usage_pct": memory_pct, "memory_used_bytes": s.used, "memory_total_bytes": s.total,
+        "companion_tree": s.companion.as_ref().map(row),
+        "top_cpu_processes": by_cpu.into_iter().map(row).collect::<Vec<_>>(),
+        "top_processes": by_memory.into_iter().map(row).collect::<Vec<_>>(),
+    })))
+}
+
+#[cfg(test)]
+#[test]
+fn resource_usage_ranks_cpu_and_memory_independently() {
+    use crate::world::resource_usage::{Sample, Usage};
+    let result = resource_result(Sample {
+        elapsed_ms: 510, cpu_pct: 42., used: 30, total: 100,
+        companion: Some(Usage { name: "Vivian".into(), bytes: 1, count: 3, ..Default::default() }),
+        others: (1..=12).map(|n| Usage {
+            name: format!("app{n}"), count: 1, bytes: n * 1024, peak: n * 1024,
+            cpu_pct: if n == 1 { 40. } else { 0. },
+        }).collect(),
+    });
+    let payload = result.data.unwrap();
+    let data = &payload["data"];
+    assert_eq!(data["top_cpu_processes"][0]["name"], "app1");
+    assert_eq!(data["top_cpu_processes"].as_array().unwrap().len(), 1);
+    assert_eq!(data["top_processes"][0]["name"], "app12");
+    assert_eq!(data["top_processes"].as_array().unwrap().len(), 10);
+    assert_eq!(data["companion_tree"]["process_count"], 3);
+    assert!(payload["message"].as_str().unwrap().contains("Vivian"));
+}
+
+/// On-demand process diagnostics exposed through computer_state(memory_usage).
 pub struct GetMemoryUsageTool;
 
 impl GetMemoryUsageTool {
@@ -303,12 +355,12 @@ impl Tool for GetMemoryUsageTool {
     }
 
     fn description(&self) -> &str {
-        "Query overall memory usage and the top processes/apps consuming memory (aggregated by executable name, e.g. chrome.exe with N processes). Use when the user asks who is eating memory, why the computer feels slow, or how to free up memory."
+        "Sample CPU and RAM usage, top processes and Vivian's own process tree."
     }
 
     fn description_in(&self, lang: &str) -> &str {
         match lang {
-            "zh" => "查询系统内存占用概况与占用内存最高的进程/应用（按可执行名聚合，如 chrome.exe 共 N 个进程）。用户问内存谁占的、电脑为什么卡、怎么释放内存时使用。",
+            "zh" => "采样当前 CPU 和内存占用、进程排名及 Vivian 自身进程树。",
             "ja" => "システムのメモリ使用量と、メモリを多く消費しているプロセス/アプリを調べる（実行ファイル名で集計、例：chrome.exe が N プロセス）。ユーザーがメモリの使用状況や動作が遅い原因、メモリ解放の方法を尋ねたときに使う。",
             _ => self.description(),
         }
@@ -316,9 +368,9 @@ impl Tool for GetMemoryUsageTool {
 
     fn usage_corpus(&self, lang: &str) -> &'static str {
         match lang {
-            "zh" => "内存谁占的\n谁在吃内存\n电脑怎么这么卡\n内存占用高的应用有哪些\n内存快满了怎么办\n帮我看看内存\n怎么释放内存",
-            "en" => "what's eating my memory\nwhy is my computer so slow\nwhich apps use the most memory\nmemory usage\nhow to free up RAM",
-            "ja" => "メモリの使用量が多い\nなんでパソコンが重いの\nメモリをたくさん使っているアプリ\nメモリを解放したい",
+            "zh" => "风扇呼呼转，你们很占用内存吗\n哪个进程占用CPU最高\n内存谁占的\n谁在吃内存\n电脑怎么这么卡\n内存占用高的应用有哪些\n内存快满了怎么办\n帮我看看内存\n怎么释放内存",
+            "en" => "top CPU processes\nwhy is my fan so loud\nwhat's eating my memory\nwhy is my computer so slow\nwhich apps use the most memory\nmemory usage\nhow to free up RAM",
+            "ja" => "CPU使用率の高いプロセス\nメモリの使用量が多い\nなんでパソコンが重いの\nメモリをたくさん使っているアプリ\nメモリを解放したい",
             _ => "",
         }
     }
@@ -346,60 +398,11 @@ impl Tool for GetMemoryUsageTool {
     }
 
     async fn call(&self, _args: Value, _context: &ToolUseContext) -> ToolResult {
-        let handle = APP_HANDLE.read().clone();
-        let Some(handle) = handle else {
-            return ToolResult::standard_error("AppHandle 未注入，无法读取系统信息", None, None);
-        };
-        let Some(state) = handle.try_state::<Arc<AppState>>() else {
-            return ToolResult::standard_error("AppState 未初始化", None, None);
-        };
-
-        // 总览取 10s 轮询缓存（近乎免费）；进程明细按需枚举一次
-        let (metrics, top) = (
-            state.world_provider.system_metrics(),
-            state.world_provider.top_memory_processes(10),
-        );
-        let Some(m) = metrics else {
-            return ToolResult::standard_error("系统指标暂不可用", None, None);
-        };
-
-        let total_gb = m.memory_total as f64 / 1024.0 / 1024.0 / 1024.0;
-        let used_gb = m.memory_used as f64 / 1024.0 / 1024.0 / 1024.0;
-        let mut summary = format!(
-            "内存占用 {:.0}%（已用 {:.1}GB / 总量 {:.1}GB），CPU 占用 {:.0}%",
-            m.memory_usage_pct, used_gb, total_gb, m.cpu_usage
-        );
-        if !top.is_empty() {
-            let list = top
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{}（{}个进程）{:.1}GB",
-                        p.name,
-                        p.process_count,
-                        p.total_memory_bytes as f64 / 1024.0 / 1024.0 / 1024.0
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("、");
-            summary.push_str(&format!("。内存占用最高的应用：{}", list));
+        // Never hold the periodic collector lock or block the async chat worker.
+        match tokio::task::spawn_blocking(crate::world::resource_usage::sample).await {
+            Ok(Some(sample)) => resource_result(sample),
+            _ => ToolResult::standard_error("系统资源采样失败，无法判断进程占用", None, None),
         }
-
-        ToolResult::standard_success(
-            &summary,
-            Some(json!({
-                "memory_usage_pct": m.memory_usage_pct,
-                "memory_used_bytes": m.memory_used,
-                "memory_total_bytes": m.memory_total,
-                "cpu_usage_pct": m.cpu_usage,
-                "top_processes": top.iter().map(|p| json!({
-                    "name": p.name,
-                    "process_count": p.process_count,
-                    "total_memory_bytes": p.total_memory_bytes,
-                    "peak_memory_bytes": p.peak_memory_bytes,
-                })).collect::<Vec<_>>(),
-            })),
-        )
     }
 
     fn is_read_only(&self) -> bool {
@@ -416,7 +419,7 @@ impl Tool for GetMemoryUsageTool {
     }
 
     fn search_hint(&self) -> &str {
-        "memory usage top processes ram"
+        "memory usage top processes ram cpu usage fan noise"
     }
 
     fn risk(&self) -> ToolRiskTier {

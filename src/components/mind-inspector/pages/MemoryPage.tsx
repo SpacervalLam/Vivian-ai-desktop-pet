@@ -12,11 +12,11 @@ import { cleanMemoryDisplayText, unifiedConversationThreads, sharedEventTimeline
   isVisibleOngoingTask, ongoingTaskOf, ongoingLabel, ongoingSearchText,
   isVisibleWorkRecord, workRecordOf, workRecordLabel, workRecordSearchText, factEventLabel,
   type Character, type MemoryRecord, type ConversationRecord } from './memoryPresentation';
+import { topicMemories, unifiedMemoryTopics, type TopicSource } from './memoryTopics';
 import './MemoryPage.css';
 import './ClaudeTheme.css';
 import { recordKeyForText } from '../../../i18n/records';
 
-type Topic = { id: string; owner: Character; subject: string; status: string; question?: string; updated: number; turns: number; muted: boolean };
 type Layer = 'topics' | 'facts' | 'episodes' | 'recent';
 
 const SearchHighlightedText: React.FC<{ text: string; query: string }> = ({ text, query }) => {
@@ -107,7 +107,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicSources, setTopicSources] = useState<TopicSource[]>([]);
   const [topicItems, setTopicItems] = useState<Record<string, MemoryRecord[]>>({});
   const requestId = useRef(0);
 
@@ -120,7 +120,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
         const [memories, records, subjects] = await Promise.all([
           invoke<MemoryRecord[]>('get_memories', { characterId: owner }),
           invoke<ConversationRecord[]>('get_memory_conversations', { characterId: owner }),
-          invoke<Topic[]>('get_memory_topics', { characterId: owner }),
+          invoke<TopicSource[]>('get_memory_topics', { characterId: owner }),
         ]);
         const conversationKey = (id: unknown) => id ? `${owner}:${id}` : '';
         return {
@@ -134,7 +134,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
         };
       }));
       if (request === requestId.current) {
-        setTopics(results.flatMap(result => result.topics).sort((a,b) => b.updated - a.updated));
+        setTopicSources(results.flatMap(result => result.topics));
         setTopicItems({});
         setItems(results.flatMap(result => result.items));
         setConversations(results[0].records);
@@ -174,9 +174,11 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     }
     return bySource;
   }, [items, recentThreads]);
+  const topics = useMemo(() => unifiedMemoryTopics(topicSources, recentThreads, summaries,
+    i18n.resolvedLanguage ?? i18n.language), [topicSources, recentThreads, summaries, i18n.resolvedLanguage, i18n.language]);
   const showOriginal = (id: string) => {
     const target = recentThreads.find(thread => thread.sourceIds.includes(id))?.id ?? id;
-    setExpanded((value) => new Set(value).add(target)); setFocused(target); setQuery(''); setLayer('recent');
+    setExpanded((value) => new Set(value).add(target)); setFocused(target); setQuery(''); setDebouncedQuery(''); setLayer('recent');
   };
   /** 记忆页回看原图：图片实体存在 `<user_data_dir>/images/`，与聊天窗口同一份文件 */
   const openStoredImage = async (path: string) => {
@@ -188,9 +190,11 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   };
   useEffect(() => {
     if (layer !== 'recent' || !focused || loading) return;
+    const position = recentThreads.findIndex(thread => thread.id === focused);
+    if (position >= MEMORY_PAGE_SIZE) setVisibleLimit(limit => Math.max(limit, position + 1));
     const frame = requestAnimationFrame(() => document.getElementById(`memory-conversation-${encodeURIComponent(focused)}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     return () => cancelAnimationFrame(frame);
-  }, [focused, layer, loading]);
+  }, [focused, layer, loading, recentThreads]);
   const organize = async (id: string, owner: Character) => {
     setOrganizing(`${owner}:${id}`); setNotice(''); setError('');
     try {
@@ -223,8 +227,7 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
   const pagedVisible = useMemo(() => visible.slice(0, visibleLimit), [visible, visibleLimit]);
   const pagedThreads = useMemo(() => visibleThreads.slice(0, visibleLimit), [visibleThreads, visibleLimit]);
   const pagedEvents = useMemo(() => visibleEvents.slice(0, visibleLimit), [visibleEvents, visibleLimit]);
-  const visibleTopics = topics.filter(topic =>
-    [cleanMemoryDisplayText(topic.subject), cleanMemoryDisplayText(topic.question ?? ''), ownerName(topic.owner)].join(' ').toLowerCase().includes(debouncedQuery.trim().toLowerCase()));
+  const visibleTopics = topics.filter(topic => topic.searchText.toLowerCase().includes(debouncedQuery.trim().toLowerCase()));
   const activeTotalCount = layer === 'topics' ? visibleTopics.length : layer === 'recent' ? visibleThreads.length : layer === 'episodes' ? visibleEvents.length : visible.length;
   const hasMoreItems = activeTotalCount > visibleLimit;
 
@@ -271,19 +274,27 @@ const MemoryPage: React.FC<{ embedded?: boolean; refreshToken?: number; onLoadin
     {loading ? <div className="memory-empty">{t('records.memoryLoading')}</div> : activeTotalCount === 0 ? <div className="memory-empty"><Clock3 size={24} /><strong>{debouncedQuery ? t('records.memoryNoMatch') : t('records.memoryEmpty', { name: localize(activeTab.title) })}</strong><span>{debouncedQuery ? t('records.memoryTryKeywords') : layer === 'episodes' ? t('records.memoryEmptyEvents') : t('records.memoryEmptyHint')}</span></div> : layer === 'topics' ? <div className="memory-event-list">
       {visibleTopics.slice(0, visibleLimit).map(topic => <details key={topic.id} className="memory-thread memory-topic"
         onToggle={async event => {
-          if (!event.currentTarget.open || topicItems[topic.id]) return;
+          if (!event.currentTarget.open || topic.peerThread || topicItems[topic.id]) return;
           const request = requestId.current;
           try {
-            const entries = await invoke<MemoryRecord[]>('get_topic_memories', { characterId: topic.owner, topicId: topic.id });
+            const entries = await topicMemories(topic.sources, source =>
+              invoke<MemoryRecord[]>('get_topic_memories', { characterId: source.owner, topicId: source.id }));
             if (request === requestId.current) setTopicItems(previous => ({ ...previous, [topic.id]: entries }));
           } catch (e) { if (request === requestId.current) setError(String(e)); }
         }}>
         <summary className="memory-thread-header">
-          <span className="memory-thread-title"><SearchHighlightedText text={cleanMemoryDisplayText(topic.subject)} query={query} /></span>
-          <span className="memory-thread-count">{ownerName(topic.owner)} · {t('records.topicTurns', { n: topic.turns })} · {dateText(topic.updated)}</span>
+          <span className="memory-thread-title"><SearchHighlightedText text={topic.subject} query={query} /></span>
+          <span className="memory-thread-count">
+            <SearchHighlightedText text={topic.participants.join(i18n.language.startsWith('en') ? ', ' : '、')} query={query} />
+            {' · '}{t(topic.peerThread ? 'records.memoryMessages' : 'records.topicTurns', { n: topic.turns })} · {dateText(topic.updated)}
+          </span>
         </summary>
-        {topic.question && <p><SearchHighlightedText text={cleanMemoryDisplayText(topic.question)} query={query} /></p>}
-        {!topicItems[topic.id] && !error && <p>{t('records.memoryLoading')}</p>}
+        {topic.questions.map(question => <p key={question}><SearchHighlightedText text={question} query={query} /></p>)}
+        {topic.peerThread && <>
+          {summaries.get(topic.peerThread.id)?.content && <p>{cleanMemoryDisplayText(summaries.get(topic.peerThread.id)!.content)}</p>}
+          <button className="memory-evidence-link" type="button" onClick={() => showOriginal(topic.peerThread!.id)}>{t('records.memoryOriginal')}<ArrowUpRight size={13} /></button>
+        </>}
+        {!topic.peerThread && !topicItems[topic.id] && !error && <p>{t('records.memoryLoading')}</p>}
         {topicItems[topic.id]?.map(entry => <div key={entry.id} className="memory-topic-entry">
           {entry.created_at > 0 && <time>{dateText(entry.created_at, true)}</time>}
           <div><DialogueHighlightedText text={cleanMemoryDisplayText(entry.content)} query={query} /></div>

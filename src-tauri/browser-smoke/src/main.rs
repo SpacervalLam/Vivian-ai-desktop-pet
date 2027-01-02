@@ -54,7 +54,37 @@ async fn wait(
     }
     panic!("Timed out waiting for browser state: {last:?}");
 }
+
+// A successful navigation or capture doesn't mean the workbench isn't covering the page.
+fn assert_page_surface(app: &tauri::AppHandle, shown: bool) {
+    use tauri::Manager;
+    use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+    let parent = app.get_webview_window("memory").unwrap().hwnd().unwrap();
+    unsafe {
+        let surface = FindWindowExW(Some(parent), None, w!("Static"), w!("Vivian browser viewport")).unwrap();
+        // The smoke window itself is hidden, so check the child's own visibility flag.
+        assert_eq!(GetWindowLongW(surface, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0, shown);
+        if shown {
+            let workbench = FindWindowExW(Some(parent), None, w!("WRY_WEBVIEW"), None).unwrap();
+            let mut above = GetWindow(workbench, GW_HWNDPREV);
+            while let Ok(hwnd) = above {
+                if hwnd == surface {
+                    return;
+                }
+                above = GetWindow(hwnd, GW_HWNDPREV);
+            }
+            panic!("Loaded browser page is behind the workbench");
+        }
+    }
+}
+
 async fn smoke(app: tauri::AppHandle, base: String) {
+    if std::env::var_os("VIVIAN_BROWSER_NAVIGATION_ONLY").is_some() {
+        navigation_click_smoke(&app, &base).await;
+        EXIT_CODE.store(0, std::sync::atomic::Ordering::Relaxed);
+        app.exit(0);
+        return;
+    }
     if std::env::var_os("VIVIAN_BROWSER_PLAYWRIGHT_ONLY").is_some() {
         playwright_smoke(&app,&base).await;
         EXIT_CODE.store(0,std::sync::atomic::Ordering::Relaxed);app.exit(0);return;
@@ -80,6 +110,7 @@ async fn smoke(app: tauri::AppHandle, base: String) {
     )
     .await
     .unwrap();
+    assert_page_surface(&app, false);
     native::request(
         app.clone(),
         "memory".into(),
@@ -96,6 +127,7 @@ async fn smoke(app: tauri::AppHandle, base: String) {
             .any(|t| t.id == first && !t.loading && t.title == "one")
     })
     .await;
+    assert_page_surface(&app, true);
     if std::env::var_os("VIVIAN_BROWSER_RECOVERY_ONLY").is_some() {
         recovery_smoke(&app, &base, &first).await;
         EXIT_CODE.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -844,6 +876,7 @@ async fn agent_lifecycle(app: &tauri::AppHandle, base: &str, first: &str) {
     )
     .await
     .unwrap();
+    assert_page_surface(app, true);
     assert!(browser_tool(
         app,
         "browser_snapshot",
@@ -899,6 +932,53 @@ await page.screenshot(); ({progress,duplicateRejected,coveredRejected,count:awai
     println!("PASS: native same/cross-origin frames, inherited popups, newPage/close, unchanged selected tab, runtime cancellation and retained same-ID receipts");
     println!("PASS: ORIGINAL Playwright Locator/fill/click/expect/ariaSnapshot/screenshot over private stdio; persistent JS, scoped strict matching, coverage checks and request deduplication");
 }
+async fn navigation_click_smoke(app: &tauri::AppHandle, base: &str) {
+    use serde_json::{json, Value};
+    let id = wait(app, |s| s.tabs.first().is_some_and(|t| !t.loading)).await.active.unwrap();
+    native::layout(app.clone(), "memory".into(), BrowserBounds {
+        x: 10., y: 100., width: 800., height: 500.,
+    }, true, 1).await.unwrap();
+    native::request(app.clone(), "memory".into(), BrowserRequest::Navigate {
+        id: id.clone(), input: format!("{base}/links"),
+    }).await.unwrap();
+    wait(app, |s| s.tabs.iter().any(|t| t.id == id && !t.loading && t.title == "links fixture")).await;
+    let snapshot = browser_tool(app, "browser_snapshot", json!({"tab_id":id}), 10000).await.unwrap();
+    assert!(snapshot.chars().count() > 8000);
+    assert!(snapshot.chars().take(2000).collect::<String>().contains("Watch movie"));
+    let index = |label: &str| snapshot.lines()
+        .find(|line| line.contains(label) && line.trim_start().starts_with('['))
+        .and_then(|line| line.split('[').nth(1)?.split(']').next()?.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("Missing {label}: {snapshot}"));
+    for label in ["Download file", "Do something", "Other origin", "Inline action", "Form link", "Watch movie", "Moving link"] {
+        let i = index(label);
+        let data = browser_tool(app, "browser_review_link", json!({"index":i}), 3000).await.unwrap();
+        let proof: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(proof["tab_id"], id);
+        match label {
+            "Watch movie" => assert_eq!(proof["link"]["href"], format!("{base}/watch/42")),
+            "Moving link" => {
+                assert_eq!(proof["link"]["href"], format!("{base}/original"));
+                let result = browser_tool(app, "browser_click", json!({"index":i,"_checked_link":proof}), 10000).await.unwrap();
+                let result: Value = serde_json::from_str(&result).unwrap();
+                assert_eq!(result["operation_completed"], false, "{result}");
+                assert!(result["error"].as_str().unwrap().contains("changed"), "{result}");
+            }
+            _ => assert!(proof["link"].is_null(), "{label}: {proof}"),
+        }
+    }
+    let i = index("Watch movie");
+    let data = browser_tool(app, "browser_review_link", json!({"index":i}), 3000).await.unwrap();
+    let proof: Value = serde_json::from_str(&data).unwrap();
+    let result = browser_tool(app, "browser_click", json!({"index":i,"_checked_link":proof}), 10000).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["operation_completed"], true, "{result}");
+    wait(app, |s| s.tabs.iter().any(|t| t.id == id && !t.loading && t.title == "trusted navigation")).await;
+    // The post-click observation binds the new page. No old index can authorize a click.
+    let review = browser_tool(app, "browser_review_link", json!({"index":i}), 3000).await.unwrap();
+    assert!(serde_json::from_str::<Value>(&review).unwrap()["link"].is_null());
+    assert!(browser_tool(app, "browser_click", json!({"index":i,"_checked_link":proof}), 10000).await.is_err());
+    println!("Verified trusted navigation, stale target protection and non-navigation controls.");
+}
+
 async fn computer_smoke(app:&tauri::AppHandle,base:&str){
     use serde_json::json;
     wait(app,|s|s.tabs.first().is_some_and(|t|!t.loading)).await;
@@ -1059,6 +1139,17 @@ fn main() {
               c.onmouseup=e=>{if(e.isTrusted && e.clientX>innerWidth*0.6)log.textContent+='end '};
               c.onclick=e=>{if(e.isTrusted)log.textContent+='click '};
               </script>"#,
+            "/links" => r#"<title>links fixture</title><main>
+                <p id="body"></p><script>document.getElementById('body').textContent='Long article '.repeat(1000)</script>
+                <a href="/download" download>Download file</a><button>Do something</button>
+                <a href="https://example.org/watch">Other origin</a>
+                <a href="/go" onclick="return false">Inline action</a>
+                <form><a href="/go">Form link</a></form>
+                <a href="/original" onmouseenter="this.href='/changed'">Moving link</a>
+                <a id="movie" href="/watch/42"><span>Watch movie</span></a>
+                <script>document.querySelector('#movie').addEventListener('click',
+                    e=>sessionStorage.setItem('trusted-link', String(e.isTrusted)))</script></main>"#,
+            "/watch/42" => "<script>document.title=sessionStorage.getItem('trusted-link')==='true'?'trusted navigation':'synthetic'</script>playing",
             "/computer" => r#"<title>computer fixture</title><main>
               <label for=choice>Choice</label><select id=choice onchange="document.getElementById('chosen').textContent='selected-'+this.value"><option value=a>A</option><option value=b>B</option></select>
               <button onpointerover="document.getElementById('hovered').textContent='hover-confirmed'">Hover target</button><p id=chosen></p><p id=hovered></p>

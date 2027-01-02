@@ -349,6 +349,9 @@ impl PlanRequest {
                     return Some(format!("step {n} label looks risky ({label})"));
                 }
             }
+            if step.kind == "type" && step.text.as_deref().is_some_and(|s| s.contains(['\r', '\n'])) {
+                return Some(format!("step {n}: typing a line break presses Enter"));
+            }
             if step.kind == "key" {
                 if let Some(keys) = step.keys.as_deref() {
                     if let Some(reason) = safety::risky_chord_reason(keys, step.element_index.is_some()) {
@@ -597,6 +600,10 @@ mod tests {
             {"kind": "key", "title": "Clear", "keys": "backspace", "expect": {"kind": "none"}}
         ]));
         assert!(erase.static_risk_reason(false, false).is_some());
+        let multiline = sample_plan(json!([
+            {"kind":"type","title":"Draft","text":"hello\n","expect":{"kind":"none"}}
+        ]));
+        assert!(multiline.static_risk_reason(false, false).is_some());
 
         let tab_enter = sample_plan(json!([
             {"kind": "key", "title": "Next", "keys": "tab", "expect": {"kind": "screen_change"}},

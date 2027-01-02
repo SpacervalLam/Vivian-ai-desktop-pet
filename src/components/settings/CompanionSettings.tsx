@@ -43,11 +43,13 @@ export default function CompanionSettings({ language, get, set }: {
         value={get('companion.quiet_end', 7)} onChange={value => set('companion.quiet_end', Math.min(23, Math.max(0, Math.round(value))))} />
     </>}
     <div style={{ ...sectionTitleStyle, marginTop: 24 }}>{text('后台陪伴预算', 'バックグラウンドの予算', 'Background companion budget')}</div>
-    <NumberField label={text('每日预估 Token 上限', '1日の推定トークン上限', 'Estimated daily token limit')} min={0} step={500}
-      value={get('world.ambient_daily_tokens', 30_000)} onChange={value => set('world.ambient_daily_tokens', Math.max(0, Math.round(value)))} />
-    <p>{text('所有角色共享，每小时最多 3 次。设为 0 可暂停环境判断、内心思考和自主搭话的模型请求，本地动作照常。手动聊天、工作回调、视觉分析和独立学习任务另计。',
-      '全キャラクターで共有し、1時間に最大3回です。0にすると環境判断・内省・自発的な会話のモデル呼び出しを停止し、ローカル動作は継続します。手動チャット、作業報告、画像分析、独立した学習は別計算です。',
-      'All pets share up to 3 requests per hour. Set to 0 to pause model calls for scene planning, private thoughts and spontaneous messages. Local gestures continue. Manual chats, work updates, vision and separate learning tasks are billed separately.')}</p>
+    <NumberField label={text('每日预估 Token 上限', '1日の推定トークン上限', 'Estimated daily token limit')} min={0} step={5000}
+      value={get('world.ambient_daily_tokens', 200_000)} onChange={value => set('world.ambient_daily_tokens', Math.max(0, Math.round(value)))} />
+    <NumberField label={text('每小时自主请求上限', '1時間あたりの自律リクエスト上限', 'Hourly autonomous request limit')} min={0} step={5}
+      value={get('world.ambient_hourly_calls', 30)} onChange={value => set('world.ambient_hourly_calls', Math.max(0, Math.round(value)))} />
+    <p>{text('所有角色共享，默认每日 200,000 Token、每小时最多 30 次。任一上限设为 0 可暂停环境判断、内心思考和自主搭话的模型请求，本地动作照常。手动聊天、工作回调、视觉分析和独立学习任务另计。',
+      '全キャラクターで共有し、既定は1日200,000トークン・1時間最大30回です。いずれかを0にすると環境判断・内省・自発的な会話のモデル呼び出しを停止し、ローカル動作は継続します。手動チャット、作業報告、画像分析、独立した学習は別計算です。',
+      'Shared across all pets (default 200,000 tokens/day and 30 requests/hour). Set either limit to 0 to pause model calls for scene planning, private thoughts and spontaneous messages while local gestures continue. Manual chats, work updates, vision and separate learning tasks are billed separately.')}</p>
     <ToggleField label={text('允许将未知应用的进程名和窗口标题发给模型分类（含游戏）',
       '未知のアプリやゲームの分類のため、プロセス名とウィンドウタイトルをモデルに送信する',
       'Send unknown app process names and window titles to the model for classification, including games')}

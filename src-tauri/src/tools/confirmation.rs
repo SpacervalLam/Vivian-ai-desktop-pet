@@ -277,6 +277,23 @@ pub fn confirmation_info(tool_name: &str, args: &serde_json::Value) -> (Confirma
         None => tool_name,
     };
     match tool_name {
+        "computer_state" if args["action"] == "observe" => {
+            let pid = args["window"]["pid"].as_u64().map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+            let reason = if let Some(locate) = args.get("locate") {
+                let scope = if locate["region"].is_array() { "指定区域" } else { "整个窗口" };
+                let method = if locate["target"].is_string() { "本地视觉模型" } else { "颜色匹配" };
+                format!("用{method}在进程 {pid} 的{scope}内查找目标。只返回定位结果，不点击。")
+            } else {
+                let content = match (args["include_text"] != false, args["include_screenshot"] != false) {
+                    (true, true) => "控件内容和按需截取的画面",
+                    (true, false) => "控件内容",
+                    (false, true) => "画面",
+                    (false, false) => "窗口状态",
+                };
+                format!("读取进程 {pid} 的{content}，结果会提供给当前模型。不会操作窗口。")
+            };
+            (ConfirmationRisk::Medium, reason)
+        }
         "computer_action" => {
             let action = match args["action"].as_str() {
                 Some("click") => "点击",
@@ -531,6 +548,17 @@ pub fn confirmation_info(tool_name: &str, args: &serde_json::Value) -> (Confirma
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observation_confirmation_describes_scope_and_keeps_search_text_private() {
+        let mut args = serde_json::json!({"action":"observe","window":{"id":5,"pid":123}});
+        let (_, reason) = confirmation_info("computer_state", &args);
+        assert!(reason.contains("123") && reason.contains("当前模型"));
+        args["locate"] = serde_json::json!({"target":"private","region":[0,0,110,55]});
+        let (_, reason) = confirmation_info("computer_state", &args);
+        assert!(reason.contains("指定区域") && reason.contains("不点击"));
+        assert!(!reason.contains("private") && !reason.contains("computer_state"));
+    }
+
     #[test]
     fn computer_action_confirmation_identifies_target_without_echoing_text() {
         let (_, reason) = confirmation_info("computer_action", &serde_json::json!({

@@ -311,6 +311,49 @@ async fn observe(w: WindowTarget) -> Reply {
 }
 
 #[tokio::test]
+#[ignore = "live Windows UIA and pixel checks on a temporary inactive fixture, no input"]
+async fn visual_review_on_native_controls() {
+    let fixture = fixture_with_style(WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+    let window = fixture.window;
+    let owner = "native-smoke";
+    // cargo test hosts fixtures in a protected console process. Also run with
+    // cargo rustc --lib --profile test -- -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
+    // to exercise the same window as an ordinary GUI process.
+    let console = safety::pe_is_console_subsystem(&std::env::current_exe().unwrap());
+    for (id, sensitive, reusable) in [("1001", console, !console), ("1002", true, false), ("1003", true, !console)] {
+        let snapshot = observe(window).await;
+        let elements = snapshot.data["accessibility"]["elements"].as_array().unwrap();
+        let control = elements.iter().find(|e| e["automation_id"] == id).unwrap();
+        if id != "1003" {
+            let edit = Action {
+                action: "set_value".into(), window: Some(window), background: true,
+                element_index: Some(control["index"].as_u64().unwrap() as usize),
+                screenshot_id: Some(snapshot.data["screenshot_id"].as_str().unwrap().into()),
+                text: Some("example".into()), ..Default::default()
+            };
+            assert_eq!(send(owner, Request::CheckSensitive(edit)).await.unwrap().data, sensitive, "{id}");
+        }
+        let bounds = &control["bounds"];
+        let center = |start: &str, length: &str| {
+            (bounds[start].as_i64().unwrap() + bounds[length].as_i64().unwrap() / 2) as i32
+        };
+        let (x, y) = (center("left", "width"), center("top", "height"));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let frame = send(owner, Request::VisualFrame { window, tx }).await.unwrap();
+        let capture = rx.await.unwrap();
+        let anchor = grounding::Anchor::new(&capture, x - capture.origin.0, y - capture.origin.1).unwrap();
+        let screenshot = frame.data["screenshot_id"].as_str().unwrap().to_owned();
+        send(owner, Request::BindVisual { window, id: screenshot.clone(), anchor }).await.unwrap();
+        let click = Action {
+            action: "click".into(), window: Some(window), background: true,
+            screenshot_id: Some(screenshot), x: Some(x), y: Some(y), ..Default::default()
+        };
+        assert_eq!(send(owner, Request::CheckSensitive(click.clone())).await.unwrap().data, sensitive, "{id}");
+        assert_eq!(send(owner, Request::ReviewInput(click)).await.unwrap().data, reusable, "{id}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "live Windows desktop: creates a temporary fixture and sends input only to it"]
 async fn native_window_smoke() {
     let f = fixture();

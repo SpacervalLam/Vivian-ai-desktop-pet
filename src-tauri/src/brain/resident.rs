@@ -173,8 +173,7 @@ async fn run(
                 if maintenance_due
                     && !quiet
                     && !brain_owns_solitude
-                    && brain.config.proactive.enabled
-                    && brain.proactive.is_running()
+                    && brain.proactive.enabled()
                     && !state.session_coordinator.has_pending_user(&id)
                     && state.session_coordinator.current_turn_kind(&id).is_none()
                 {
@@ -230,8 +229,7 @@ async fn run(
                     lay_low: quiet
                         || active_user
                         || self_snap.should_lay_low()
-                        || !brain.proactive.is_running()
-                        || !brain.config.proactive.enabled,
+                        || !brain.proactive.enabled(),
                     active_window: cur_window,
                     window_changed,
                     ..Default::default()

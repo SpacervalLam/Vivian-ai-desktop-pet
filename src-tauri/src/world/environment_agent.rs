@@ -132,6 +132,8 @@ pub fn allows_peer_contact(state: &AppState, source_id: &str, target_id: &str) -
     if state.is_factory_reset_in_progress()
         || state.is_rebuild_in_progress()
         || crate::companion_runtime::quiet_reason(state).is_some()
+        || crate::companion_runtime::chat_input_active()
+        || state.world_provider.pet_attention_cue(chrono::Utc::now().timestamp_millis()).meeting
         || state.session_coordinator.any_user_turn_active()
         || state
             .world_provider

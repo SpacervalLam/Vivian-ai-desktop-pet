@@ -183,7 +183,7 @@ pub mod delivery_fixture {
  use super::*;
  use crate::world::attention::ContactWindow;
  use parking_lot::RwLock;
- #[derive(Debug,Copy,Clone,PartialEq)] enum DeliveryChannel { Bubble }
+ #[derive(Debug,Copy,Clone,PartialEq)] enum DeliveryChannel { Bubble, ChatWindow }
  #[derive(Clone)] struct ProactiveAction {topic_event_id:Option<String>,work_notice_id:Option<String>,wakeup_id:Option<String>,content:String,delivery_channel:DeliveryChannel,trigger:String,attention_evidence_at:Option<f64>}
  impl ProactiveAction { ${actionHelpers.join(' ')} ${actionAdmission} }
  struct OutboxRecord { action: ProactiveAction, state: String, attempts: u32, not_before: f64, error: Option<String> }
@@ -222,6 +222,15 @@ pub mod delivery_fixture {
   ${delivery}
  }
  fn action()->ProactiveAction {ProactiveAction{topic_event_id:None,work_notice_id:None,wakeup_id:None,content:"下午好".into(),delivery_channel:DeliveryChannel::Bubble,trigger:"hourly_greeting".into(),attention_evidence_at:None}}
+ #[test] fn quiet_desktop_can_queue_private_text_without_speaking() {
+  let orch=Orchestrator::default();
+  *orch.contact.write()=ContactWindow::Quiet;
+  let mut draft=action();
+  draft.trigger="spontaneous".into();
+  draft.delivery_channel=DeliveryChannel::ChatWindow;
+  orch.push_action(draft,ProactiveTrigger::Spontaneous);
+  assert_eq!(orch.pending_messages.read().len(),1);
+ }
  #[test] fn quiet_focus_and_pause_gate_user_messages_before_queueing() {
   let orch=Orchestrator::default();
   let mut draft=action();

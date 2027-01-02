@@ -47,7 +47,12 @@ static PRICE_PATTERN: Lazy<Regex> = Lazy::new(|| {
 
 static POST_WORD: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^post(?:s|ing)?$").unwrap());
 
+static END_PROCESS: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:end|kill|terminate)\s*(?:task|process)\b").unwrap()
+});
+
 const RISKY_CJK_SUBSTRINGS: &[&str] = &[
+    "结束任务", "结束进程", "终止进程", "結束工作", "結束處理程序", "タスクの終了", "プロセスの終了",
     "支付", "付款", "付费", "付費", "转账", "轉帳", "收银", "收銀", "结算", "結算", "下单", "下單",
     "购买", "購買", "加急", "充值", "续费", "續費", "订阅", "訂閱", "开通", "開通", "清空", "移除",
     "发送", "發送", "送出", "发布", "發布", "提交", "密码", "密碼", "验证码", "驗證碼", "银行卡",
@@ -163,7 +168,7 @@ pub fn is_risky_control(name: &str, automation_id: &str, control_type: &str, is_
     if combined.trim().is_empty() {
         return false;
     }
-    if contains_risky_cjk(&combined) {
+    if contains_risky_cjk(&combined) || END_PROCESS.is_match(name) {
         return true;
     }
     let pressable = !is_non_pressable_role(control_type);
@@ -197,7 +202,7 @@ pub fn is_risky_control(name: &str, automation_id: &str, control_type: &str, is_
     // Check automation_id for explicit risky tokens (e.g. "btnSubmit", "pay_now", "deleteBtn")
     if !automation_id.trim().is_empty() {
         let split_id = split_camel_and_snake(automation_id);
-        if RISKY_EN.is_match(&split_id) {
+        if RISKY_EN.is_match(&split_id) || END_PROCESS.is_match(&split_id) {
             return true;
         }
     }
@@ -600,6 +605,9 @@ mod tests {
         assert!(is_risky_control("Confirm", "", "button", false));
         assert!(is_risky_control("OK", "btnSubmitOrder", "button", false));
         assert!(is_risky_control("Password", "", "edit", true));
+        assert!(is_risky_control("结束任务", "", "button", false));
+        assert!(is_risky_control("End task", "", "button", false));
+        assert!(is_risky_control("", "btnEndProcess", "button", false));
 
         // Strikethrough formatting button must not trigger delete.
         assert!(!is_risky_control("删除线", "", "button", false));

@@ -152,6 +152,22 @@ assert.ok(resSummary.includes('2/2') && resSummary.includes('已核验完成'));
 
 // 2. Test ConfirmToast rendering for computer_plan & computer_action
 const { default: ConfirmToast } = await loadModule('src/components/ConfirmToast.tsx');
+const observe = (extra) => renderText(ConfirmToast({
+  requestId: 5, tool: 'computer_state', reason: 'read window', riskLevel: 'medium',
+  allowAlwaysScope: 'session', onDone() {},
+  args: { action: 'observe', window: { pid: 10, id: 20 }, ...extra },
+}));
+const inspect = observe({ query: 'private-query', until_text: 'private-text' });
+assert.doesNotMatch(inspect, /private-query|private-text/);
+assert.match(inspect, /tool_confirm.session_observe/);
+assert.doesNotMatch(inspect, /tool_confirm.local_model_hint/);
+assert.match(observe({ include_screenshot: false }), /tool_confirm.session_observe_text/);
+const locate = observe({ locate: { target: 'private-caption', region: [10, 20, 50, 60] } });
+assert.match(locate, /tool_confirm.session_locate/);
+assert.match(locate, /tool_confirm.local_model_hint/);
+assert.doesNotMatch(locate, /private-caption/);
+assert.doesNotMatch(observe({ locate: { color: '#ffff00' } }), /tool_confirm.local_model_hint/);
+
 const planTree = ConfirmToast({
   requestId: 77,
   tool: 'computer_plan',
@@ -193,6 +209,23 @@ const actionTree = ConfirmToast({
 });
 const actionRendered = renderText(actionTree);
 assert.ok(actionRendered.includes('确认桌面操作'));
+assert.doesNotMatch(actionRendered, /tool_confirm.allow_task|tool_confirm.allow_session/);
+const taskTree = ConfirmToast({
+  requestId: 79, tool: 'computer_action', reason: 'click', riskLevel: 'medium',
+  allowAlwaysScope: 'task', args: { action: 'click', window: { id: 1, pid: 123 }, x: 60, y: 40, background: true },
+  onDone() {},
+});
+const taskRendered = renderText(taskTree);
+assert.match(taskRendered, /tool_confirm.allow_task/);
+assert.match(taskRendered, /tool_confirm.task_input_hint/);
+assert.doesNotMatch(taskRendered, /tool_confirm.single_input_hint|tool_confirm.allow_session/);
+const primaryButton = (node) => Array.isArray(node)
+  ? node.map(primaryButton).find(Boolean)
+  : node?.type === 'button' && node.props.className === 'consent-primary'
+    ? renderText(node)
+    : node?.props?.children && primaryButton(node.props.children);
+assert.match(primaryButton(taskTree), /tool_confirm.allow_task/);
+assert.match(primaryButton(actionTree), /tool_confirm.allow_once/);
 assert.ok(actionRendered.includes('密码框'));
 assert.ok(actionRendered.includes('操作后观察'));
 assert.ok(!actionRendered.includes('my-private-pin'), 'computer_action ConfirmToast must never render raw typed text');

@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 pub enum ConversationIntent { #[default] Silent, Greet, FollowUp, OfferHelp, Share, AskUser, AskPeer, SharePeer }
 impl ConversationIntent {
     pub fn is_peer(self) -> bool { matches!(self, Self::AskPeer | Self::SharePeer) }
+
+    /// Greetings, personal questions and immediate help wait for the user.
+    pub(crate) fn can_leave_message(self) -> bool {
+        matches!(self, Self::Share | Self::FollowUp)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -123,7 +128,9 @@ pub struct ConversationScene {
 impl ThoughtSynthesisOutput {
     pub fn validated_opportunity(&self, user_quotes: &[(&str, i64)], world_observations: &[&str],
         events: &[ConversationEvent], user_present: bool, now: f64) -> Option<ConversationOpportunity> {
-        if (!user_present && !self.conversation_intent.is_peer()) || !now.is_finite() || self.conversation_intent == ConversationIntent::Silent
+        // 用户不在屏幕前时，禁止实时问候/现场求助，但允许有证据锚定的异步留言（通过 LINE 聊天窗投递）
+        if (!user_present && !self.conversation_intent.is_peer() && !self.conversation_intent.can_leave_message())
+            || !now.is_finite() || self.conversation_intent == ConversationIntent::Silent
             || self.conversation_topic.trim().is_empty() || self.conversation_reason.trim().is_empty()
             || normalize(&self.conversation_key).is_empty() { return None; }
         let event = events.iter().find(|event| event.id == self.conversation_event_id && event.is_current(now));
@@ -149,7 +156,7 @@ impl ThoughtSynthesisOutput {
             // Provided context and corrections decide relevance, not a ten-minute cutoff.
             ConversationSource::UserMessage => evidence.chars().count() >= 3
                 && user_quotes.iter().any(|(text, at)| *at as f64 <= now && text.contains(evidence)),
-            ConversationSource::WorldObservation => self.conversation_intent == ConversationIntent::Share
+            ConversationSource::WorldObservation => matches!(self.conversation_intent, ConversationIntent::Share | ConversationIntent::Greet)
                 && evidence.chars().count() >= 3 && world_observations.iter().any(|text| text.contains(evidence)),
             ConversationSource::SceneEvent => evidence.chars().count() >= 3
                 && event.is_some_and(|event| event.kind != "personal_thought" && event.fact.contains(evidence)),
@@ -555,5 +562,16 @@ mod tests {
         assert!(state.fresh(1002.0).is_some());
         assert!(state.replace_committed_event("agreement:a",None));
         assert!(state.fresh(1003.0).is_none());assert!(state.events().is_empty());
+    }
+    #[test] fn grounded_shares_and_world_greetings_work_for_async_chat_and_present_context() {
+        // 用户不在屏幕前时，有证据的 Share/FollowUp 允许通过（路由到 LINE 聊天窗留言），而空寒暄 Greet 仍拒绝
+        let share = output("share", "world_observation", "小雨 18℃");
+        assert!(share.validated_opportunity(&[], &["小雨 18℃"], &[], false, 1000.0).is_some());
+        let follow = output("follow_up", "user_message", "明天考试");
+        assert!(follow.validated_opportunity(&[("我明天考试", 100)], &[], &[], false, 1000.0).is_some());
+        // 用户在场时，基于真实世界观察（时间/天气）的 Greet 允许通过
+        let world_greet = output("greet", "world_observation", "小雨 18℃");
+        assert!(world_greet.validated_opportunity(&[], &["小雨 18℃"], &[], true, 1000.0).is_some());
+        assert!(world_greet.validated_opportunity(&[], &["小雨 18℃"], &[], false, 1000.0).is_none());
     }
 }

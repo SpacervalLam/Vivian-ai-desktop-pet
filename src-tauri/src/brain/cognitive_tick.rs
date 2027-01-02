@@ -164,6 +164,8 @@ pub struct CognitiveTickRunner {
     last_act_at: Arc<Mutex<f64>>,
     /// 上次 pending conflict 仲裁时间戳（5 分钟节流，fire-and-forget）
     last_conflict_arbitration_at: Arc<Mutex<f64>>,
+    /// 上次触发 current_thought 合成的时间戳（用于冷启动失败重试与温和自主巡检节流）
+    last_thought_attempt_at: Arc<Mutex<f64>>,
 }
 
 impl Default for CognitiveTickRunner {
@@ -181,6 +183,7 @@ impl Default for CognitiveTickRunner {
             observed_revision: Mutex::new(0),
             last_act_at: Arc::new(Mutex::new(0.0)),
             last_conflict_arbitration_at: Arc::new(Mutex::new(0.0)),
+            last_thought_attempt_at: Arc::new(Mutex::new(0.0)),
         }
     }
 }
@@ -278,6 +281,7 @@ impl CognitiveTickRunner {
     // speech 阶段复用此次更新，不重复调用 homeostasis_tick。
     fn phase_self_update(&self, brain: &Brain, context: &TickContext) -> PhaseDecision {
         let now = context.now;
+        let inner_monologue = brain.world_provider.config().enable_inner_monologue;
         // Homeostasis + 神经内分泌 ODE tick（每次执行）
         brain.psychology.homeostasis_tick();
 
@@ -362,8 +366,7 @@ impl CognitiveTickRunner {
                     .load(std::sync::atomic::Ordering::Acquire),
                 tired: brain.psychology.compute_mood().fatigue > 72.0,
                 blocked: context.user_contact_blocked || context.lay_low,
-                enabled: brain.config.world.enable_inner_monologue
-                    && !crate::companion_quiet::active(),
+                enabled: inner_monologue && !crate::companion_quiet::active(),
             };
             if brain.mind.executive.advance(&signals, now_i64) {
                 // Internal deadlines coalesce with external refreshes. They cannot invalidate
@@ -415,12 +418,9 @@ impl CognitiveTickRunner {
                 .own_life
                 .tick_rhythm(now_i64, presence_rest, context.is_user_chatting);
 
-            // 若私下数字生活有未向用户分享的新鲜发现，且此刻在线空闲，送入思考素材池由大脑自主决定是否自然分享
-            if !presence_rest
-                && !context.is_user_chatting
-                && context.user_present
-                && !context.lay_low
-            {
+            // 若私下数字生活有未向用户分享的新鲜发现，送入思考素材池由大脑自主决定是否分享
+            // （用户不在或专注时也可由大脑选择通过 LINE 私聊留消息；仅标记已入池，不提前对室友冷却）。
+            if !presence_rest && !context.is_user_chatting && !context.lay_low {
                 if let Some(disc) = brain.mind.own_life.unshared_discovery_for_user(now_i64) {
                     let key = format!("own_life_discovery:{}", disc.id);
                     let fact = format!("私下发现了一个有趣的内容「{}」：{}", disc.title, disc.takeaway);
@@ -430,7 +430,7 @@ impl CognitiveTickRunner {
                         .write()
                         .observe_material(&key, fact, now);
                     if admitted {
-                        brain.mind.own_life.mark_discovery_shared_with_user(&disc.id, now_i64);
+                        brain.mind.own_life.mark_discovery_queued_for_user(&disc.id);
                         brain.mind.queue_routine_thought(false);
                     }
                 }
@@ -489,13 +489,12 @@ impl CognitiveTickRunner {
             }
         }
 
-        // ── current_thought 合成：纯事件驱动 ──
-        // 只响应真实的场景/对话/机会变化请求（request_thought_refresh），不再按时钟兜底轮询：
-        // 没有新素材时，上一条念头保留到下一次有意义的事件为止。
-        // fire-and-forget：不阻塞认知循环，LLM 请求在后台完成
-        // 受 enable_inner_monologue 开关控制（与内心独白共享同一滑块）
+        // ── current_thought 合成：事件驱动 + 低频自主心智苏醒 ──
+        // 响应真实的场景/对话/机会变化请求（request_thought_refresh），并在用户长时间未开口
+        // 或冷启动首轮思考失败/被预算延迟后，按低频生物节律做一次温和自主巡检（GentleCheckIn），
+        // 让角色大脑能自然展开私下探索、反思或恰当时机的搭话，而不是在无用户输入时永久停摆。
         {
-            if brain.config.world.enable_inner_monologue {
+            if inner_monologue {
                 let can_think = !context.is_user_chatting
                     && !crate::companion_quiet::active()
                     && !matches!(
@@ -507,8 +506,20 @@ impl CognitiveTickRunner {
                         .thought_refresh_in_flight
                         .load(std::sync::atomic::Ordering::SeqCst);
                 let has_due_continuation = can_think && brain.mind.has_due_continuation(now as i64);
+                let gentle_due = can_think
+                    && !context.lay_low
+                    && !context.user_contact_blocked
+                    && !brain.proactive.in_meeting()
+                    && brain.mind.executive.active_intention().kind
+                        == crate::mind::BrainIntentionKind::QuietPresence
+                    && gentle_checkin_due(
+                        now,
+                        *brain.mind.thought_generated_at.read(),
+                        *self.last_thought_attempt_at.lock(),
+                        brain.proactive.checkin_proactivity(),
+                    );
                 let refresh_requested = brain.mind.thought_refresh_requested();
-                if (should_refresh_thought(refresh_requested) || has_due_continuation)
+                if should_refresh_thought(refresh_requested, has_due_continuation, gentle_due)
                     && can_think
                     && brain.router.ambient_available()
                 {
@@ -517,6 +528,7 @@ impl CognitiveTickRunner {
                     ) else {
                         return decision;
                     };
+                    *self.last_thought_attempt_at.lock() = now;
                     // 仅在准入许可与后台通道都就绪后才真正领取 continuation，避免限流/争用时空烧预算并永久锁死 in_flight。
                     if has_due_continuation {
                         brain.mind.claim_due_continuation(now as i64);
@@ -530,7 +542,7 @@ impl CognitiveTickRunner {
                     let lang = lang_code_from_config(&brain.config);
                     let conversation_context = brain
                         .proactive
-                        .thought_conversation_context(context.is_user_chatting);
+                        .thought_conversation_context(context);
                     let persona_context = brain.persona.thought_persona_context();
                     let user_present = context.user_present;
                     tauri::async_runtime::spawn(async move {
@@ -615,9 +627,8 @@ impl CognitiveTickRunner {
     //
     // The private actor advances the lifecycle even without a presentation poll.
     fn phase_think(&self, brain: &Brain, context: &TickContext, now: f64) -> PhaseDecision {
-        if !brain.config.world.enable_inner_monologue
-            || !brain.proactive.is_running()
-            || !brain.config.proactive.enabled
+        if !brain.world_provider.config().enable_inner_monologue
+            || !brain.proactive.enabled()
             || context.is_user_chatting
             || context.lay_low
             || crate::companion_quiet::active()
@@ -838,7 +849,7 @@ impl CognitiveTickRunner {
         // tick 以 Arc<Self> 为接收者（内部 spawn 的截屏任务需要持有 orchestrator 引用）
         let share_ready = !context.lay_low
             && !context.is_user_chatting
-            && brain.config.world.enable_inner_monologue
+            && brain.world_provider.config().enable_inner_monologue
             && self
                 .share_ready_until
                 .lock()
@@ -854,22 +865,49 @@ impl CognitiveTickRunner {
     }
 }
 
-/// current_thought 只在真实事件请求刷新时合成。
-///
-/// 场景未变、时钟流逝都不再构成新素材：不再按 15/60 分钟兜底轮询，
-/// 上一条念头保留到下一次 `request_thought_refresh` 为止。
-fn should_refresh_thought(requested: bool) -> bool {
-    requested
+/// These signals request a single deliberation, never an automatic utterance.
+fn should_refresh_thought(requested: bool, continuation: bool, checkin: bool) -> bool {
+    requested || continuation || checkin
+}
+
+/// 温和自主巡检节律：
+/// - 尚未成功产生过任何想法（如开机时因瞬态网络/预算失败）→ 距上次尝试 >= 120s 重试；
+/// - 长时间处于 `QuietPresence` 无事件刺激 → 按主动度每 10~20 分钟自然苏醒一次（默认 15 分钟），
+///   让角色大脑有机会自发阅读探索、反思或恰当搭话，而不是在用户沉默时永久休眠。
+fn gentle_checkin_due(now: f64, generated_at: f64, last_attempt_at: f64, proactivity: f64) -> bool {
+    if !now.is_finite() || proactivity <= 0.05 {
+        return false;
+    }
+    if generated_at <= 0.0 {
+        return last_attempt_at <= 0.0 || (now - last_attempt_at) >= 120.0;
+    }
+    let interval = (1200.0 - 600.0 * proactivity.clamp(0.0, 1.0)).clamp(600.0, 1200.0);
+    (now - generated_at) >= interval && (last_attempt_at <= 0.0 || (now - last_attempt_at) >= 300.0)
 }
 
 #[cfg(test)]
 mod thought_refresh_tests {
-    use super::should_refresh_thought;
+    use super::{gentle_checkin_due, should_refresh_thought};
 
     #[test]
-    fn a_real_event_requests_refresh_and_an_unchanged_scene_waits_indefinitely() {
-        assert!(!should_refresh_thought(false));
-        assert!(should_refresh_thought(true));
+    fn only_requested_or_due_deliberation_wakes_thought() {
+        assert!(!should_refresh_thought(false, false, false));
+        assert!(should_refresh_thought(true, false, false));
+        assert!(should_refresh_thought(false, true, false));
+        assert!(should_refresh_thought(false, false, true));
+    }
+
+    #[test]
+    fn gentle_checkin_retries_missing_startup_thought_and_wakes_after_long_quiet() {
+        // 未成功合成过想法时，120s 后允许重试
+        assert!(gentle_checkin_due(1000.0, 0.0, 0.0, 0.5));
+        assert!(!gentle_checkin_due(1060.0, 0.0, 1000.0, 0.5));
+        assert!(gentle_checkin_due(1125.0, 0.0, 1000.0, 0.5));
+        // proactivity=0.5 → 间隔 900s (15 min)
+        assert!(!gentle_checkin_due(1800.0, 1000.0, 1000.0, 0.5));
+        assert!(gentle_checkin_due(1900.0, 1000.0, 1000.0, 0.5));
+        // 主动度关闭时不巡检
+        assert!(!gentle_checkin_due(5000.0, 1000.0, 1000.0, 0.0));
     }
 }
 

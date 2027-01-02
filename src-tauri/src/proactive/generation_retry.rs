@@ -8,6 +8,12 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Debug, Default, Deserialize)]
 pub struct Hint {
     #[serde(default)]
+    pub intent: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub trigger_kind: Option<String>,
+    #[serde(default)]
     pub meaning_key: Option<String>,
     #[serde(default)]
     pub evidence: Option<String>,

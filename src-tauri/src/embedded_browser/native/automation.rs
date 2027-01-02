@@ -638,6 +638,41 @@ async fn run_plan(app: &tauri::AppHandle, op: &Operation, args: &Value, session:
     let receipt=lease.update("succeeded",None);lease.finished=true;Ok(receipt.to_string())
 }
 
+// The executor inspects a native snapshot target before deciding whether to
+// ask. Bind that review to the selected live document, including after hover.
+async fn live_link(
+    app: &tauri::AppHandle, op: &Operation, id: &str, session: &str, link: &Value,
+) -> Result<Value, String> {
+    let key = id.to_owned();
+    let owner = session.to_owned();
+    let generation = main(app, op, move |host| {
+        let h = host.borrow();
+        let gen = h.tabs.get(&key).ok_or("Tab closed")?.generation;
+        if !h.visible || h.state.active.as_ref() != Some(&key)
+            || !h.tab(&key).is_some_and(|tab| !tab.private && !tab.loading)
+            || !h.selections.get(&owner).is_some_and(|(tab, revision)| tab == &key && *revision == gen)
+        {
+            return Err("The selected page is no longer active or needs a new snapshot".into());
+        }
+        Ok(gen)
+    }).await?;
+    Ok(json!({"tab_id":id,"generation":generation,"link":link}))
+}
+
+async fn checked_click_target(
+    app: &tauri::AppHandle, op: &Operation, id: &str, session: &str, args: &Value,
+) -> Result<Value, String> {
+    let target = page(app, op, id, session, "browser_click_target", args).await?;
+    if let Some(expected) = args.get("_checked_link") {
+        if !target["link"].is_object()
+            || live_link(app, op, id, session, &target["link"]).await? != *expected
+        {
+            return Err("The inspected link changed. Read a new snapshot before clicking.".into());
+        }
+    }
+    Ok(target)
+}
+
 async fn run(
     app: &tauri::AppHandle,
     op: &Operation,
@@ -688,7 +723,7 @@ async fn run(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let snapshot = name == "browser_snapshot";
-    let needs_snapshot = matches!(name, "browser_click" | "browser_type" | "browser_press" | "browser_hover" | "browser_select_option");
+    let needs_snapshot = matches!(name, "browser_review_link" | "browser_click" | "browser_type" | "browser_press" | "browser_hover" | "browser_select_option");
     let id = main(app, op, move |h| {
         let h = h.borrow();
         let selection = h.selections.get(&key);
@@ -716,6 +751,10 @@ async fn run(
         Ok(id)
     })
     .await?;
+    if name == "browser_review_link" {
+        let view = page(app, op, &id, session, name, args).await?;
+        return Ok(live_link(app, op, &id, session, &view["link"]).await?.to_string());
+    }
     if name == "browser_screenshot" {
         // Hidden/background controllers have no composited capture surface.
         // Temporarily render under the existing invisible parent, without selecting
@@ -826,12 +865,16 @@ async fn run(
         if !matches!(button, "left" | "right" | "middle") || !(1..=2).contains(&count) {
             return Err("button must be left/right/middle; click_count must be 1 or 2".into());
         }
-        let target=page(app,op,&id,session,if name == "browser_hover" {"browser_hover_target"} else {"browser_click_target"},args).await?;
+        let target = if name == "browser_hover" {
+            page(app, op, &id, session, "browser_hover_target", args).await?
+        } else {
+            checked_click_target(app, op, &id, session, args).await?
+        };
         let sent = async {
             cdp(app,op,&id,"Input.dispatchMouseEvent",json!({"type":"mouseMoved","x":target["x"],"y":target["y"]})).await?;
             if name == "browser_click" {
                 // Hover handlers can move or cover the target. Recheck before down.
-                let target = page(app,op,&id,session,"browser_click_target",args).await?;
+                let target = checked_click_target(app, op, &id, session, args).await?;
                 for click in 1..=count {
                     let down=json!({"type":"mousePressed","x":target["x"],"y":target["y"],"button":button,"clickCount":click});
                     let mut up=down.clone(); up["type"]=json!("mouseReleased");

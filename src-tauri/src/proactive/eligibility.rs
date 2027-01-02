@@ -19,7 +19,7 @@ impl ProactiveAction {
             "app_duration" => cfg.enable_app_duration_trigger,
             "late_night" => cfg.enable_late_night_trigger,
             "music_changed" => cfg.enable_music_trigger,
-            "idle_greeting" | "icebreaker" => cfg.enable_idle_trigger,
+            "idle_greeting" | "icebreaker" | "personal_interest" => cfg.enable_idle_trigger,
             "spontaneous"
                 if self.thought_intent
                     == Some(crate::mind::conversation::ConversationIntent::Greet) =>
@@ -88,6 +88,7 @@ impl ProactiveOrchestrator {
     /// Caller has already acquired this item, so ignore the queue itself here.
     pub(crate) fn optional_delivery_allowed(&self, action: &ProactiveAction, now: f64) -> bool {
         if !self.autonomous_contact_allowed()
+            || self.in_meeting()
             || !action.allows_contact(self.contact_window(), now)
             || !self.topic_allows_at(action, now)
             || !self.attention_budget_available()

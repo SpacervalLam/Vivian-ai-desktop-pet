@@ -119,10 +119,23 @@ pub(crate) fn text_page_budget_for(requested: usize, is_work_agent: bool) -> usi
 }
 
 const COMPUTER_EVIDENCE_BUDGET: usize = 10_000;
+// Fits inside the companion's 8k tool message. A single live observation
+// should not turn into a sequence of file reads that displaces its controls.
+const BROWSER_EVIDENCE_BUDGET: usize = 7_500;
+
+fn browser_observation(name: &str) -> bool {
+    matches!(name, "mcp__browser__snapshot" | "mcp__browser__click" | "mcp__browser__scroll"
+        | "mcp__browser__hover" | "mcp__browser__type" | "mcp__browser__press"
+        | "mcp__browser__select_option" | "mcp__browser__visual")
+}
 
 fn effective_result_budget(tool_name: &str, max_chars: usize, is_work_agent: bool) -> usize {
     if max_chars > 0 && matches!(tool_name, "computer_state" | "computer_action" | "computer_plan") {
         max_chars.max(COMPUTER_EVIDENCE_BUDGET)
+    } else if !is_work_agent && max_chars > 0 && (browser_observation(tool_name)
+        || matches!(tool_name, "mcp__browser__tabs" | "mcp__browser__task_tab"))
+    {
+        max_chars.max(BROWSER_EVIDENCE_BUDGET)
     } else if is_work_agent && max_chars > 0 && matches!(tool_name, "read_file" | "read_spilled_result") {
         max_chars.max(WORK_TEXT_PAGE_ENVELOPE_BUDGET)
     } else {
@@ -175,6 +188,11 @@ fn action_key(tool:&str,args:&Value,ctx:&ToolUseContext)->ActionKey {
     let version = APPROVED_TOOL_REVISION.try_with(|revision| *revision).ok().flatten();
     (approval_key(family,ctx),format!("{}:{version:?}:{target}",ctx.policy_epoch))
 }
+fn navigation_origin(input: &str) -> Option<String> {
+    let page = crate::browser_bridge::navigation::browser_page_url(input).ok()?;
+    Some(tauri::Url::parse(&page).ok()?.origin().ascii_serialization())
+}
+
 /// Only an explicit session grant covers a new observation question, observed
 /// window, or scroll position. Keep capture region, output destinations and
 /// input-target window identity.
@@ -183,8 +201,40 @@ fn grant_key(tool: &str, args: &Value, ctx: &ToolUseContext) -> ActionKey {
         return action_key(tool, args, ctx);
     }
     let transient: &[&str] = match tool {
+        // Only a repeated interactive navigation grant follows the origin.
+        // Denials still use the exact action, and no input permission is implied.
+        "open_url" if args.as_object().is_some_and(|fields| fields.len() == 1) => {
+            let Some(origin) = args["url"].as_str().and_then(navigation_origin) else {
+                return action_key(tool, args, ctx);
+            };
+            let (owner, target) = action_key(tool, &serde_json::json!({"origin":origin}), ctx);
+            return (owner, format!("navigation:{}:{target}", ctx.channel));
+        }
         "take_screenshot" if args["save"] != true && args["copy_to_clipboard"] != true => &["question"],
-        "computer_state" if args["action"] == "observe" => &["window", "include_text", "include_screenshot"],
+        // Local visual searches return a candidate point, never a screenshot.
+        // Keep the window, search method and any approved crop in the grant.
+        "computer_state" if args["action"] == "observe" && args.get("locate").is_some() => {
+            if !args["window"]["pid"].as_u64().is_some_and(|pid| pid > 0)
+                || !args["window"]["id"].as_i64().is_some_and(|id| id != 0)
+                || crate::desktop_native::grounding::Query::parse(&args["locate"]).is_err()
+            {
+                return action_key(tool, args, ctx);
+            }
+            let mut scope = args.clone();
+            if scope["locate"]["target"].is_string() {
+                scope["locate"]["target"] = Value::String(String::new());
+            }
+            let (owner, target) = action_key(tool, &scope, ctx);
+            return (owner, format!("locate:{}:{target}", ctx.channel));
+        }
+        "computer_state" if args["action"] == "observe" => {
+            let mut scope = args.clone();
+            scope.as_object_mut().unwrap().remove("window");
+            scope["include_screenshot"] = Value::Bool(args["include_screenshot"] != false);
+            scope["include_text"] = Value::Bool(args["include_text"] != false);
+            let (owner, target) = action_key(tool, &scope, ctx);
+            return (owner, format!("observe:{}:{target}", ctx.channel));
+        }
         "computer_action" if args["action"] == "scroll"
             && args["window"]["pid"].as_u64().is_some_and(|pid| pid > 0)
             && args["window"]["id"].as_i64().is_some_and(|id| id != 0) =>
@@ -199,8 +249,24 @@ fn grant_key(tool: &str, args: &Value, ctx: &ToolUseContext) -> ActionKey {
     (owner, format!("interactive:{}:{target}", ctx.channel))
 }
 
+// Local matching is a narrower read of pixels in the explicitly approved
+// window. Do not infer it from a text-only grant or a different window.
+fn window_pixels_key(args: &Value, ctx: &ToolUseContext) -> Option<ActionKey> {
+    if ctx.session_id.is_empty() || ctx.unattended || ctx.subagent_depth != 0
+        || args["action"] != "observe"
+    {
+        return None;
+    }
+    let window: crate::desktop_native::WindowTarget = serde_json::from_value(args["window"].clone()).ok()?;
+    if window.pid == 0 || window.id == 0 { return None; }
+    let (owner, target) = action_key("computer_state", &serde_json::json!([window.pid, window.id]), ctx);
+    Some((owner, format!("pixels:{}:{target}", ctx.channel)))
+}
+
 fn task_input(tool: &str, args: &Value) -> bool {
     (tool == "computer_action" && args["action"] != "scroll")
+        // An element number can refer to a different action after navigation.
+        || tool == "mcp__browser__click"
         || tool == "computer_plan"
         || matches!(tool, "click_mouse" | "type_text" | "hotkey")
         || tool == "global_input"
@@ -215,10 +281,15 @@ async fn reviewed_input_scope(tool: &str, args: &Value, ctx: &ToolUseContext) ->
     let review = crate::desktop_native::request(format!("{}:{}", ctx.char_id, ctx.session_id),
         Request::ReviewInput(action), super::builtin::desktop_runtime::config()).await.ok()?;
     if review.data != true { return None; }
+    Some(input_scope_key(window, args, ctx))
+}
+
+fn input_scope_key(window: crate::desktop_native::WindowTarget, args: &Value, ctx: &ToolUseContext) -> String {
     let revision = APPROVED_TOOL_REVISION.try_with(|v| *v).ok().flatten();
-    Some(serde_json::json!([approval_key(tool, ctx), ctx.channel, ctx.policy_epoch, revision,
-        window.pid, window.id, args["observe_after"].as_bool().unwrap_or(true),
-        args["include_screenshot"].as_bool().unwrap_or(true), args["include_text"].as_bool().unwrap_or(true)]).to_string())
+    serde_json::json!([approval_key("computer_action", ctx), ctx.channel, ctx.policy_epoch, revision,
+        window.pid, window.id, args["background"].as_bool().unwrap_or(false),
+        args["observe_after"].as_bool().unwrap_or(true), args["include_screenshot"].as_bool(),
+        args["include_text"].as_bool().unwrap_or(true)]).to_string()
 }
 
 async fn is_sensitive_desktop_action(tool: &str, args: &Value, ctx: &ToolUseContext) -> Option<bool> {
@@ -243,8 +314,27 @@ async fn is_sensitive_desktop_action(tool: &str, args: &Value, ctx: &ToolUseCont
 
 fn is_action_allowed(tool:&str,args:&Value,ctx:&ToolUseContext)->bool {
     if task_input(tool, args) { return false; }
-    !crate::plugin_advisor_contract::needs_concrete_preview(tool)
-        && (is_session_allowed(tool,ctx) || ACTION_GRANTS.read().contains(&grant_key(tool,args,ctx)))
+    if crate::plugin_advisor_contract::needs_concrete_preview(tool) { return false; }
+    if is_session_allowed(tool, ctx) { return true; }
+    let grants = ACTION_GRANTS.read();
+    if grants.contains(&grant_key(tool, args, ctx)) { return true; }
+    if tool == "computer_state" && args.get("locate").is_some()
+        && args["include_screenshot"] != true
+        && crate::desktop_native::grounding::Query::parse(&args["locate"]).is_ok()
+        && window_pixels_key(args, ctx).is_some_and(|key| grants.contains(&key))
+    {
+        return true;
+    }
+    // A full-window local search also covers a narrower crop, never the reverse.
+    if tool == "computer_state" && args["action"] == "observe"
+        && args["locate"]["region"].is_array() && !ctx.session_id.is_empty()
+        && ctx.subagent_depth == 0 && !ctx.unattended
+    {
+        let mut full = args.clone();
+        full["locate"].as_object_mut().unwrap().remove("region");
+        return grants.contains(&grant_key(tool, &full, ctx));
+    }
+    false
 }
 
 /// 把 `Value` 序列化为紧凑 JSON 字符串，失败时回退到 String 化
@@ -254,6 +344,9 @@ fn value_to_compact_string(v: &Value) -> String {
 
 /// 已知的大结果形态各自保留可读证据；识别不了的再统一走预览 + spill。
 fn compact_known_result(tool_name: &str, data: Value, max_chars: usize, is_work_agent: bool) -> Option<Value> {
+    if !is_work_agent && browser_observation(tool_name) {
+        return compact_browser_observation(tool_name, data, max_chars);
+    }
     match tool_name {
         "web_search" | "read_content" => return Some(compact_web_evidence(data, max_chars)),
         "tool_search" => return compact_tool_search(&data, max_chars),
@@ -398,6 +491,37 @@ fn truncate_lines_to_budget(text: &str, max_chars: usize, suffix: &str) -> Strin
     }
     out.push_str(suffix);
     out
+}
+
+/// Retain the tab, operation status, untrusted marker and whole numbered
+/// targets. Only shorten the page text, never the serialized action receipt.
+fn compact_browser_observation(name: &str, mut data: Value, limit: usize) -> Option<Value> {
+    let raw = data["text"].as_str()?;
+    let mut receipt: Option<Value> = if name == "mcp__browser__snapshot" {
+        None
+    } else {
+        Some(serde_json::from_str(raw).ok()?)
+    };
+    let page = match &receipt {
+        Some(r) => r.pointer("/observation/text")?.as_str()?,
+        None => raw,
+    }.to_owned();
+    let mut budget = limit.saturating_sub(256);
+    while budget >= 256 {
+        let excerpt = truncate_lines_to_budget(&page, budget,
+            "\n[Page excerpt. Use browser_get_text for more page text.]");
+        data["text"] = match receipt.as_mut() {
+            Some(r) => {
+                r["observation"]["text"] = Value::String(excerpt);
+                Value::String(r.to_string())
+            }
+            None => Value::String(excerpt),
+        };
+        let size = value_to_compact_string(&data).chars().count();
+        if size <= limit { return Some(data); }
+        budget = budget.saturating_sub((size - limit).max(128));
+    }
+    None
 }
 
 /// Budget-safe compaction for `computer_state`, `computer_action`, and `computer_plan`.
@@ -682,7 +806,25 @@ fn remember_confirmation(tool: &str, args: &Value, response: ConfirmationRespons
             super::trust::add_trusted_app(app);
         }
     } else {
-        ACTION_GRANTS.write().insert(grant_key(tool,args,ctx));
+        let mut grants = ACTION_GRANTS.write();
+        grants.insert(grant_key(tool,args,ctx));
+        if tool == "computer_state" && args["action"] == "observe" && args.get("locate").is_none()
+            && !ctx.session_id.is_empty() && !ctx.unattended && ctx.subagent_depth == 0
+        {
+            // A narrower return is fine. Text alone must never authorize pixels.
+            for (text, pixels) in [(true, false), (false, true), (false, false)] {
+                if (text && args["include_text"] == false) || (pixels && args["include_screenshot"] == false) {
+                    continue;
+                }
+                let mut narrower = args.clone();
+                narrower["include_text"] = Value::Bool(text);
+                narrower["include_screenshot"] = Value::Bool(pixels);
+                grants.insert(grant_key(tool, &narrower, ctx));
+            }
+            if args["include_screenshot"] != false {
+                if let Some(key) = window_pixels_key(args, ctx) { grants.insert(key); }
+            }
+        }
     }
 }
 
@@ -1065,6 +1207,10 @@ async fn execute_tool_use_inner(
         || !matches!(arguments["action"].as_str(), Some("list" | "observe" | "guide"))) {
         return ToolResult::standard_error("桌宠引导仅可观察和标记，请等待用户操作。", Some("GuideOnly"), None);
     }
+    if crate::pipeline::tool_execution::observation_only()
+        && !super::observation::permits(tool_name, &arguments, tool.is_read_only()) {
+        return ToolResult::standard_error("本轮仅授权查看，不能更改状态。", Some("ObservationOnly"), None);
+    }
     if !tool.is_read_only() && !crate::spoken_turn::allows_execution(&context.char_id) {
         return ToolResult::standard_error("本轮广播没有分配该操作给当前角色。", Some("SpokenTurnNotAssigned"), None);
     }
@@ -1170,6 +1316,12 @@ async fn execute_tool_use_inner(
         return ToolResult::standard_error(&validation.message, Some("InvalidInput"), None);
     }
     let validated_args = validation.data.unwrap_or(arguments);
+    if (task_input(tool_name, &validated_args) || tool_name == "computer_action")
+        && context.desktop_interrupted.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return ToolResult::standard_error(crate::desktop_native::TAKEOVER, Some("ExecutionInterrupted"),
+            Some(serde_json::json!({"user_takeover":true,"retry":false})));
+    }
     if ACTION_DENIALS.read().contains(&action_key(tool_name,&validated_args,context)) {
         return ToolResult::standard_error("你已拒绝本任务的这一操作；改变权限后可重新决定。", Some("UserDenied"), None);
     }
@@ -1191,6 +1343,7 @@ async fn execute_tool_use_inner(
         .check_tool_safety(if tool.is_custom() { "run_command" } else { tool_name }, &validated_args, Some(context));
     let mut action_confirmed = false;
     let mut check_input_target = false;
+    let mut checked_link = None;
     let mut check_non_sensitive_target = false;
     if !safety.allowed {
         if safety.requires_confirmation {
@@ -1327,17 +1480,23 @@ async fn execute_tool_use_inner(
         // Ordinary non-sensitive window actions run directly with on-screen
         // Skydive-style visual feedback; sensitive controls, explicit rules,
         // Ask mode, low access levels, subagents, and unattended runs still prompt.
-        let direct_computer_action = can_use_tool.is_none()
+        let routine_input = can_use_tool.is_none()
             && !context.unattended
             && context.subagent_depth == 0
             && permission.requires_confirmation()
-            && !action_confirmed
-            && super::permission::is_default_computer_action_ask(tool_name, &permission_context);
-        if direct_computer_action
+            && !action_confirmed;
+        if routine_input && super::permission::is_default_computer_action_ask(tool_name, &permission_context)
             && is_sensitive_desktop_action(tool_name, &validated_args, context).await == Some(false)
         {
             action_confirmed = true;
             check_non_sensitive_target = true;
+        }
+        if routine_input && !tool.is_custom()
+            && super::permission::is_default_browser_click_ask(tool_name, &permission_context)
+        {
+            checked_link = super::browser_link::review(&validated_args, context).await;
+            action_confirmed = checked_link.is_some();
+            tracing::info!(routine_link = action_confirmed, "[Browser] live click review");
         }
 
         let input = task_input(tool_name, &validated_args);
@@ -1571,7 +1730,19 @@ async fn execute_tool_use_inner(
             check_non_sensitive_target,
             ..context.clone()
         });
-        let outcome = tokio::time::timeout(timeout, tool.call(validated_args.clone(), checked_context.as_ref().unwrap_or(context))).await;
+        let mut dispatch_args = validated_args.clone();
+        if tool_name == "mcp__browser__click" {
+            if context.desktop_interrupted.load(std::sync::atomic::Ordering::Acquire) {
+                return ToolResult::standard_error(crate::desktop_native::TAKEOVER, Some("ExecutionInterrupted"), None);
+            }
+            // Only the host can add the live proof. Keep full URLs out of
+            // model arguments, receipts, logs and remembered approvals.
+            if let Some(fields) = dispatch_args.as_object_mut() {
+                fields.remove("_checked_link");
+                if let Some(proof) = checked_link { fields.insert("_checked_link".into(), proof); }
+            }
+        }
+        let outcome = tokio::time::timeout(timeout, tool.call(dispatch_args, checked_context.as_ref().unwrap_or(context))).await;
         drop(mutation);
         match outcome {
             Ok(result) => result,
@@ -1739,6 +1910,29 @@ mod paged_budget_tests {
         let path=compact["data"]["output_file"].as_str().unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(),text);
         assert!(compact.to_string().chars().count()<=1200);
+    }
+
+    #[test]
+    fn browser_budget_retains_click_status_and_live_targets() {
+        let click = "mcp__browser__click";
+        let limit = effective_result_budget(click, 3000, false);
+        assert_eq!(effective_result_budget("mcp__browser__task_tab", 3000, false), limit);
+        assert_eq!(effective_result_budget(click, 3000, true), 3000);
+        assert_eq!(effective_result_budget(click, 0, false), 0);
+        let page = format!("Browser tab: live\n[18] link \"Example\"\n{}", "正文".repeat(8000));
+        let receipt = serde_json::json!({"operation_completed":true,"goal_verified":false,
+            "tab_id":"live","observation":{"untrusted":true,"success":true,"text":page}});
+        let wrapped = serde_json::json!({"text":receipt.to_string()});
+        let compact = enforce_result_budget_for(click, wrapped, limit, false);
+        assert!(compact.to_string().chars().count() <= limit);
+        let result: Value = serde_json::from_str(compact["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["operation_completed"], true);
+        assert_eq!(result["goal_verified"], false);
+        assert_eq!(result["observation"]["untrusted"], true);
+        assert!(result["observation"]["text"].as_str().unwrap().contains("[18] link"));
+        let snapshot = enforce_result_budget_for("mcp__browser__snapshot",
+            serde_json::json!({"text":format!("不可信页面数据\n{page}")}), limit, false);
+        assert!(snapshot["text"].as_str().unwrap().starts_with("不可信页面数据\nBrowser tab: live\n[18]"));
     }
 
     #[test]
@@ -1966,6 +2160,103 @@ mod initiative_confirmation_tests {
             remember_confirmation("computer_action", &args, ConfirmationResponse::AllowAlways, &ctx);
             assert!(!is_action_allowed("computer_action", &args, &ctx));
         }
+    }
+
+    #[test]
+    fn task_input_tracks_window_mode_and_output_instead_of_each_click() {
+        use serde_json::json;
+        let ctx = ToolUseContext::default().with_session_id("task-window");
+        let w = crate::desktop_native::WindowTarget { pid:5, id:9 };
+        let click = json!({"action":"click","screenshot_id":"old","x":11,"y":12,"background":true});
+        let edit = json!({"action":"set_value","screenshot_id":"new","element_index":1,"background":true});
+        let key = input_scope_key(w, &click, &ctx);
+        assert_eq!(key, input_scope_key(w, &edit, &ctx));
+        for field in ["background","include_screenshot","include_text","observe_after"] {
+            let mut changed = edit.clone();
+            changed[field] = json!(false);
+            assert_ne!(key, input_scope_key(w, &changed, &ctx));
+        }
+        assert_ne!(key, input_scope_key(crate::desktop_native::WindowTarget { id:12, ..w }, &edit, &ctx));
+        assert_ne!(key, input_scope_key(crate::desktop_native::WindowTarget { pid:6, ..w }, &edit, &ctx));
+        assert_ne!(key, input_scope_key(w, &edit, &ctx.clone().with_channel("remote")));
+    }
+
+    #[test]
+    fn navigation_grant_is_per_origin_and_session() {
+        use serde_json::json;
+        let ctx = ToolUseContext::default().with_session_id(uuid::Uuid::new_v4().to_string());
+        let home = json!({"url":"https://EXAMPLE.org:443/"});
+        let next = json!({"url":"https://example.org/watch/42?from=home#play"});
+        remember_confirmation("open_url", &home, ConfirmationResponse::AllowOnce, &ctx);
+        assert!(!is_action_allowed("open_url", &next, &ctx));
+        remember_confirmation("open_url", &home, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(is_action_allowed("open_url", &next, &ctx));
+        assert_ne!(action_key("open_url", &home, &ctx), action_key("open_url", &next, &ctx));
+        for url in ["http://example.org/", "https://example.org:444/", "https://a.example.org/",
+            "https://example.org.invalid/", "https://user@example.org/", "file:///tmp/a"] {
+            assert!(!is_action_allowed("open_url", &json!({"url":url}), &ctx), "{url}");
+        }
+        for other in [ctx.clone().with_session_id("other"), ctx.clone().with_char_id("other"),
+            ctx.clone().with_channel("remote"), ToolUseContext { unattended:true, ..ctx.clone() },
+            ToolUseContext { subagent_depth:1, ..ctx.clone() },
+            ToolUseContext { policy_epoch:ctx.policy_epoch+1, ..ctx.clone() }] {
+            assert!(!is_action_allowed("open_url", &next, &other));
+        }
+        assert!(!is_action_allowed("mcp__browser__click", &next, &ctx));
+    }
+
+    #[test]
+    fn full_observation_covers_local_matching_only_in_the_approved_window() {
+        use serde_json::json;
+        let ctx = ToolUseContext::default().with_session_id(uuid::Uuid::new_v4().to_string());
+        let mut observe = json!({"action":"observe","window":{"id":9,"pid":5},"include_screenshot":false});
+        let mut search = json!({"action":"observe","window":{"id":9,"pid":5},"locate":{"target":"CPU"}});
+        let allowed = |args: &Value| is_action_allowed("computer_state", args, &ctx);
+        remember_confirmation("computer_state", &observe, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(!allowed(&search));
+        observe["include_screenshot"] = json!(true);
+        assert!(!allowed(&observe));
+        remember_confirmation("computer_state", &observe, ConfirmationResponse::AllowOnce, &ctx);
+        assert!(!allowed(&search));
+        remember_confirmation("computer_state", &observe, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(allowed(&search));
+        search["locate"]["region"] = json!([100,100,200,100]);
+        assert!(allowed(&search));
+        assert!(!is_action_allowed("computer_action", &json!({"action":"click"}), &ctx));
+        assert!(!is_action_allowed("computer_state", &search, &ctx.clone().with_channel("remote")));
+        assert!(!is_action_allowed("computer_state", &search, &ToolUseContext { policy_epoch:1+ctx.policy_epoch, ..ctx.clone() }));
+        search["window"]["id"] = json!(10);
+        assert!(!allowed(&search));
+    }
+
+    #[test]
+    fn local_search_grant_stays_within_approved_capture() {
+        use serde_json::json;
+        let ctx = ToolUseContext::default().with_session_id(uuid::Uuid::new_v4().to_string());
+        let search = json!({"action":"observe","window":{"id":9,"pid":5},"locate":{"target":"CPU column"}});
+        let mut crop = search.clone();
+        crop["locate"] = json!({"target":"CPU header","region":[850,140,220,110]});
+        let allowed = |args: &Value| is_action_allowed("computer_state", args, &ctx);
+        remember_confirmation("computer_state", &search, ConfirmationResponse::AllowOnce, &ctx);
+        assert!(!allowed(&crop));
+        remember_confirmation("computer_state", &crop, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(!allowed(&search));
+        let mut other = crop.clone();
+        other["locate"]["region"] = json!([0,0,200,100]);
+        assert!(!allowed(&other));
+        remember_confirmation("computer_state", &search, ConfirmationResponse::AllowAlways, &ctx);
+        assert!(allowed(&other));
+        for (field, value) in [("window",json!({"id":10,"pid":5})), ("window",json!({"id":9,"pid":6})),
+            ("locate",json!({"color":"#abcdef"})), ("include_screenshot",json!(true))] {
+            let mut changed = other.clone();
+            changed[field] = value;
+            assert!(!allowed(&changed));
+        }
+        assert!(!allowed(&json!({"action":"observe","window":{"id":9,"pid":5}})));
+        assert!(!is_action_allowed("computer_action", &json!({"action":"click"}), &ctx));
+        assert!(!is_action_allowed("computer_state", &other, &ctx.clone().with_channel("remote")));
+        assert!(!is_action_allowed("computer_state", &other, &ctx.clone().with_session_id("other")));
+        assert!(!is_action_allowed("computer_state", &other, &ToolUseContext { unattended:true, ..ctx }));
     }
 
     #[test]

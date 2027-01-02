@@ -314,7 +314,9 @@ export const conversationThreads = (records: ConversationRecord[], character: Ch
   };
 }).sort((a, b) => b.time - a.time);
 
-export type UnifiedThread = RecentThread & { owner: Character; sourceIds: string[] };
+export type UnifiedThread = RecentThread & {
+  owner: Character; sourceIds: string[]; sourceTurns: ConversationRecord['turns'];
+};
 type OwnedConversation = { record: ConversationRecord; owner: Character };
 const privatePetConversation = (record: ConversationRecord) => record.participants.length === 2
   && record.participants.every(participant => isCharacterId(participant));
@@ -375,6 +377,6 @@ export function unifiedConversationThreads(primary: ConversationRecord[], others
       started_at: Math.min(...group.map(entry => entry.record.started_at)),
       ended_at: Math.max(...group.map(entry => entry.record.ended_at)) };
     return { ...conversationThreads([merged], primary.owner, language)[0], owner: primary.owner,
-      sourceIds: group.map(entry => entry.record.id) };
+      sourceIds: group.map(entry => entry.record.id), sourceTurns: merged.turns };
   }).sort((a, b) => b.time - a.time);
 }

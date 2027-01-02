@@ -32,6 +32,7 @@ pub mod music;
 pub mod network_status;
 pub mod network_watch;
 pub mod state;
+pub(crate) mod resource_usage;
 pub mod system_metrics;
 pub mod time_perception;
 pub mod user_behavior;

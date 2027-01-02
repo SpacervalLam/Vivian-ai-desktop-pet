@@ -19,8 +19,20 @@ pub(super) fn retain_topic_channel(
     }
     let brain = crate::character_registry::get_brain(char_id);
     let manager = &crate::conversation::CONVERSATION_MANAGER;
+    // 用户不在屏幕前或处于工作专注态时，异步 LINE 私聊消息不应被此前残留的桌面 "direct" 渠道拒收。
+    // 私聊渠道升级只会更私密，绝不把私聊泄漏到公共气泡。
+    let all_private_chat = messages
+        .iter()
+        .all(|a| a.delivery_channel == DeliveryChannel::ChatWindow && !a.is_room_speech());
+    let non_casual_desktop = brain.as_ref().is_some_and(|b| {
+        b.proactive.contact_window() != crate::world::attention::ContactWindow::Open
+            || crate::utils::get_system_idle_seconds()
+                .is_some_and(|idle| idle > b.proactive.away_threshold_seconds() as f64)
+    });
+    let effective_online = presence == crate::presence::PresenceState::Online
+        && !(all_private_chat && non_casual_desktop);
     let mut route = TopicRoute::new(
-        presence == crate::presence::PresenceState::Online,
+        effective_online,
         presence.is_in_presence(),
         messages.iter().any(ProactiveAction::is_room_speech),
         manager.user_channel(char_id).as_deref(),
@@ -118,23 +130,33 @@ pub(super) fn prepare_user_delivery(
     let user_turn = state.session_coordinator.any_user_turn_active();
     let typing = crate::companion_runtime::chat_input_active();
     let playing = state.playback_gate.is_playing();
-    let unavailable = quiet.is_some()
+    let in_meeting = state
+        .world_provider
+        .pet_attention_cue(chrono::Utc::now().timestamp_millis())
+        .meeting;
+    let lay_low = brain.self_state.snapshot().should_lay_low();
+    let topic_blocked = !crate::conversation::CONVERSATION_MANAGER.allows_new_user_topic(&brain.char_id);
+    let user_away = crate::utils::get_system_idle_seconds()
+        .is_some_and(|idle| idle > brain.proactive.away_threshold_seconds() as f64);
+    let unavailable_for_chat = quiet.is_some()
         || user_turn
-        || brain.self_state.snapshot().should_lay_low()
+        || lay_low
+        || in_meeting
         || state.world_provider.environment.contact_suppressed(now)
-        || crate::utils::get_system_idle_seconds()
-            .is_some_and(|idle| idle > brain.proactive.away_threshold_seconds() as f64)
-        || !crate::conversation::CONVERSATION_MANAGER.allows_new_user_topic(&brain.char_id);
+        || topic_blocked;
+    let unavailable = unavailable_for_chat || user_away;
     let availability = Availability {
         user_turn,
         typing,
         do_not_disturb: quiet == Some("do_not_disturb"),
         playing,
         unavailable_for_openers: unavailable,
+        unavailable_for_chat_openers: Some(unavailable_for_chat),
     };
     let mut deferred = Vec::new();
     messages.retain(|action| {
         let valid = deliverable_proactive_action(action)
+            && !(user_away && action.thought_intent.is_some_and(|intent| !intent.can_leave_message()))
             && !crate::utils::strip_markdown_syntax(&action.content)
                 .trim()
                 .is_empty();
@@ -320,14 +342,18 @@ fn acknowledge_delivery(
     }
     if !actions.is_empty() {
         LAST_SPOKEN.write().insert(char_id.to_owned(), spoken_at);
+        // Roommate context may only quote speech that was audible on the desktop.
         let text = presented
             .iter()
+            .filter(|turn| turn.delivery_channel == DeliveryChannel::Bubble)
             .map(|turn| turn.content.as_str())
             .collect::<Vec<_>>()
             .join(" | ");
-        LAST_SPOKEN_TEXT
-            .write()
-            .insert(char_id.to_owned(), text.chars().take(80).collect());
+        if text.is_empty() {
+            LAST_SPOKEN_TEXT.write().remove(char_id);
+        } else {
+            LAST_SPOKEN_TEXT.write().insert(char_id.to_owned(), text.chars().take(80).collect());
+        }
         if actions.iter().any(|action| action.is_unprompted()) {
             mark_spoken_frequency(char_id);
             brain.self_state.record_proactive_initiative();

@@ -34,6 +34,20 @@ pub struct Topic {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct TopicWithSources {
+    #[serde(flatten)]
+    pub topic: Topic,
+    pub exchanges: Vec<TopicExchangeIds>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TopicExchangeIds {
+    pub input_id: String,
+    pub reply_id: String,
+    pub memory_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ExchangeRecord {
     pub seq: i64,
     pub topic_id: String,
@@ -386,6 +400,32 @@ impl TopicManager {
 
     pub fn list(&self) -> Result<Vec<Topic>> {
         rows(&self.db.lock())
+    }
+
+    /// Only the memory page needs cross-character joins. Keep the extra read
+    /// out of recall and take one snapshot while the organizer may be running.
+    pub fn list_with_sources(&self) -> Result<Vec<TopicWithSources>> {
+        let db = self.db.lock();
+        let mut sources = HashMap::<String, Vec<TopicExchangeIds>>::new();
+        let mut stmt = db.prepare(
+            "SELECT topic, COALESCE(user_id,''), COALESCE(assistant_id,''), memory_id
+             FROM exchanges ORDER BY seq",
+        )?;
+        let mut exchanges = stmt.query([])?;
+        while let Some(row) = exchanges.next()? {
+            sources.entry(row.get(0)?).or_default().push(TopicExchangeIds {
+                input_id: row.get(1)?,
+                reply_id: row.get(2)?,
+                memory_id: row.get(3)?,
+            });
+        }
+        Ok(rows(&db)?
+            .into_iter()
+            .map(|topic| TopicWithSources {
+                exchanges: sources.remove(&topic.id).unwrap_or_default(),
+                topic,
+            })
+            .collect())
     }
 
     pub fn has_pending(&self) -> bool {
@@ -1166,6 +1206,15 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id, id);
         assert_eq!(all[0].turns, 2);
+        let page = d.list_with_sources().unwrap();
+        assert_eq!(page[0].topic.id, id);
+        let data = serde_json::to_value(&page).unwrap();
+        assert_eq!(data[0]["id"], id);
+        assert_eq!(data[0]["exchanges"], serde_json::json!([
+            {"input_id":"u1", "reply_id":"a1", "memory_id":"m1"},
+            {"input_id":"u3", "reply_id":"a3", "memory_id":"m3"},
+        ]));
+        assert_eq!(data[1]["exchanges"][0]["input_id"], "u2");
         let ids = d.memory_ids(&id).unwrap();
         assert_eq!(ids.len(), 4);
         for id in ["fact", "reply", "m1", "m3"] {

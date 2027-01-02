@@ -193,6 +193,8 @@ pub struct LlmContext {
     pub minute: u32,
     /// 在线室友列表（CrossCharacterReply 触发器使用，预格式化文本）
     pub online_companions: String,
+    /// A shared moment or casual opening can start a conversation without a prior question.
+    pub peer_social_spark: bool,
     /// 室友最近对用户说过的话（用于避免两位角色重复同一观察/话题）
     pub companion_recent_message: Option<String>,
     /// 系统资源摘要（SystemPressure 触发器使用，预格式化文本）
@@ -247,7 +249,7 @@ impl BehaviorDecider {
         } else { String::new() };
         let protocol = format!(
             "{}\n{}\n{voice}",
-            proactive_output_format(lang_norm, promptable_expression_names()),
+            proactive_output_format(lang_norm, promptable_expression_names(), &ctx.channel),
             proactive_channel_instruction(&ctx.channel)
         );
 
@@ -435,9 +437,9 @@ fn build_proactive_directive(
         }
         ProactiveTrigger::Spontaneous => {
             let (s, c) = match lang_norm {
-                "en" => ("Scene: you have an optional opportunity to speak. Follow a supplied personal thought or a specific observation; you may choose to say nothing.".to_string(), "A fresh observation, small opinion or genuine curiosity can be enough; share only when it fits the active conversation. No atmospheric monologue or question merely to get a reply. Otherwise choose DONT_NOTIFY.".to_string()),
-                "ja" => ("シーン：任意で話す機会がある。提示された自分の考えや具体的な観察に従い、何も言わない選択もできる。".to_string(), "新しい観察、小さな意見、自然な好奇心が今の会話に合う時だけ伝える。雰囲気の独白や返事のための質問を作らない。なければ DONT_NOTIFY。".to_string()),
-                _ => ("场景：你有一次可选的交流机会。沿着提供的个人思绪或具体观察表达，也可以选择不说话。".to_string(), "新观察、小看法或自然的好奇都可以，但要贴合正在进行的交流。不凑氛围独白，也不为求回应而提问；否则选择 DONT_NOTIFY。".to_string()),
+                "en" => ("Scene: you decided to reach out with a personal thought or concrete observation.".to_string(), "Share one natural, grounded remark or genuine question in your own voice. Keep it light and effortless — no filler or robotic check-in.".to_string()),
+                "ja" => ("シーン：自分の考えや具体的な観察から、自然に声をかけることにした。".to_string(), "自分の口調で自然で具体的な一言や素直な問いかけを伝える。形式的な挨拶や無理な話題作りはしない。".to_string()),
+                _ => ("场景：你顺着自己的念头或具体观察，决定自然地开口说一句。".to_string(), "用自己的口吻说一句具体、自然的话或随口的小好奇，轻松自在，不凑模板寒暄。".to_string()),
             };
             (s, String::new(), c)
         }
@@ -494,6 +496,17 @@ fn build_proactive_directive(
                 _ => ("场景：你心里有什么在积攒——一种需求或感受一直在累积，你想现在就联系用户。".to_string(), "内心状态可以影响表达，不自动产生索要注意的理由。只分享此刻合适且具体的新想法，不让用户安抚你的模拟需求；没有就选择 DONT_NOTIFY。".to_string()),
             };
             (s, String::new(), c)
+        }
+        ProactiveTrigger::CrossCharacterReply if ctx.peer_social_spark => {
+            let (scene, instruction) = match lang_norm {
+                "en" => ("You are starting a conversation with your roommate.",
+                    "Use the shared moment, a discovery or a personal interest to say one playful, specific thing to them. A simple preference or an imaginary what-if is fine. Keep the user's private life out of it."),
+                "ja" => ("ルームメイトに自分から声をかけるところ。",
+                    "一緒に見たこと、新しい発見、自分の好きなことから、相手に気軽な一言を。好みや「もしも」の話でもいい。ユーザーの私的な話は持ち込まない。"),
+                _ => ("你想主动和室友聊两句。",
+                    "从你们共同注意到的小事、新发现或你自己的兴趣里挑一点，直接跟对方说。可以聊偏好、开个小玩笑，或抛个假设让对方接。不需要用户先说话，也别提用户的私事。"),
+            };
+            (scene.into(), ctx.online_companions.clone(), instruction.into())
         }
         ProactiveTrigger::CrossCharacterReply => {
             let companions = if ctx.online_companions.is_empty() { String::new() } else { ctx.online_companions.clone() };
@@ -768,7 +781,8 @@ fn promptable_expression_names() -> &'static str {
 ///
 /// 与对话路径共用同一份词表，但语法不同：对话用流式 `<e>/<m>` 标签，
 /// 主动消息用 `expression` 字段。两套语法混在一条消息里会让模型左右摇摆。
-fn proactive_output_format(lang_norm: &str, expression_names: &str) -> String {
+fn proactive_output_format(lang_norm: &str, expression_names: &str, channel: &str) -> String {
+    let is_chat_window = channel == "wechat";
     let expression_hint = if expression_names.is_empty() {
         match lang_norm {
             "en" => "Leave expression empty; no expression is available.",
@@ -783,10 +797,23 @@ fn proactive_output_format(lang_norm: &str, expression_names: &str) -> String {
             _ => format!("expression 只能从这些名字里选：{expression_names}。"),
         }
     };
+    let (length_and_channel_en, length_and_channel_ja, length_and_channel_zh) = if is_chat_window {
+        (
+            "This goes to the private chat window (LINE): keep it natural and concise like a chat message, and set \"delivery_channel\":\"chat_window\".",
+            "これはプライベートチャット画面（LINE）へのメッセージ。チャットらしく簡潔自然に書き、\"delivery_channel\":\"chat_window\" を指定する。",
+            "这条消息会发到私聊窗口（LINE）：像平时发聊天消息一样自然简短，且 \"delivery_channel\" 必须写 \"chat_window\"。",
+        )
+    } else {
+        (
+            "Keep a desktop bubble to one complete thought within 60 characters, and set \"delivery_channel\":\"bubble\".",
+            "デスクトップ吹き出しは60文字以内で一つの話を言い切り、\"delivery_channel\":\"bubble\" を指定する。",
+            "桌面气泡只说一件事，60 字内说完整，且 \"delivery_channel\" 必须写 \"bubble\"。",
+        )
+    };
     match lang_norm {
-        "en" => format!(r#"Output JSON: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}. Optional content_type (share/greeting/info/reminder) and value_score (0.0-1.0 for share). Keep a bubble to one complete thought within 60 characters. Plain text only — no Markdown, HTML, or inline <e>/<m> tags; expression goes in its own field. {expression_hint} Decide whether there is something concrete worth saying: a real memory, observation, mood change, or specific question. If not, choose DONT_NOTIFY with empty text. A trigger grants permission to speak; it does not require speech. Respect the user's focus and quiet preferences. Include delivery_channel (bubble/chat_window) based on meaning, not punctuation."#),
-        "ja" => format!(r#"JSON を出力: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}。任意: content_type (share/greeting/info/reminder)、share の value_score (0.0-1.0)。吹き出しは60文字以内で一つの話を言い切る。text はプレーンテキストのみ — Markdown、HTML、インラインの <e>/<m> タグは禁止。表情は expression フィールドに書く。{expression_hint} 実際の記憶、観察、気分の変化、具体的な質問など、今言う価値がある場合だけ NOTIFY。なければ DONT_NOTIFY、text は空にする。トリガーは発言の許可であり義務ではない。ユーザーの集中と静かにしてほしい意向を尊重する。文の意味に基づいて delivery_channel (bubble/chat_window) を選ぶ。"#),
-        _ => format!(r#"输出 JSON：{{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"..."}}。可选 content_type（share/greeting/info/reminder）及 share 的 value_score（0.0-1.0）。气泡只说一件事，60 字内说完整。text 只能是纯文本，不含 Markdown、HTML 或内联 <e>/<m> 标签；神态写进 expression 字段。{expression_hint}先判断有没有具体、值得此刻说的内容：真实记忆、观察、心情变化或想问的具体问题。没有就输出 DONT_NOTIFY 且 text 为空。触发条件只是允许开口，不要求硬凑寒暄。尊重用户的专注和安静偏好。按语义选择 delivery_channel（bubble/chat_window），不按问号或固定频率选。"#),
+        "en" => format!(r#"Output JSON: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"...","delivery_channel":"{}"}}. Optional content_type (share/greeting/info/reminder). For share, include a value_score (0.0-1.0) for how worthwhile this is to the recipient. {length_and_channel_en} Plain text only — no Markdown, HTML, or inline <e>/<m> tags; expression goes in its own field. {expression_hint} Speak naturally when you have a concrete memory, observation, mood, or question from the context; only choose DONT_NOTIFY (with empty text) if there is genuinely nothing appropriate to say or it was just said."#, if is_chat_window { "chat_window" } else { "bubble" }),
+        "ja" => format!(r#"JSON を出力: {{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"...","delivery_channel":"{}"}}。content_type (share/greeting/info/reminder) は任意。share では受け手にとっての価値を value_score (0.0-1.0) で必ず示す。{length_and_channel_ja} text はプレーンテキストのみ — Markdown、HTML、インラインの <e>/<m> タグは禁止。表情は expression フィールドに書く。{expression_hint} 文脈の記憶、観察、気分、具体的な問いかけがあれば自然に NOTIFY。本当に不適切か直前に同じことを言った場合だけ DONT_NOTIFY（text は空）にする。"#, if is_chat_window { "chat_window" } else { "bubble" }),
+        _ => format!(r#"输出 JSON：{{"notify":"NOTIFY"|"DONT_NOTIFY","text":"...","expression":"...","delivery_channel":"{}"}}。content_type（share/greeting/info/reminder）可选。选择 share 时必须用 value_score（0.0-1.0）评估这条分享对接收者的价值。{length_and_channel_zh} text 只能是纯文本，不含 Markdown、HTML 或内联 <e>/<m> 标签；神态写进 expression 字段。{expression_hint} 有具体的记忆、观察、心情或想聊的点就自然 NOTIFY 说出来；只有确实不合适或刚说过重复内容时才输出 DONT_NOTIFY 且 text 为空。"#, if is_chat_window { "chat_window" } else { "bubble" }),
     }
 }
 
@@ -859,6 +886,19 @@ pub fn format_recent_tool_history(ts: &ToolSystem, lang: &str) -> String {
 #[cfg(test)]
 mod non_response_prompt_tests {
     use super::*;
+
+    #[test]
+    fn casual_peer_opening_does_not_require_an_existing_question() {
+        let mut ctx = LlmContext { peer_social_spark: true, ..Default::default() };
+        let directive = |ctx: &LlmContext| {
+            build_proactive_directive(ProactiveTrigger::CrossCharacterReply, ctx, "zh", "custom-pet").unwrap()
+        };
+        let casual = directive(&ctx);
+        assert!(casual.contains("你想主动和室友聊两句"));
+        assert!(!casual.contains("持续在意的事情"));
+        ctx.peer_social_spark = false;
+        assert!(directive(&ctx).contains("持续在意的事情"));
+    }
 
     #[test]
     fn companion_contact_roommate_guide_reaches_proactive_requests() {

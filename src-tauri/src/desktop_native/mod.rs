@@ -96,7 +96,7 @@ pub struct Action {
 }
 impl Action {
     pub(crate) fn routine_input(&self) -> bool {
-        if self.canvas_action() { return false; }
+        if self.canvas_action() { return self.action == "click"; }
         if self.window.is_none() || self.screenshot_id.as_deref().is_none_or(str::is_empty) {
             return false;
         }
@@ -521,6 +521,11 @@ mod tests {
             screenshot_id:Some("located".into()), keys:Some("right".into()), background:true, ..Default::default()
         };
         assert!(a.validate().is_ok() && !a.routine_input());
+        let click = Action { action:"click".into(), keys:None, ..a.clone() };
+        assert!(click.routine_input());
+        assert!(!Action { button:Some("right".into()), ..click.clone() }.routine_input());
+        assert!(!Action { action:"move".into(), ..click.clone() }.routine_input());
+        assert!(!Action { screenshot_id:None, ..click }.routine_input());
         for key in ["ctrl+w","alt+f4","shift+right","enter","win","esc","tab","f1","a+d"] {
             assert!(Action { keys:Some(key.into()),..a.clone() }.validate().is_err());
         }

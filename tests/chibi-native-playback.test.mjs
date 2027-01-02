@@ -57,6 +57,23 @@ try {
   await page.goto('http://native-playback.test/?id=vivian');
   await page.waitForFunction(() => window.ready && window.pet.current);
 
+  // Only the continuous rest curves share the low-rate clock. A paused
+  // CSS animation must still advance, and honor live reduced-motion changes.
+  const restTimes = () => page.evaluate(() => document.getAnimations()
+    .filter(a => /^chibi-(life-|shadow-breathe)/.test(a.animationName))
+    .map(a => [a.playState, a.currentTime]));
+  const before = await restTimes();
+  assert.equal(before.length, 3);
+  assert.ok(before.every(([state]) => state === 'paused'));
+  await page.waitForTimeout(300);
+  const after = await restTimes();
+  assert.equal(after.length, 3);
+  assert.ok(after.every(([, time]) => time > before[0][1] && time === after[0][1]));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForFunction(() => !document.getAnimations().some(a => /^chibi-(life-|shadow-breathe)/.test(a.animationName)));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(() => document.getAnimations().some(a => a.animationName === 'chibi-life-breath' && a.currentTime > 0));
+
   // Guide flights use the movement handle, including packs with no float atlas.
   await page.evaluate(async () => {
     window.stopFlight = await window.pet.current.startVerticalMove();

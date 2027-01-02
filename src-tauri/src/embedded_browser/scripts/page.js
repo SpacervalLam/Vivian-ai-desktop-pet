@@ -266,7 +266,12 @@ globalThis.vivianCreatePage = () => {
       const ariaChecked = el.getAttribute('aria-checked');
       if (ariaChecked === 'true' || ariaChecked === 'false') item.checked = ariaChecked === 'true';
       if (el instanceof HTMLOptionElement && el.selected) item.selected = true;
-      if (el instanceof HTMLAnchorElement && el.href !== '') item.href = hrefHeadline(el.href);
+      if (el instanceof HTMLAnchorElement && el.href !== '') {
+        item.href = hrefHeadline(el.href);
+        // Keep the exact destination in the isolated world. The abbreviated
+        // headline shown to the model cannot establish target identity.
+        item.navigation = navigationLink(el, index);
+      }
       items.push(item);
     }
 
@@ -410,14 +415,7 @@ globalThis.vivianCreatePage = () => {
       const changedForms = view.forms.filter((form) => changedIds.has(form.index));
 
       lines.push(`Status: ${view.ready}${view.reindexed ? ' (element indices were reassigned; use the indices in this snapshot)' : ''}`);
-      if (view.changed.includes(-1)) {
-        lines.push(`Title: ${view.title || '(untitled)'}`);
-        if (view.main.length > 0) {
-          lines.push('');
-          lines.push('Changed main content:');
-          lines.push(view.main);
-        }
-      }
+      if (view.changed.includes(-1)) lines.push(`Title: ${view.title || '(untitled)'}`);
       if (changedItems.length > 0) {
         lines.push('');
         lines.push('Changed interactive elements:');
@@ -430,6 +428,9 @@ globalThis.vivianCreatePage = () => {
         for (const form of changedForms) lines.push(renderForm(form, !renderedItems.has(form.index)));
       }
       if (view.removed.length > 0) lines.push(`Removed elements: ${view.removed.join(', ')}`);
+      if (view.changed.includes(-1) && view.main.length > 0) {
+        lines.push('', 'Changed main content:', view.main);
+      }
       if (view.changed.length === 0 && view.removed.length === 0) lines.push('(No visible changes.)');
       appendTruncationNotes(lines, view);
       return capRendered(lines.join('\n'), maxChars);
@@ -438,11 +439,7 @@ globalThis.vivianCreatePage = () => {
     lines.push(`Title: ${view.title || '(untitled)'}`);
     lines.push(`URL: ${view.url}`);
     lines.push(`Status: ${view.ready}${view.reindexed ? ' (element indices were reassigned; use the indices in this snapshot)' : ''}`);
-    if (view.main.length > 0) {
-      lines.push('');
-      lines.push('Main content:');
-      lines.push(view.main);
-    }
+    // Keep numbered targets ahead of long prose in the executor's bounded view.
     if (view.items.length > 0) {
       lines.push('');
       lines.push('Interactive elements:');
@@ -454,6 +451,7 @@ globalThis.vivianCreatePage = () => {
       const renderedItems = new Set(view.items.map((item) => item.index));
       for (const form of view.forms) lines.push(renderForm(form, !renderedItems.has(form.index)));
     }
+    if (view.main.length > 0) lines.push('', 'Main content:', view.main);
     appendTruncationNotes(lines, view);
     return capRendered(lines.join('\n'), maxChars);
   }
@@ -547,6 +545,28 @@ globalThis.vivianCreatePage = () => {
     return el.matches(':disabled') || el.closest('[aria-disabled="true"], [inert]') !== null;
   }
 
+  // Only a regular, same-origin anchor is eligible for a routine pointer
+  // click. A button styled as a link, a download or a form stays interactive.
+  function navigationLink(el, index) {
+    if (!(el instanceof HTMLAnchorElement) || !el.isConnected || !el.hasAttribute('href')
+        || !isVisible(el) || isDisabled(el) || roleOf(el) !== 'link'
+        || el.closest('form,button,[role="button"],[contenteditable],[download],[ping],[onclick],[onmousedown],[onpointerdown],[aria-haspopup],[aria-pressed],[aria-expanded]')) return null;
+    const target = (el.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '').toLowerCase();
+    if (!['', '_self', '_blank'].includes(target)) return null;
+    let url;
+    try { url = new URL(el.href); } catch { return null; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== location.origin
+        || url.username || url.password || url.pathname + url.search === location.pathname + location.search) return null;
+    return { index, page: location.href, href: url.href, target, name: accessibleName(el), title: document.title };
+  }
+
+  function reviewedLink(index) {
+    const previous = lastSnapshot?.items.find(item => item.index === index)?.navigation;
+    if (!previous) return null;
+    const link = navigationLink(ids.elementByIndex(index), index);
+    return link && Object.keys(previous).every(key => previous[key] === link[key]) ? link : null;
+  }
+
   function elementOrThrow(index) {
     const el = ids.elementByIndex(index);
     if (el === undefined || !el.isConnected || !isVisible(el)) {
@@ -636,6 +656,14 @@ globalThis.vivianCreatePage = () => {
         const enabled = kind === 'hover' || !isDisabled(el);
         const uncovered = left < right && top < bottom && hit && (hit === el || el.contains(hit));
         if (enabled && uncovered && previous === position) {
+          if (kind === 'click' && args._checked_link) {
+            const link = reviewedLink(index);
+            if (!link || hit.closest(INTERACTIVE_SELECTOR) !== el ||
+                hit.closest('[onclick],[onmousedown],[onpointerdown],[role="button"],[contenteditable]')) {
+              throw new ActionError('stale-target', 'Navigation target changed. Observe again before clicking.');
+            }
+            return { x, y, link };
+          }
           if (kind === 'type') {
             const editable = el instanceof HTMLTextAreaElement || el.isContentEditable
               || (el instanceof HTMLInputElement && ['text', 'search', 'email', 'url', 'tel', 'password'].includes(el.type));
@@ -746,6 +774,7 @@ globalThis.vivianCreatePage = () => {
       case 'browser_select_option': return selectOptionAction(args);
       case 'browser_hover_target': return inputTargetAction(args, 'hover');
       case 'browser_click_target': return inputTargetAction(args, 'click');
+      case 'browser_review_link': return { link: reviewedLink(numberArg(args, 'index')) };
       case 'browser_type_target': return inputTargetAction(args, 'type');
       case 'browser_scroll': return scrollAction(args);
       case 'browser_navigate': return navigateAction(args);

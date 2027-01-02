@@ -12,6 +12,11 @@ pub const WORK: &[&str] = &[
 pub const TASK: &[&str] = &[
     "tool_search",
     "use_skill",
+    // Launch and playback are common first steps. Offering their schemas does
+    // not select a tool or bypass the caller's permission and mode filters.
+    "open_application",
+    "open_url",
+    "media_control",
     "computer_state",
     "computer_plan",
     "computer_action",

@@ -93,7 +93,7 @@ impl SocialStateEngine {
         Ok(())
     }
 
-    /// 获取 A↔B 关系数值（不存在时返回默认值）
+    /// 获取 A↔B 关系数值（不存在时返回默认值；未互动过时 last_interaction_time 为 0，避免误触发冷却）
     pub fn get_pair(&self, a: &str, b: &str) -> RelationshipState {
         let key = pair_key(a, b);
         self.inner
@@ -101,7 +101,10 @@ impl SocialStateEngine {
             .agent_pairs
             .get(&key)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| RelationshipState {
+                last_interaction_time: 0.0,
+                ..RelationshipState::default()
+            })
     }
 
     /// 应用 A↔B 关系增量
@@ -410,10 +413,14 @@ mod tests {
             dependency: 0.0,
             familiarity: 0.0,
         };
+        let initial = engine.get_pair("vivian", "nana");
+        assert_eq!(initial.interaction_count, 0);
+        assert_eq!(initial.last_interaction_time, 0.0);
         engine.apply_delta("vivian", "nana", &delta).ok();
         let state = engine.get_pair("vivian", "nana");
         assert!((state.trust - 0.4).abs() < 0.001);
         assert!(state.interaction_count == 1);
+        assert!(state.last_interaction_time > 0.0);
     }
 
     #[test]

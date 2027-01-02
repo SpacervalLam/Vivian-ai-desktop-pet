@@ -269,15 +269,26 @@ pub(super) fn prepare_content_reader(
     if ready { load_tool_definition(crate::tools::content_visibility::READER, manager, tools); }
 }
 
+pub(crate) fn available_in_context(name: &str, context: &crate::tools::types::ToolUseContext) -> bool {
+    (name != crate::tools::content_visibility::READER || context.content_reader_ready)
+        && crate::tools::tool_call_manager::tool_available_now(name)
+        && (!crate::desktop_guide::guided_turn() || name == "computer_state")
+        && context.allowed_tools.as_ref().is_none_or(|names| names.iter().any(|n| n == name))
+}
+
 pub(crate) fn load_tool_definition(name: &str, manager: &ToolCallManager, tools: &mut Vec<ToolDefinition>) {
     let system = manager.tool_system();
     let context = manager.context_snapshot();
     let side = crate::tools::registry::AgentSide::from_agent_kind(&context.agent_kind);
     let Some(tool) = system.find_tool(name) else { return; };
-    if tool.name() == crate::tools::content_visibility::READER && !context.content_reader_ready { return; }
-    if !crate::tools::tool_call_manager::tool_available_now(tool.name()) || (crate::desktop_guide::guided_turn() && tool.name() != "computer_state") { return; }
-    if !system.visible_on_side(tool.as_ref(), side) { return; }
-    if context.allowed_tools.as_ref().is_some_and(|names| !names.iter().any(|n| n == tool.name())) { return; }
+    if !available_in_context(tool.name(), &context) || !system.visible_on_side(tool.as_ref(), side) { return; }
+    // Deferred discovery runs after the initial catalogue was filtered.
+    // Keep later turns consistent with the same read-only execution contract.
+    if super::tool_execution::observation_only()
+        && !crate::tools::observation::has_read_mode(tool.name(), tool.is_read_only())
+    {
+        return;
+    }
     if !tools.iter().any(|t| t.name == tool.name()) {
         let language = crate::i18n::get_language();
         let lang = crate::pipeline::prompt_modules::normalize_lang(&language);
@@ -286,8 +297,23 @@ pub(crate) fn load_tool_definition(name: &str, manager: &ToolCallManager, tools:
     }
 }
 
-/// Search receipts reveal the reader; tool_search receipts load other deferred schemas.
-/// Only load canonical names confirmed by the catalog receipt.
+/// A visible tab needs live interaction tools even if initial discovery only
+/// matched opening URLs and reading temporary background tabs.
+fn visible_browser_receipt(name: &str, success: bool, result: Option<&serde_json::Value>) -> bool {
+    success && (name == "mcp__browser__tabs" || (name == "open_url"
+        && result.is_some_and(|r| r["data"]["browser"] == "embedded" && r["data"]["foreground"] == true)))
+}
+
+#[test]
+fn page_controls_follow_visible_browser_receipts_only() {
+    let page = serde_json::json!({"data":{"browser":"embedded","foreground":true}});
+    assert!(visible_browser_receipt("open_url", true, Some(&page)));
+    assert!(visible_browser_receipt("mcp__browser__tabs", true, None));
+    assert!(!visible_browser_receipt("open_url", false, Some(&page)));
+    assert!(!visible_browser_receipt("mcp__browser__task_tab", true, Some(&page)));
+    assert!(!visible_browser_receipt("open_url", true, Some(&serde_json::json!({"data":{"browser":"system"}}))));
+}
+
 pub(super) fn inject_deferred_tools_from_results(
     calls: &[StructuredToolCall],
     results: &[ToolCallResult],
@@ -306,6 +332,11 @@ pub(super) fn inject_deferred_tools_from_results(
             Some(c) => c,
             None => continue,
         };
+        if visible_browser_receipt(&tc.name, r.success, r.result.as_ref()) {
+            for name in ["mcp__browser__tabs", "mcp__browser__snapshot", "mcp__browser__click"] {
+                load_tool_definition(name, tool_call_manager, tools);
+            }
+        }
         if tc.name != "tool_search" || !r.success {
             continue;
         }

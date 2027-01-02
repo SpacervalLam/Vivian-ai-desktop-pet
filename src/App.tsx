@@ -948,6 +948,9 @@ export default function App() {
     const win = new WebviewWindow(toastLabel, {
       url: `/?view=toast&character_id=${getCharacterId() ?? ''}`,
       title: 'Vivian Toast',
+      // Do not change foreground focus on approval or when the toast closes.
+      // Background desktop operations stop if the user's focus changes.
+      focusable: false,
       width: TOAST_WINDOW_WIDTH,
       height: toastHeight,
       resizable: false,

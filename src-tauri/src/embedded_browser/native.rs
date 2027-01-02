@@ -17,7 +17,9 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT},
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, IsWindow, SetParent, SetWindowPos, ShowWindow, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WS_POPUP, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, SWP_NOACTIVATE, SWP_NOZORDER,
+                CreateWindowExW, DestroyWindow, IsWindow, SetParent, SetWindowPos, HWND_TOP,
+                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                WINDOW_EX_STYLE, WS_POPUP, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
             },
         },
     },
@@ -341,8 +343,11 @@ fn apply_bounds(host: &HostRef) -> windows::core::Result<()> {
         };
         let surface_visible = controllers.iter().any(|(_, _, _, visible, active, _)| *visible && *active);
         clip_surface(surface, rect, scale, clip.as_ref())?;
-        SetWindowPos(surface, None, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_NOZORDER)?;
-        let _ = ShowWindow(surface, if surface_visible { SW_SHOWNA } else { SW_HIDE });
+        // A newly created child can start behind the full-size WRY workbench.
+        // Raise only the clipped page within its parent, without taking focus.
+        let flags = if surface_visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW | SWP_NOZORDER };
+        SetWindowPos(surface, Some(HWND_TOP), rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | flags)?;
         let local = RECT { left: 0, top: 0, right: rect.right - rect.left, bottom: rect.bottom - rect.top };
         // COM calls can dispatch events synchronously; never retain a RefCell borrow across them.
         for (id, controller, core, visible, active, suspend_transition) in controllers {

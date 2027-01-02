@@ -221,6 +221,8 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
   const isPlan = tool === 'plan_task';
   const isDesktopPlan = tool === 'computer_plan';
   const isDesktopAction = tool === 'computer_action';
+  const operation = args as { action?: string; locate?: { target?: string }; include_screenshot?: boolean; save?: boolean; copy_to_clipboard?: boolean } | undefined;
+  const observing = tool === 'computer_state' && operation?.action === 'observe';
   const desktop = isDesktopPlan || isDesktopAction;
   const desktopPlan = isDesktopPlan ? parseDesktopPlanArgs(args) : null;
   const desktopAction = isDesktopAction ? parseDesktopActionArgs(args) : null;
@@ -237,14 +239,31 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
     : {};
   const argsText = isCapabilityCreate || isPlan
     ? ''
-    : (isDesktopPlan || isDesktopAction)
+    : (desktop || observing)
       ? formatSanitizedDesktopArgs(args)
       : formatArgs(args);
-  const operation = args as { action?: string; save?: boolean; copy_to_clipboard?: boolean } | undefined;
-  const sessionHint = tool === 'computer_action' && operation?.action === 'scroll'
-    ? t('tool_confirm.session_scroll')
-    : tool === 'take_screenshot' && !operation?.save && !operation?.copy_to_clipboard
-      ? t('tool_confirm.session_capture') : '';
+  let sessionHint = '';
+  if (tool === 'open_url') {
+    const url = (args as { url?: unknown } | undefined)?.url;
+    if (typeof url === 'string') {
+      try {
+        const page = new URL(url);
+        if (['https:', 'http:'].includes(page.protocol) && !page.username && !page.password) {
+          sessionHint = t('tool_confirm.session_navigation', { origin: page.origin });
+        }
+      } catch { /* The backend rejects malformed navigation targets. */ }
+    }
+  } else if (observing) {
+    sessionHint = operation?.locate
+      ? t('tool_confirm.session_locate')
+      : operation?.include_screenshot === false
+        ? t('tool_confirm.session_observe_text')
+        : t('tool_confirm.session_observe');
+  } else if (tool === 'computer_action' && operation?.action === 'scroll') {
+    sessionHint = t('tool_confirm.session_scroll');
+  } else if (tool === 'take_screenshot' && !operation?.save && !operation?.copy_to_clipboard) {
+    sessionHint = t('tool_confirm.session_capture');
+  }
   const allowRepeat = !isPlan && !isCapabilityCreate && allowAlwaysScope !== 'once';
   const alwaysLabel = allowAlwaysScope === 'task' ? t('tool_confirm.allow_task') : isCapabilityCreate
     ? t('tool_confirm.allow_session_create')
@@ -268,7 +287,9 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
           ? t('tool_confirm.create_plugin_title')
           : isCreateTool
             ? t('tool_confirm.create_title')
-            : t('tool_confirm.title');
+            : observing
+              ? t(operation?.locate ? 'tool_confirm.locate_title' : 'tool_confirm.observe_title')
+              : t('tool_confirm.title');
 
   // Keep approval shortcuts inside the focused, visible card. A kept-alive page
   // must never approve a request from a key pressed elsewhere in the window.
@@ -384,6 +405,7 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
           {reason}
         </div>
 
+        {observing && operation?.locate?.target && <div style={hintStyle}>{t('tool_confirm.local_model_hint')}</div>}
         {allowAlwaysScope === 'task' && <div style={hintStyle}>{t('tool_confirm.task_input_hint')}</div>}
         {allowAlwaysScope === 'once' && <div style={hintStyle}>{t('tool_confirm.single_input_hint')}</div>}
         {sessionHint && allowAlwaysScope === 'session' && <div style={hintStyle}>{sessionHint}</div>}
@@ -603,7 +625,7 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
           argsText && (
             <details open={inline} style={{ marginBottom: 10 }}>
               <summary style={{ cursor: 'pointer', color: 'var(--panel-text-tertiary)', fontSize: 12 }}>
-                {t(tool === 'run_command' ? 'tool_confirm.command_details' : 'tool_confirm.operation_details')}
+                {t(observing ? 'tool_confirm.desktop_sanitized_details' : tool === 'run_command' ? 'tool_confirm.command_details' : 'tool_confirm.operation_details')}
               </summary>
               <pre style={{ ...previewCode, whiteSpace: 'pre-wrap', maxHeight: 180, marginTop: 6 }}>{`${tool}\n\n${argsText}`}</pre>
             </details>
@@ -643,13 +665,14 @@ const ConfirmToast: React.FC<ConfirmToastProps> = ({
         </button>
         <button
           type="button"
-          className="consent-once"
+          className={allowAlwaysScope === 'task' ? undefined : 'consent-primary'}
           onClick={() => respond('allow_once')}
         >
           {onceLabel}{inline && <kbd style={kbdStyle}>Alt+Y</kbd>}
         </button>
         {allowRepeat && <button
           type="button"
+          className={allowAlwaysScope === 'task' ? 'consent-primary' : undefined}
           onClick={() => respond('allow_always')}
         >
           {alwaysLabel}{inline && <kbd style={kbdStyle}>Alt+A</kbd>}

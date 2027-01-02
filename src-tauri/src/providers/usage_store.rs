@@ -40,8 +40,15 @@ pub struct ModelUsage {
 /// 一天的用量汇总（含按模型细分）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DayUsage {
+    /// Legacy persisted field retained for backward-compatible deserialization.
     #[serde(default)]
     ambient_reserved: u64,
+    /// Completed autonomous calls whose provider omitted token usage telemetry.
+    #[serde(default)]
+    ambient_unreported: u64,
+    /// Concurrent in-flight autonomous reservations (released on completion or failure).
+    #[serde(skip)]
+    in_flight_reserved: u64,
     #[serde(default)]
     ambient_calls: Vec<i64>,
     pub input: u64,
@@ -225,66 +232,181 @@ pub(super) fn ambient_output_limit(tag: &str) -> Option<u32> {
 }
 
 impl DayUsage {
-    fn next_ambient_total(&self, now: i64, cost: u64, limit: u64) -> Option<u64> {
-        let recent = self.ambient_calls.iter().filter(|at| now.saturating_sub(**at) < 3600).count();
-        let reported = self.tasks.iter()
+    fn ambient_reported_cost(&self) -> u64 {
+        self.tasks.iter()
             .filter(|(tag, _)| ambient_output_limit(tag).is_some())
-            .fold(0u64, |sum, (_, usage)| sum.saturating_add(usage.input).saturating_add(usage.output)
-                .saturating_add(usage.hit).saturating_add(usage.cache_creation));
-        // Reserve before dispatch, including failed/uncounted attempts and concurrent streams.
-        let spent = reported.max(self.ambient_reserved);
-        if recent >= 3 || cost > limit.saturating_sub(spent) { return None; }
+            .fold(0u64, |sum, (_, usage)| {
+                // `usage.input` is already uncached input; cache reads (`usage.hit`) are
+                // discounted so prompt-cached prefixes don't artificially exhaust the daily cap.
+                sum.saturating_add(usage.input)
+                    .saturating_add(usage.output)
+                    .saturating_add(usage.cache_creation)
+                    .saturating_add(usage.hit / 10)
+            })
+    }
+
+    fn ambient_spent(&self) -> u64 {
+        self.ambient_reported_cost()
+            .saturating_add(self.ambient_unreported)
+            .saturating_add(self.in_flight_reserved)
+    }
+
+    fn next_ambient_total(&self, now: i64, cost: u64, limit: u64, hourly_cap: u32) -> Option<u64> {
+        if hourly_cap == 0 {
+            return None;
+        }
+        let recent = self.ambient_calls.iter().filter(|at| now.saturating_sub(**at) < 3600).count();
+        let spent = self.ambient_spent();
+        if recent >= hourly_cap as usize || cost > limit.saturating_sub(spent) { return None; }
         Some(spent + cost)
     }
 
-    fn admit_ambient(&mut self, now: i64, cost: u64, limit: u64) -> bool {
-        let Some(total) = self.next_ambient_total(now, cost, limit) else { return false };
+    fn reserve_in_flight(&mut self, now: i64, cost: u64, limit: u64, hourly_cap: u32) -> bool {
+        if self.next_ambient_total(now, cost, limit, hourly_cap).is_none() {
+            return false;
+        }
         self.ambient_calls.retain(|at| now.saturating_sub(*at) < 3600);
-        self.ambient_reserved = total;
+        self.in_flight_reserved = self.in_flight_reserved.saturating_add(cost);
         self.ambient_calls.push(now);
+        true
+    }
+
+    fn complete_reservation(&mut self, cost: u64, reported_usage: bool) {
+        self.in_flight_reserved = self.in_flight_reserved.saturating_sub(cost);
+        if !reported_usage {
+            self.ambient_unreported = self.ambient_unreported.saturating_add(cost);
+        }
+    }
+
+    fn release_failed_reservation(&mut self, call_ts: i64, cost: u64) {
+        self.in_flight_reserved = self.in_flight_reserved.saturating_sub(cost);
+        if let Some(pos) = self.ambient_calls.iter().rposition(|at| *at == call_ts) {
+            self.ambient_calls.remove(pos);
+        }
+    }
+
+    #[cfg(test)]
+    fn admit_ambient(&mut self, now: i64, cost: u64, limit: u64, hourly_cap: u32) -> bool {
+        if !self.reserve_in_flight(now, cost, limit, hourly_cap) {
+            return false;
+        }
+        self.complete_reservation(cost, false);
         true
     }
 }
 
-// Cheap preflight before retrieval or capture. The router still reserves the full request atomically.
-pub(super) fn ambient_available(limit: u64) -> bool {
-    let Ok(mut state) = STATE.lock() else { return false };
-    ensure_loaded(&mut state);
-    limit >= 384 && state.read_error.is_none() && state.cache.days.get(&today_key())
-        .is_none_or(|day| day.next_ambient_total(chrono::Local::now().timestamp(), 384, limit).is_some())
+/// RAII reservation guard for autonomous (ambient) LLM calls.
+/// Releases the in-flight estimate on completion (relying on actual reported usage when present)
+/// and refunds both tokens and the hourly call slot on failure/cancellation.
+pub(super) struct AmbientReservation {
+    day_key: String,
+    tag: String,
+    call_ts: i64,
+    cost: u64,
+    initial_requests: u64,
+    settled: bool,
 }
 
-pub(super) fn reserve_ambient(cost: u64, limit: u64) -> bool {
+impl AmbientReservation {
+    pub(super) fn complete(mut self) {
+        self.settled = true;
+        if let Ok(mut state) = STATE.lock() {
+            if let Some(day) = state.cache.days.get_mut(&self.day_key) {
+                let current_requests = day.tasks.get(&self.tag).map_or(0, |u| u.requests);
+                let reported = current_requests > self.initial_requests;
+                day.complete_reservation(self.cost, reported);
+                schedule_flush();
+            }
+        }
+    }
+}
+
+impl Drop for AmbientReservation {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        if let Ok(mut state) = STATE.lock() {
+            if let Some(day) = state.cache.days.get_mut(&self.day_key) {
+                day.release_failed_reservation(self.call_ts, self.cost);
+                schedule_flush();
+            }
+        }
+    }
+}
+
+// Cheap preflight before retrieval or capture. The router still reserves the full request atomically.
+pub(super) fn ambient_available(limit: u64, hourly_cap: u32) -> bool {
     let Ok(mut state) = STATE.lock() else { return false };
     ensure_loaded(&mut state);
-    if state.read_error.is_some() { return false; }
-    let day = state.cache.days.entry(today_key()).or_default();
-    if !day.admit_ambient(chrono::Local::now().timestamp(), cost, limit) { return false; }
+    limit >= 384 && hourly_cap > 0 && state.read_error.is_none() && state.cache.days.get(&today_key())
+        .is_none_or(|day| day.next_ambient_total(chrono::Local::now().timestamp(), 384, limit, hourly_cap).is_some())
+}
+
+pub(super) fn reserve_ambient(tag: &str, cost: u64, limit: u64, hourly_cap: u32) -> Option<AmbientReservation> {
+    let Ok(mut state) = STATE.lock() else { return None };
+    ensure_loaded(&mut state);
+    if state.read_error.is_some() { return None; }
+    let day_key = today_key();
+    let now = chrono::Local::now().timestamp();
+    let day = state.cache.days.entry(day_key.clone()).or_default();
+    if !day.reserve_in_flight(now, cost, limit, hourly_cap) { return None; }
+    let initial_requests = day.tasks.get(tag).map_or(0, |u| u.requests);
     schedule_flush();
-    true
+    Some(AmbientReservation {
+        day_key,
+        tag: tag.to_string(),
+        call_ts: now,
+        cost,
+        initial_requests,
+        settled: false,
+    })
 }
 
 #[test]
 fn ambient_budget_survives_reload_and_excludes_chat() {
     let mut day = DayUsage::default();
     day.tasks.insert("dialogue".into(), ModelUsage { input: 9000, ..Default::default() });
-    assert!(day.admit_ambient(1, 100, 500));
-    assert!(day.admit_ambient(2, 100, 500));
-    assert!(day.admit_ambient(3, 100, 500));
+    assert!(day.admit_ambient(1, 100, 500, 3));
+    assert!(day.admit_ambient(2, 100, 500, 3));
+    assert!(day.admit_ambient(3, 100, 500, 3));
     let mut day: DayUsage = serde_json::from_str(&serde_json::to_string(&day).unwrap()).unwrap();
-    assert!(!day.admit_ambient(4, 1, 500));
-    assert!(!day.admit_ambient(3601, 201, 500));
-    assert!(day.admit_ambient(3601, 200, 500));
-    assert!(!day.admit_ambient(7202, 1, 500));
-    assert!(!DayUsage::default().admit_ambient(1, 1, 0));
+    assert!(!day.admit_ambient(4, 1, 500, 3));
+    assert!(!day.admit_ambient(3601, 201, 500, 3));
+    assert!(day.admit_ambient(3601, 200, 500, 3));
+    assert!(!day.admit_ambient(7202, 1, 500, 3));
+    assert!(!DayUsage::default().admit_ambient(1, 1, 0, 3));
+    assert!(!DayUsage::default().admit_ambient(1, 1, 500, 0));
     let concurrent = std::sync::Arc::new(Mutex::new(DayUsage::default()));
     let threads: Vec<_> = (0..10).map(|_| {
         let ledger = concurrent.clone();
-        std::thread::spawn(move || ledger.lock().unwrap().admit_ambient(1, 200, 500))
+        std::thread::spawn(move || ledger.lock().unwrap().reserve_in_flight(1, 200, 500, 30))
     }).collect();
     assert_eq!(threads.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count(), 2);
     assert!(ambient_output_limit("work_callback").is_none());
     assert!(ambient_output_limit("dialogue").is_none());
+}
+
+#[test]
+fn ambient_reservation_refunds_on_failure_and_settles_to_reported_cost() {
+    let mut day = DayUsage::default();
+    // Stale legacy ambient_reserved does not lock out new calls after upgrade.
+    day.ambient_reserved = 999_999;
+    assert!(day.reserve_in_flight(100, 5_000, 10_000, 30));
+    assert_eq!(day.ambient_spent(), 5_000);
+    // Failed request refunds both token reservation and hourly call slot.
+    day.release_failed_reservation(100, 5_000);
+    assert_eq!(day.ambient_spent(), 0);
+    assert!(day.ambient_calls.is_empty());
+
+    // Successful request with provider-reported usage settles to real discounted cost.
+    assert!(day.reserve_in_flight(200, 6_000, 10_000, 30));
+    apply_usage(&mut day, "m", Some("current_thought"), Some("inner_monologue"), Some("vivian"), 300, 150, 4_000, 0);
+    day.complete_reservation(6_000, true);
+    // Real cost = 300 input + 150 output + 4000/10 cache hit = 850 (not 6000 or 4450).
+    assert_eq!(day.ambient_spent(), 850);
+    assert_eq!(day.ambient_unreported, 0);
 }
 
 /// 把一次模型调用的用量累加到指定日期与模型条目。

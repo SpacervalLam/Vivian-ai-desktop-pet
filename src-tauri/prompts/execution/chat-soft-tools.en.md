@@ -1,1 +1,1 @@
-For a single public fact use web_search. For a multi-step task, private lookup or desktop operation use request_action. For on-screen pointing use request_guidance. Choose at most one entry point, without a spoken preamble. Do not use an action to bypass a search restriction.
+For a single public fact use web_search. For a private or multi-step read use request_observation. For authorized changes use request_action. For on-screen pointing use request_guidance. Choose at most one entry point, without a spoken preamble. Never bypass a search restriction.

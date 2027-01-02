@@ -58,7 +58,7 @@ impl PeerTriggerKind {
             Self::PeerStateShift => 0.54,
             Self::ThoughtThreadConsult => 0.62,
             Self::ProximityEncounter => 0.56,
-            Self::PlayfulBanterSpark => 0.42,
+            Self::PlayfulBanterSpark => 0.50,
         }
     }
 
@@ -67,7 +67,7 @@ impl PeerTriggerKind {
         match self {
             Self::DiscoveryShare | Self::ThoughtThreadConsult => 0.30,
             Self::SharedMomentResonance | Self::PeerStateShift | Self::ProximityEncounter => 0.34,
-            Self::PlayfulBanterSpark => 0.48,
+            Self::PlayfulBanterSpark => 0.40,
         }
     }
 
@@ -79,7 +79,7 @@ impl PeerTriggerKind {
             Self::PeerStateShift => 12.0 * 60.0,
             Self::ThoughtThreadConsult => 8.0 * 60.0,
             Self::ProximityEncounter => 15.0 * 60.0,
-            Self::PlayfulBanterSpark => 20.0 * 60.0,
+            Self::PlayfulBanterSpark => 12.0 * 60.0,
         }
     }
 }
@@ -244,7 +244,7 @@ pub struct PeerSocialOrchestrator;
 
 impl PeerSocialOrchestrator {
     /// 录取门槛：高于此综合共振分才生成一次跨角色开口
-    pub const ADMISSION_THRESHOLD: f64 = 0.62;
+    pub const ADMISSION_THRESHOLD: f64 = 0.50;
 
     /// 从所有在线同伴与当前生活/世界状态中，选出最自然合理的一次跨角色交流提案。
     pub fn evaluate(input: &PeerSocialInput) -> Option<PeerSocialProposal> {
@@ -264,11 +264,13 @@ impl PeerSocialOrchestrator {
         // 发言均衡系数：近 10 分钟说得越多越克制，避免单方面刷屏
         let fairness = (1.15 - (input.speak_ratio - 0.5).clamp(-0.4, 0.5) * 0.7).clamp(0.70, 1.25);
 
-        // 用户不在或处于放松空闲时，同住伙伴之间更自然地互动
+        // 用户不在、处于放松空闲、或已有一段时间未和桌宠对话时，同住伙伴之间更自然地互动
         let context_boost = if !input.user_present {
             0.14
         } else if input.user_idle_seconds >= 180.0 {
             0.08
+        } else if input.secs_since_user_interaction >= 180.0 {
+            0.06
         } else {
             0.0
         };
@@ -300,7 +302,7 @@ impl PeerSocialOrchestrator {
                 f64::MAX
             };
 
-            let intimacy_bonus = ((peer.intimacy.clamp(0.0, 1.0) - 0.35) * 0.22).clamp(-0.08, 0.14);
+            let intimacy_bonus = ((peer.intimacy.clamp(0.0, 1.0) - 0.25) * 0.20).clamp(-0.03, 0.14);
             let battery_factor = ((input.source_life.social_battery as f64) * 0.65
                 + (peer.target_social_battery as f64) * 0.35)
                 .clamp(0.3, 1.0);
@@ -380,8 +382,11 @@ impl PeerSocialOrchestrator {
                 }
             }
 
-            // 4. 轻松日常搭话（高电量 + 足够安静间隔 + 熟悉室友）
-            if peer.intimacy >= 0.40 && (!input.user_present || input.user_idle_seconds >= 240.0) {
+            // 4. 轻松日常搭话（高电量 + 用户离场/空闲/较久未和桌宠交流；同住室友即便刚认识也可轻松寒暄）
+            if !input.user_present
+                || input.user_idle_seconds >= 120.0
+                || input.secs_since_user_interaction >= 180.0
+            {
                 let focus_hint = if input.source_life.focus.detail.is_empty() {
                     format!("和 {} 都在桌面上待着，气氛挺松弛", peer.name)
                 } else {
@@ -426,7 +431,7 @@ impl PeerSocialOrchestrator {
             "topic": proposal.topic,
             "grounded_cue": proposal.anchor_fact,
             "instruction": intent_desc,
-            "boundaries": "Keep it short, lively, and in-character. Never complain about the user, expose private user secrets, or invent offline physical acts. Silence (DONT_NOTIFY) is always valid if nothing fun lands."
+            "boundaries": "Keep it short, lively, and in-character. Never complain about the user, expose private user secrets, or invent offline physical acts."
         })
         .to_string()
     }
@@ -527,12 +532,56 @@ mod tests {
             tags: vec!["music".into()],
             discovered_at: 9_900,
             shared_with_user: false,
+            queued_for_user_thought: false,
             shared_with_peers: vec![],
         });
         let proposal = PeerSocialOrchestrator::evaluate(&input).expect("should spark discovery share");
         assert_eq!(proposal.kind, PeerTriggerKind::DiscoveryShare);
         assert_eq!(proposal.target_id, "nana");
         assert_eq!(proposal.discovery_id.as_deref(), Some("disc:1"));
+    }
+
+    #[test]
+    fn default_housemates_spark_banter_when_user_quiet_even_at_initial_intimacy() {
+        clear_pair_history_for_test();
+        let input = PeerSocialInput {
+            source_id: "vivian".into(),
+            now: 40_000.0,
+            user_present: true,
+            is_user_chatting: false,
+            secs_since_user_interaction: 240.0,
+            user_idle_seconds: 15.0, // user active in other apps, not chatting with pets
+            proactivity: 0.5,
+            speak_ratio: 0.5,
+            curiosity: 0.45,
+            joy: 0.35,
+            closeness: 0.35,
+            loneliness: 0.15,
+            source_life: OwnLifeSnapshot {
+                focus: LifeFocus::default(),
+                social_battery: 0.78,
+                curiosity_energy: 0.60,
+                has_unshared_user_discovery: false,
+                has_unshared_peer_discovery: false,
+                recent_activity_count: 0,
+                last_peer_chat_at: 0,
+                peer_chats_today: 0,
+            },
+            unshared_discovery: None,
+            shared_moment: None,
+            candidates: vec![PeerCandidate {
+                id: "nana".into(),
+                name: "Nana".into(),
+                intimacy: 0.15,
+                target_social_battery: 0.78,
+                last_pair_interaction_at: 0.0,
+                recently_returned_secs: None,
+            }],
+        };
+        let proposal = PeerSocialOrchestrator::evaluate(&input)
+            .expect("default housemates should be able to initiate playful banter");
+        assert_eq!(proposal.kind, PeerTriggerKind::PlayfulBanterSpark);
+        assert_eq!(proposal.target_id, "nana");
     }
 
     #[test]

@@ -74,7 +74,7 @@ import { FocusExpression } from '../chibi/focusExpression';
 import type { FocusCue } from '../types';
 import { IdleAccentRhythm } from '../chibi/idleAccentRhythm';
 import { PetDirector, planGlance } from '../chibi/petDirector';
-import { MicroLife, lifeSeed, lifeTempo, type LifeSeed } from '../chibi/microLife';
+import { MicroLife, lifeSeed, lifeTempo, sampleRestMotion, type LifeSeed } from '../chibi/microLife';
 import { MusicPulse } from '../chibi/musicPulse';
 import { MediaGate, type MediaKind } from '../chibi/mediaGate';
 import './ChibiPetCanvas.css';
@@ -3326,6 +3326,11 @@ export const ChibiPetCanvas = forwardRef<ChibiPetCanvasHandle, ChibiPetCanvasPro
       warm: lifeBias?.warm === true,
       sullen: lifeBias?.sullen === true,
     });
+    useEffect(() => {
+      if (!stageRef.current || activeSpec.kind === 'animation' || displayMotion === 'drag') return;
+      return sampleRestMotion(stageRef.current);
+    }, [activeSpec.kind, displayMotion]);
+
     const lifeStyle = {
       '--life-breath-sec': `${lifeTempoValue.breathSeconds}s`,
       '--life-sway-sec': `${lifeTempoValue.swaySeconds}s`,

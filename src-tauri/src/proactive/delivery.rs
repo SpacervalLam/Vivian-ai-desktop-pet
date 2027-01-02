@@ -32,6 +32,9 @@ pub(crate) struct Availability {
     pub do_not_disturb: bool,
     pub playing: bool,
     pub unavailable_for_openers: bool,
+    /// Optional override for non-intrusive private chat (LINE) openers.
+    /// When `None`, falls back to `unavailable_for_openers`.
+    pub unavailable_for_chat_openers: Option<bool>,
 }
 
 impl Availability {
@@ -42,7 +45,13 @@ impl Availability {
         valid: bool,
         eligible: impl FnOnce() -> bool,
     ) -> Decision {
-        if !valid || (unprompted && (self.unavailable_for_openers || !eligible())) {
+        let opener_unavailable = match channel {
+            DeliveryChannel::ChatWindow => self
+                .unavailable_for_chat_openers
+                .unwrap_or(self.unavailable_for_openers),
+            DeliveryChannel::Bubble => self.unavailable_for_openers,
+        };
+        if !valid || (unprompted && (opener_unavailable || !eligible())) {
             Decision::Retire
         } else if self.user_turn
             || self.typing
@@ -132,6 +141,14 @@ mod tests {
         assert_eq!(busy.decide(Bubble, true, true, || true), Defer);
         assert_eq!(busy.decide(ChatWindow, true, true, || true), Deliver);
         assert_eq!(busy.decide(ChatWindow, true, true, || false), Retire);
+        // Away/working retires desktop bubble openers, while still delivering quiet LINE messages.
+        let away_or_working = Availability {
+            unavailable_for_openers: true,
+            unavailable_for_chat_openers: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(away_or_working.decide(Bubble, true, true, || true), Retire);
+        assert_eq!(away_or_working.decide(ChatWindow, true, true, || true), Deliver);
         for state in [
             Availability {
                 user_turn: true,

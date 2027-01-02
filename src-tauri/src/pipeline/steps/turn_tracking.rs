@@ -51,13 +51,9 @@ fn track_turn(state: &mut PipelineState, character: &str, trackers: &TaskTracker
         now, assigned.then_some(&resolved));
     state.metadata["task_turn_revision"] = json!(revision);
     if let Some(context) = continuation {
-        let value = json!(context);
-        let executable = !crate::pipeline::task_continuity::reply_only(&value)
-            && value["needs_clarification"] != true;
-        if executable {
-            state.metadata["dialogue_turn"] = json!(false);
-        }
-        state.metadata["task_continuation"] = value;
+        // The tracker grounds references and prevents replays. A candidate
+        // match by itself does not authorize the executor, even in a follow-up.
+        state.metadata["task_continuation"] = json!(context);
     } else if !assigned {
         if let Some(summary) = tracker.routing_summary(now) {
             state.metadata["recent_task"] = summary;
@@ -77,6 +73,14 @@ mod tests {
         track_turn(&mut state, "test", &trackers, None);
         assert_eq!(state.metadata["task_turn_revision"], 1);
         assert!(state.metadata.get("contextual_intent").is_none());
+        assert!(Gen::uses_dialogue_pass(&state));
+        assert!(Gen::dialogue_tools_allowed(&state));
+        assert!(!Gen::requests_execution(&state));
+        trackers.for_channel("direct").lock().begin("整理草稿", true, true, crate::memory::types::current_timestamp());
+        state.messages.push(crate::types::response::ChatMessage::assistant("已找到两份草稿。"));
+        state.user_input = "继续执行".into();
+        track_turn(&mut state, "test", &trackers, None);
+        assert_eq!(state.metadata["task_continuation"]["task"]["goal"], "整理草稿");
         assert!(Gen::uses_dialogue_pass(&state));
         assert!(Gen::dialogue_tools_allowed(&state));
         assert!(!Gen::requests_execution(&state));

@@ -62,6 +62,36 @@ export function lifeSeed(random: () => number = Math.random): LifeSeed {
   };
 }
 
+const REST_CURVES = new Set(['chibi-life-breath', 'chibi-life-sway', 'chibi-shadow-breathe']);
+
+/** Advance only the subpixel resting motions, without a React render or a continuous vsync loop. */
+export function sampleRestMotion(stage: HTMLElement): () => void {
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let timer: number | undefined;
+  const sync = () => {
+    window.clearInterval(timer);
+    if (document.hidden || reduced.matches) return;
+    const curves = stage.getAnimations({ subtree: true }).filter(
+      (a): a is CSSAnimation => a instanceof CSSAnimation && REST_CURVES.has(a.animationName),
+    );
+    if (!curves.length) return;
+    const tick = () => {
+      const now = performance.now();
+      for (const curve of curves) curve.currentTime = now;
+    };
+    tick();
+    timer = window.setInterval(tick, 1000 / 12);
+  };
+  sync();
+  document.addEventListener('visibilitychange', sync);
+  reduced.addEventListener('change', sync);
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', sync);
+    reduced.removeEventListener('change', sync);
+  };
+}
+
 export class MicroLife {
   private dueAt: number;
 

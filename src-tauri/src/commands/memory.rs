@@ -35,7 +35,7 @@ fn item_to_value(item: &crate::memory::types::MemoryItem) -> Value {
 
 #[tauri::command]
 pub async fn get_memory_topics(state: State<'_, Arc<AppState>>, character_id: Option<String>)
-    -> Result<Vec<crate::memory::topic_manager::Topic>, String> {
+    -> Result<Vec<crate::memory::topic_manager::TopicWithSources>, String> {
     let character = state.get_character(character_id.as_deref())?;
     let memory = character.brain.memory.clone();
     if memory.topics.has_pending() {
@@ -47,7 +47,7 @@ pub async fn get_memory_topics(state: State<'_, Arc<AppState>>, character_id: Op
             });
         }
     }
-    memory.topics.list().map_err(err_str)
+    memory.topics.list_with_sources().map_err(err_str)
 }
 
 #[tauri::command]

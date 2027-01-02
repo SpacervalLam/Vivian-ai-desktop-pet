@@ -1,5 +1,5 @@
 // 隔离编译 production request_intent（含自带单测），不启桌面运行时。
-// 覆盖：拒绝 / 假设句不升级为请求、混合子句仍按请求处理、词内否定字（"不错"）不误判。
+// 覆盖：拒绝拦截与模型决策协议、混合子句仍按请求处理、词内否定字（"不错"）不误判。
 import { mkdir, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -22,6 +22,8 @@ serde_json="1"
 // 模块本身只依赖 serde_json；单测挂在模块内，直接全部跑起来。
 await writeFile(path.join(dir, 'src', 'lib.rs'), `#![allow(dead_code)]
 #[path="${rustPath(path.join(pipeline, 'request_intent.rs'))}"] pub mod request_intent;
+#[path="${rustPath(path.join(pipeline, 'dialogue_decision.rs'))}"] pub mod dialogue_decision;
+#[path="${rustPath(path.join(pipeline, '../tools/observation.rs'))}"] pub mod observation;
 `);
 
 const result = spawnSync('cargo', ['test', '--offline', '--manifest-path', path.join(dir, 'Cargo.toml'), '-j', '1', '--',

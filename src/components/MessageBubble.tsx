@@ -138,7 +138,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         background: theme.background,
         color: theme.textColor,
         borderRadius: 12,
-        padding: sticker ? 3 : '10px 14px',
+        padding: sticker ? 6 : '10px 14px',
         ...(sticker ? { width: STICKER_BUBBLE_SIZE, height: STICKER_BUBBLE_SIZE, boxSizing: 'border-box' as const, flexShrink: 0 } : {}),
         boxShadow: theme.shadow,
         backdropFilter: 'blur(10px)',
@@ -153,7 +153,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     >
       <span style={{ position: 'absolute', ...tailStyle }} />
       {sticker ? <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%' }} title={crossCharacter && listenerName ? `${listenerName}: ${sticker.meaning}` : sticker.meaning}>
-        <StickerImage sticker={sticker} size={STICKER_BUBBLE_SIZE - 6} />
+        <StickerImage sticker={sticker} size={STICKER_BUBBLE_SIZE - 12} />
       </div> : <span style={{ display: 'block' }}>{stripActions(text)}</span>}
       {crossCharacter && listenerName && !sticker && <span style={LISTENER_TAG_STYLE}>
         {t('chat.cross_character_to', { name: listenerName })}

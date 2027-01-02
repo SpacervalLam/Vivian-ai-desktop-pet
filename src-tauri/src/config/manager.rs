@@ -405,6 +405,12 @@ pub struct WorldConfig {
     /// Shared daily estimate for autonomous companionship. Zero keeps local reactions only.
     #[serde(default = "default_ambient_budget")]
     pub ambient_daily_tokens: u64,
+    /// Shared rolling-hour call ceiling for autonomous companionship. Zero pauses autonomous model calls.
+    #[serde(default = "default_ambient_hourly_calls")]
+    pub ambient_hourly_calls: u32,
+    /// 一次性迁移标记：`ambient_daily_tokens` 旧默认值 30_000 → 200_000
+    #[serde(default)]
+    pub ambient_budget_default_migrated: bool,
     #[serde(default)]
     pub allow_window_llm: bool,
     #[serde(default)]
@@ -456,12 +462,15 @@ pub struct WorldConfig {
     pub sleep_end_hour: u32,
 }
 
-fn default_ambient_budget() -> u64 { 30_000 }
+fn default_ambient_budget() -> u64 { 200_000 }
+fn default_ambient_hourly_calls() -> u32 { 30 }
 
 impl Default for WorldConfig {
     fn default() -> Self {
         Self {
             ambient_daily_tokens: default_ambient_budget(),
+            ambient_hourly_calls: default_ambient_hourly_calls(),
+            ambient_budget_default_migrated: true,
             allow_window_llm: false,
             perception: crate::world::perception::PerceptionConfig::default(),
             enable: true,
@@ -2193,6 +2202,11 @@ impl ConfigManager {
             config.web_search.max_results_default_migrated = true;
         }
 
+        // ── 配置迁移：world.ambient_daily_tokens 旧默认 30_000 → 200_000 ──
+        // 历史配置全量落盘，普遍持久化了旧默认值 30_000；一次性升级到新默认 200_000，
+        // 保留用户显式设置的其他值（含 0 禁用）。标记随配置持久化，迁移只执行一次。
+        Self::migrate_ambient_budget_default(&mut config);
+
         // ── 配置迁移：浏览器桥工具名 → MCP 命名空间 ──
         // 桥工具已收进 MCP 命名空间（`browser_click` → `mcp__browser__click`）。
         // 禁用列表里的旧名若不迁移，会因匹配不上而被静默重新启用。
@@ -2213,6 +2227,16 @@ impl ConfigManager {
         }
 
         Ok(config)
+    }
+
+    /// 一次性迁移 `world.ambient_daily_tokens` 旧默认值 30_000 → 200_000。
+    fn migrate_ambient_budget_default(config: &mut AppConfig) {
+        if !config.world.ambient_budget_default_migrated {
+            if config.world.ambient_daily_tokens == 30_000 {
+                config.world.ambient_daily_tokens = default_ambient_budget();
+            }
+            config.world.ambient_budget_default_migrated = true;
+        }
     }
 
     /// 搜索引擎选择迁移：单引擎 `provider` → 多引擎 `providers`。
@@ -2409,6 +2433,29 @@ mod web_search_migration_tests {
         ConfigManager::migrate_web_search_providers(&mut config);
         assert_eq!(config.web_search.providers, default_web_search_providers());
         assert!(config.web_search.provider.is_empty());
+    }
+
+    #[test]
+    fn ambient_budget_default_migrates_once_without_overwriting_explicit_choices() {
+        let mut legacy = AppConfig::default();
+        legacy.world.ambient_daily_tokens = 30_000;
+        legacy.world.ambient_budget_default_migrated = false;
+        ConfigManager::migrate_ambient_budget_default(&mut legacy);
+        assert_eq!(legacy.world.ambient_daily_tokens, 200_000);
+        assert!(legacy.world.ambient_budget_default_migrated);
+
+        // 迁移后用户显式改回 30_000 不再被覆写
+        legacy.world.ambient_daily_tokens = 30_000;
+        ConfigManager::migrate_ambient_budget_default(&mut legacy);
+        assert_eq!(legacy.world.ambient_daily_tokens, 30_000);
+
+        // 显式设为 0（暂停）同样保留
+        let mut disabled = AppConfig::default();
+        disabled.world.ambient_daily_tokens = 0;
+        disabled.world.ambient_budget_default_migrated = false;
+        ConfigManager::migrate_ambient_budget_default(&mut disabled);
+        assert_eq!(disabled.world.ambient_daily_tokens, 0);
+        assert!(disabled.world.ambient_budget_default_migrated);
     }
 }
 

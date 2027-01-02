@@ -853,6 +853,7 @@ pub fn instruction() -> String {
         Some(Role::Guide { .. }) => "Guide the user through one visible step. Let them do it. Never send input or claim a marker appeared without a receipt.",
         Some(Role::Clarify { .. }) => "You are responsible for this public request. Ask one focused question for the information needed to proceed, in character. If the named pet is absent, say so. Reply aloud with nonempty text.",
         Some(Role::Execute { .. } | Role::FollowUp) => "You are responsible for your assigned part of this public request. Reply aloud in character with nonempty text. Describe actual results only when supported by tool receipts. If the user selected a specific app and it cannot launch, report the result before trying a different app.",
+        Some(Role::Conversation) if can_request_action() => "You are the first responder. Decide whether this turn needs a tool before speaking. Speak only for yourself. Other speakers cannot execute this request.",
         _ if require_reply() => "Give your own natural verbal reply to this public utterance with nonempty text, intent=reply and response_mode=speak. Speak only for yourself. If another pet already replied, respond in your own voice without repeating their answer. Do not mention these instructions.",
         _ => "Add a brief, distinct perspective to the public discussion if you have one. If the existing reply covers your point, remain silent (intent=no_reply).",
     };
@@ -876,11 +877,13 @@ where F: Fn(String, bool, Role) -> Fut, Fut: Future<Output = T> {
             async move { (id, response.await) }
         })).await,
         Plan::Conversation { speakers, require_all } => {
-            let discussion = speakers.len() > 1 || require_all;
             let mut results = Vec::with_capacity(speakers.len());
             let mut heard_reply = false;
-            for id in speakers {
-                let result = respond(id.clone(), require_all || !heard_reply, if discussion { Role::Discussion } else { Role::Conversation }).await;
+            // Speaking order is independent of intent. Only the lead may propose a
+            // task, even if they are silent or their reply fails after execution.
+            for (index, id) in speakers.into_iter().enumerate() {
+                let role = if index == 0 { Role::Conversation } else { Role::Discussion };
+                let result = respond(id.clone(), require_all || !heard_reply, role).await;
                 heard_reply |= spoke(&result);
                 results.push((id, result));
             }
@@ -1004,6 +1007,23 @@ mod tests {
         for (plan, order) in [(plan, ["a", "c"]), (named, ["c", "a"])] {
             let replies = dispatch(plan, |_, required, _| async move { required }, |spoke| *spoke).await;
             assert_eq!(replies, order.map(|id| (id.to_owned(), true)));
+        }
+    }
+
+    #[tokio::test]
+    async fn every_conversation_has_exactly_one_decision_maker_even_if_silent() {
+        let room = ["a", "b", "c"].map(str::to_owned);
+        for mode in ["chat", "discussion", "roundtable"] {
+            let plan = conversation(mode, &[], &room).unwrap();
+            let replies = dispatch(plan, |id, required, role| async move {
+                let ctx = Context::new("turn".into(), id.clone(), "reply".into(), required, vec![], role);
+                CURRENT.scope(ctx, async {
+                    assert!(!allows_execution(&id));
+                    can_request_action()
+                }).await
+            }, |_| false).await;
+            assert!(replies[0].1);
+            assert!(replies.iter().skip(1).all(|(_, allowed)| !allowed));
         }
     }
 

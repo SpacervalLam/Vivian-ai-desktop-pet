@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { topicMemories, unifiedMemoryTopics } from '../src/components/mind-inspector/pages/memoryTopics.ts';
 import { cleanMemoryDisplayText, factEventLabel, conversationThreads, unifiedConversationThreads, sharedEventTimeline, isMemoryFact, isMemorySummary, isVisibleMemoryFact,
   ongoingTaskOf, isVisibleOngoingTask, ongoingLabel, ongoingSearchText,
   workRecordOf, isVisibleWorkRecord, workRecordLabel, workRecordSearchText } from '../src/components/mind-inspector/pages/memoryPresentation.ts';
@@ -164,6 +165,63 @@ for (const item of [
 assert.equal(isVisibleMemoryFact({...base,metadata:{record_kind:'fact',source:'system_seed'}}),false);
 assert.equal(isVisibleMemoryFact({...base,metadata:{record_kind:'fact'}}),true);
 console.log('desktop/mobile memory projections agree');
+
+{
+  registerCharacters([{ id: 'chatgpt', name: 'ChatGPT' }, { id: 'deepseek', name: 'DeepSeek' }, { id: 'nana', name: 'Nana' }]);
+  const topic = (owner, subject, updated, inputs) => ({
+    id: 'local', owner, subject, updated, turns: inputs.length,
+    exchanges: inputs.map(input => ({ input_id: input, reply_id: owner + '-' + input, memory_id: owner + ':' + input })),
+  });
+  const first = { ...topic('chatgpt', '元旦好心情与自我介绍', 100, ['one', 'two']), question: '明天呢？' };
+  const second = { ...topic('deepseek', '元旦开心事分享与自我介绍', 102, ['three']), question: '晚上呢？' };
+  const other = topic('nana', '元旦晚餐计划', 200, ['four']);
+  const cards = unifiedMemoryTopics([first, second, other], [], new Map());
+  assert.equal(cards.length, 2);
+  assert.deepEqual(cards[0].participants, ['你', 'Nana']);
+  assert.deepEqual(cards[1].participants, ['你', 'DeepSeek', 'ChatGPT']);
+  assert.equal(cards[1].subject, second.subject);
+  assert.equal(cards[1].turns, 3);
+  assert.deepEqual(cards[1].questions, ['晚上呢？', '明天呢？']);
+  assert.ok(cards[1].searchText.includes(first.subject) && cards[1].searchText.includes('用户'));
+  assert.equal(unifiedMemoryTopics([first, { ...second, updated: 864100 }], [], new Map()).length, 2);
+  const shared = unifiedMemoryTopics([first, topic('deepseek', '假期见闻', 300, ['two', 'three']),
+    topic('nana', '初次见面', 305, ['three'])], [], new Map(), 'ja');
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].turns, 3, 'multiple replies to one broadcast count once');
+  assert.deepEqual(shared[0].participants, ['あなた', 'Nana', 'DeepSeek', 'ChatGPT']);
+  const messages = await topicMemories(shared[0].sources, async source =>
+    source.exchanges.map(e => ({ ...base, id: e.memory_id, content: '你好' })));
+  assert.equal(messages.length, 3, 'deduplicate mirrored inputs, preserve repeated speech');
+  const calls = [];
+  const linked = await topicMemories(cards[1].sources, async source => {
+    calls.push([source.owner, source.id]);
+    return [{ ...base, created_at: source.updated, content: source.subject }];
+  });
+  assert.deepEqual(calls, [['deepseek', 'local'], ['chatgpt', 'local']]);
+  assert.deepEqual(linked.map(m => m.id), ['deepseek:old', 'chatgpt:old']);
+  registerCharacters([{ id: 'vivian', name: 'Vivian' }, { id: 'nana', name: 'Nana' }]);
+  const peer = unifiedConversationThreads([petChat('vivian')], [petChat('nana')]);
+  const peerCards = unifiedMemoryTopics([], peer, new Map([[peer[0].id, { ...base, metadata: { title: '互相问好' } }]]));
+  assert.equal(peerCards.length, 1);
+  assert.equal(peerCards[0].subject, '互相问好');
+  assert.deepEqual(peerCards[0].participants, ['Vivian', 'Nana']);
+  assert.equal(peerCards[0].turns, 2);
+  const publicCards = unifiedMemoryTopics([], publicAndPrivate, new Map());
+  assert.equal(publicCards.length, 1);
+  assert.deepEqual(publicCards[0].participants, ['Vivian', 'Nana'], 'silent audience members do not participate');
+  const broadcast = (id, timestamp) => ({ id, speaker: 'user', listener: 'all', text: '你好', timestamp, channel: 'broadcast' });
+  const discussion = unifiedConversationThreads([{ ...room, turns: [broadcast('hello', 0), ...room.turns,
+    broadcast('bye', 3), { ...room.turns[0], id: 'last', utterance_id: 'last', timestamp: 4 }] }], []);
+  const publicTopics = unifiedMemoryTopics([topic('vivian', '问好', 2, ['hello']),
+    { ...topic('vivian', '告别', 4, ['bye']), id: 'bye' }], discussion, new Map());
+  assert.deepEqual(publicTopics[1].participants, ['你', 'Vivian', 'Nana'], 'include public interjections');
+  assert.deepEqual(publicTopics[0].participants, ['你', 'Vivian'], 'do not carry speakers into the next subject');
+  const indexed = unifiedMemoryTopics([{ ...first, owner: 'vivian', turns: 1,
+    exchanges: [{ input_id: 'speech-a', reply_id: 'speech-b' }] }], peer, new Map());
+  assert.equal(indexed.length, 1);
+  assert.deepEqual(indexed[0].participants, ['Vivian', 'Nana']);
+  console.log('Shared topics: titles, broadcast identity, linked records, speakers and pet-only conversations passed.');
+}
 
 // Installed companions keep explicit ownership while mirrored peer speech is merged.
 {

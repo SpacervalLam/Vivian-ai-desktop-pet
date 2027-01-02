@@ -698,16 +698,20 @@ impl BrainExecutive {
                     BrainIntentionKind::QuietPresence
                 }
             }
-            Some(other) => other,
-            None => {
-                // 兼容未显式产出 primary_intention 的旧模型回复：仅当有已验证对话机会时才进入社交意图
+            Some(BrainIntentionKind::QuietPresence) | None => {
+                // 当模型产出了已通过证据校验的对话机会，但沿用默认 quiet_presence / 未显式填写时，
+                // 自动对齐到对应的社交意图，避免有效发言机会被 mind.rs 静默丢弃；
+                // 若模型显式选择了 RestAndRecover / PrivateExplore / ReflectAndJournal，则继续尊重私下意图。
                 match validated_opportunity {
                     Some(opp) if opp.intent.is_peer() => BrainIntentionKind::EngagePeer,
                     Some(_) => BrainIntentionKind::EngageUser,
-                    None if endocrine.wants_biological_rest() => BrainIntentionKind::RestAndRecover,
+                    None if proposed_kind.is_none() && endocrine.wants_biological_rest() => {
+                        BrainIntentionKind::RestAndRecover
+                    }
                     None => BrainIntentionKind::QuietPresence,
                 }
             }
+            Some(other) => other,
         };
 
         {
@@ -986,6 +990,48 @@ mod tests {
             exec.active_intention().kind,
             BrainIntentionKind::QuietPresence
         );
+    }
+
+    #[test]
+    fn grounded_opportunity_promotes_default_quiet_presence_without_overriding_private_work() {
+        use crate::mind::conversation::{ConversationIntent, ConversationOpportunity, ConversationSource};
+        let dir = tempfile::tempdir().unwrap();
+        let exec = BrainExecutive::load_or_init(dir.path().join("agenda.json"));
+        let endo = EndocrineState::default();
+        let now = 1_700_000_000;
+        let opp = ConversationOpportunity {
+            intent: ConversationIntent::Share,
+            source: ConversationSource::WorldObservation,
+            topic: "下雨".into(),
+            evidence: "小雨 18℃".into(),
+            reason: "顺口分享天气变化".into(),
+            meaning_key: "rain_share".into(),
+            event_id: String::new(),
+            generated_at: now as f64,
+        };
+        // 默认 quiet_presence + 已验证机会 → 对齐到 EngageUser，不静默丢弃
+        exec.commit_system2_decision(
+            Some(BrainIntentionKind::QuietPresence),
+            "外面下雨了，想顺口提一句",
+            Some(&opp),
+            &[],
+            None,
+            &endo,
+            now,
+        );
+        assert_eq!(exec.active_intention().kind, BrainIntentionKind::EngageUser);
+
+        // 显式选择私下探索时仍尊重私下意图
+        exec.commit_system2_decision(
+            Some(BrainIntentionKind::PrivateExplore),
+            "还是先自己翻翻书吧",
+            Some(&opp),
+            &[],
+            None,
+            &endo,
+            now + 10,
+        );
+        assert_eq!(exec.active_intention().kind, BrainIntentionKind::PrivateExplore);
     }
 
     #[test]

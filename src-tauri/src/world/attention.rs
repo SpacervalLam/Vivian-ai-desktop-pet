@@ -322,6 +322,7 @@ struct Stats {
     total_ms: i64,
     work_ms: i64,
     meeting_ms: i64,
+    foreground_meeting: bool,
     leisure_ms: i64,
     media_ms: i64,
     unknown_ms: i64,
@@ -364,6 +365,7 @@ fn stats(inner: &Inner, now_ms: i64) -> Stats {
         total_ms: 0,
         work_ms: 0,
         meeting_ms: 0,
+        foreground_meeting: inner.visits.back().is_some_and(|visit| visit.engagement == Engagement::Meeting),
         leisure_ms: 0,
         media_ms: 0,
         unknown_ms: 0,
@@ -514,7 +516,8 @@ fn build_cue(posture: Posture, stats: &Stats, now_ms: i64) -> PetCue {
             Posture::Away => (0.15, 0.30, 0.80, 1.6, 1.0),
         };
     // 会议中：无论姿态如何，都不要做动作、不要凑近。
-    let meeting = stats.share(stats.meeting_ms) >= 0.5;
+    // Silence must also cover the start of a meeting, before it dominates the rolling window.
+    let meeting = stats.foreground_meeting || stats.share(stats.meeting_ms) >= 0.5;
     let (quiet, gesture_scale, lean_scale, cadence_scale) = if meeting {
         (1.0, 0.0, lean_scale.max(1.8), cadence_scale.max(1.8))
     } else {
@@ -696,6 +699,9 @@ mod tests {
     fn meeting_forces_silence_even_while_working() {
         let (tracker, _dir) = tracker();
         let start = 6_000_000;
+        feed(&tracker, "code", "editor", start - 300_000, start - 2_000);
+        tracker.observe_foreground("zoom", "Zoom Meeting", 123, start, false);
+        assert!(tracker.cue(start).meeting);
         feed(&tracker, "zoom", "Zoom Meeting", start, start + 8 * 60_000);
         let cue = tracker.cue(start + 8 * 60_000);
         assert!(cue.meeting, "会议标记应透传给行为层");

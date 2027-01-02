@@ -1,10 +1,5 @@
-//! 「这句话是不是在拒绝 / 只是在假设」——请求升级前的语法闸门。
-//!
-//! 否定与假设是封闭的语法类，按子句开头判定即可，不需要列举
-//! 「别帮我 / 不用给我 / 不要查」这种组合。拆句后只要还有一个不是在拒绝
-//! 或假设的子句，就仍按请求处理（"别查了，帮我关掉音乐" 不该被整句否定）。
-//!
-//! 只读取本轮的原文和通信上下文，不请求模型。
+//! Explicit refusals are a brake, never a positive intent detector. Conditional
+//! requests and hypotheticals need conversation context and go to the model.
 
 /// 子句由此切开：中英标点与换行。
 const CLAUSE_SEPARATORS: &[char] = &['，', '。', '！', '？', ',', '.', '!', '?', '；', ';', '\n'];
@@ -16,26 +11,15 @@ const NEGATIVE_WITHHOLDING: &[&str] = &[
     "やめて", "しないで", "いらない", "要らない", "やらないで",
 ];
 
-/// 子句开头出现表示假设/条件的标记。
-const HYPOTHETICAL_WITHHOLDING: &[&str] = &[
-    "如果", "假如", "要是", "假设", "万一", "若", "if ", "whether", "would", "もし",
-];
-
-/// 「别/若」开头的常见非拒绝复合词，不能当成否定或假设拦截真实请求。
+/// 「别」开头的非拒绝复合词。
 const NON_WITHHOLDING_PREFIXES: &[&str] = &[
-    "别忘", "别人", "别的", "别处", "别样", "别家", "别说是", "别看我这样", "若干", "别致",
+    "别忘", "别人", "别的", "别处", "别样", "别家", "别说是", "别看我这样", "别致",
 ];
 
 /// 礼貌词/主语前缀，剥离后再做拒绝词检测（覆盖「你别截屏」「请不要搜」「please don't」）。
 const LEADING_FILLERS: &[&str] = &[
     "请你", "请先", "请", "你先", "你", "先", "麻烦你", "麻烦", "暂时",
     "please ", "actually ", "just ", "hey ",
-];
-
-/// 条件祈使句线索（如「如果下雨就提醒我」），这类句子确实在请求动作，不算纯假设。
-const CONDITIONAL_ACTION_CUES: &[&str] = &[
-    "就帮", "就提醒", "就记", "就关", "就开", "就给", "就设", "就查", "就搜", "就发",
-    "请帮", "再帮我", "remind me", "please ", "tell me", "教えて", "リマインド",
 ];
 
 /// A host wake-up note or a vocative is not an affirmative clause in
@@ -50,7 +34,7 @@ pub(crate) fn human_clause<'a>(input: &'a str, context: &serde_json::Value) -> &
     } else { input }
 }
 
-/// 整句都在拒绝或假设时为真。
+/// 所有子句都在明确拒绝时为真。
 pub(crate) fn withheld(input: &str) -> bool {
     let mut clauses = input
         .split(CLAUSE_SEPARATORS)
@@ -87,11 +71,6 @@ fn starts_with_withholding(clause: &str) -> bool {
     {
         return true;
     }
-    if HYPOTHETICAL_WITHHOLDING.iter().any(|marker| core.starts_with(marker)) {
-        // “假如帮我做一份呢”中的帮我是条件本身，不能单独当成执行授权。
-        // 只有明确的结果分句（“就帮我…”等）才能把条件句变为请求。
-        return !CONDITIONAL_ACTION_CUES.iter().any(|cue| core.contains(cue));
-    }
     false
 }
 
@@ -117,21 +96,13 @@ mod tests {
     }
 
     #[test]
-    fn hypotheticals_are_withheld() {
-        for input in ["如果换了会怎样", "假如帮我做一份呢", "要是能查到就好了"] {
-            assert!(withheld(input), "{input}");
-        }
-    }
-
-    #[test]
-    fn conditions_distinguish_a_request_from_an_illustration() {
-        for input in ["假如你帮我打开文件会怎样", "如果帮我发送会发生什么", "请先别看我的屏幕",
-            "你别说出这句话", "Please don't take a screenshot", "検索しないで"] {
-            assert!(withheld(input), "{input}");
-        }
-        for input in ["如果下雨就提醒我", "如果有空就帮我查一下", "如果可以请帮我开灯",
-            "如果不行，帮我搜一下", "If it rains remind me", "もし雨なら教えて"] {
+    fn conditional_and_polite_forms_are_not_decided_by_prefix() {
+        for input in ["假如你帮我打开文件会怎样", "如果下雨就提醒我", "要是刚才那份过期了就重新导出",
+            "Would you explain how that works?", "Would you take care of it?", "もし雨なら教えて"] {
             assert!(!withheld(input), "{input}");
+        }
+        for input in ["请先别看我的屏幕", "你别说出这句话", "Please don't take a screenshot", "検索しないで"] {
+            assert!(withheld(input), "{input}");
         }
     }
 

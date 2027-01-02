@@ -39,6 +39,13 @@ fn reply_evidence(report: &ExecutionReport) -> serde_json::Value {
         let bounded = execution_evidence(result);
         let mut evidence = serde_json::from_str::<serde_json::Value>(&bounded)
             .unwrap_or_else(|_| json!({"excerpt":bounded}));
+        // The full rankings can exceed the reply budget. Keep the host's short
+        // summary with both leaders and Vivian's own tree even outside the top ten.
+        if result.success && result.tool_name == "computer_state" && result.arguments["action"] == "memory_usage" {
+            if let Some(summary) = result.result.as_ref().and_then(|r| r["message"].as_str()) {
+                evidence = json!({"resource_sample": summary});
+            }
+        }
         if matches!(result.tool_name.as_str(), "wallpaper_control" | "wallpaper_set" | "wallpaper_list") {
             // Preserve exact observations without turning call IDs and arguments
             // into the conversational frame. Technical references remain available
@@ -96,22 +103,16 @@ fn result_reply_request(messages: Vec<ChatMessage>, report: &ExecutionReport) ->
     AIResponseGenerationRunnable::build_native_chat_request(crate::providers::base::TASK_DIALOGUE, messages, vec![])
 }
 
-/// Distinguish read-only actions on multi-action dispatchers whose `Tool::is_read_only()`
-/// must return `false` because they also support mutating actions.
+tokio::task_local! {
+    pub(crate) static OBSERVATION_ONLY: ();
+}
+
+pub(crate) fn observation_only() -> bool {
+    OBSERVATION_ONLY.try_with(|_| ()).is_ok()
+}
+
 fn is_read_only_receipt(result: &ToolCallResult, is_read_only: &impl Fn(&str) -> bool) -> bool {
-    if is_read_only(&result.tool_name) {
-        return true;
-    }
-    let action = result.arguments.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    match result.tool_name.as_str() {
-        "wallpaper_control" => action == "list",
-        "media_control" => action == "now_playing",
-        "local_audio" => matches!(action, "search" | "status"),
-        "manage_todo" | "manage_scheduled" => matches!(action, "list" | "get"),
-        "computer_state" => matches!(action, "list" | "applications" | "observe" | "foreground_app" | "active_window" | "memory_usage"),
-        "edit_file" => action == "view",
-        _ => false,
-    }
+    crate::tools::observation::permits(&result.tool_name, &result.arguments, is_read_only(&result.tool_name))
 }
 
 /// A refused attempt or an unconfirmed side effect needs a factual boundary.
@@ -245,7 +246,7 @@ pub(crate) async fn authored_result_reply_fixture(router: &ModelRouter, request:
     authored_result_reply(router, request, None, &[], review.then_some(&report)).await
 }
 
-fn primary_owned_tool(name: &str) -> bool {
+pub(crate) fn primary_owned_tool(name: &str) -> bool {
     matches!(name, "talk_to_character" | "send_chat_message" | "ask_user" | "work_ask_user" | "continue_thinking")
 }
 
@@ -499,6 +500,9 @@ async fn execute_session(
     let mut decision_task = if guiding { crate::providers::base::TASK_COMPUTER_USE } else { task_type };
     if !guiding { super::react::prepare_content_reader(task, manager, tools); }
     let mut messages = private_messages(task);
+    if observation_only() {
+        messages.push(ChatMessage::system("Observation only. Obtain the minimum evidence needed. No changes, input, saved copies, clipboard writes or delegation. Stop and report a blocker if a change would be required."));
+    }
     let mut saved_reasoning: std::collections::HashMap<String, std::collections::HashMap<String, String>> = std::collections::HashMap::new();
     let mut calls = initial_calls.to_vec();
     let mut call_reasoning = None;
@@ -668,7 +672,12 @@ pub(crate) async fn run_companion_tools(
         let results = manager.execute_structured_calls(&calls).await;
         ExecutionReport::recall(calls, results)
     } else {
-        widen_executor_tools(manager.tool_system().as_ref(), &mut tools);
+        let system = manager.tool_system();
+        widen_executor_tools(&system, &mut tools);
+        let context = manager.context_snapshot();
+        tools.retain(|def| super::react::available_in_context(&def.name, &context)
+            && (!observation_only() || system.find_tool(&def.name).is_some_and(|tool|
+                crate::tools::observation::has_read_mode(&def.name, tool.is_read_only()))));
         let mut tracker = DoomLoopTracker::default();
         let limit = if params.max_rounds == 0 { usize::MAX } else { params.max_rounds.max(1) as usize };
         execute_session(router, manager, "reasoning", &params.user_request, &mut tools, &calls,
@@ -779,6 +788,18 @@ pub(crate) mod tests {
             assert!(body["messages"].as_array().unwrap().iter().any(|message| message["role"] == "system" && message["content"] == persona));
             assert!(body.get("tools").is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)));
         }
+    }
+
+    #[test]
+    fn resource_usage_reply_keeps_both_rankings_and_own_usage() {
+        let mut report = ExecutionReport::new();
+        report.results.push(ToolCallResult {
+            success:true, result:Some(json!({"message":"CPU A, RAM B, Vivian C","data":"x".repeat(5000)})),
+            tool_name:"computer_state".into(), arguments:json!({"action":"memory_usage"}), tool_call_id:"sample".into(),
+            error:None, status:crate::tools::tool_call_manager::ToolCallStatus::Success,
+            requires_confirmation:false, goal_completed:false, images:None,
+        });
+        assert_eq!(reply_evidence(&report)["outcomes"][0]["observations"]["resource_sample"], "CPU A, RAM B, Vivian C");
     }
 
     #[test]

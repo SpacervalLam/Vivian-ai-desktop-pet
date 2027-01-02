@@ -4,9 +4,8 @@ use tauri::Manager;
 use crate::tools::types::{ToolResult, ToolUseContext};
 
 pub(super) fn takeover_result(ctx: &ToolUseContext) -> ToolResult {
-    if ctx.agent_kind == "work" {
-        ctx.desktop_interrupted.store(true, std::sync::atomic::Ordering::Release);
-    }
+    ctx.desktop_interrupted.store(true, std::sync::atomic::Ordering::Release);
+    ctx.input_grants.lock().clear();
     if let Some(handle) = super::system_ops::APP_HANDLE.read().clone() {
         use tauri::Emitter;
         let _ = handle.emit(
@@ -27,6 +26,20 @@ pub(super) fn takeover_result(ctx: &ToolUseContext) -> ToolResult {
     )
 }
 
+
+#[test]
+fn takeover_revokes_the_current_task_only() {
+    for kind in ["chat", "work"] {
+        let ctx = ToolUseContext::default().with_agent_kind(kind);
+        ctx.input_grants.lock().insert("approved-window".to_string());
+        let next = ctx.clone();
+        let result = takeover_result(&ctx);
+        assert_eq!(result.error.as_deref(), Some("ExecutionInterrupted"));
+        assert!(next.desktop_interrupted.load(std::sync::atomic::Ordering::Acquire));
+        assert!(next.input_grants.lock().is_empty());
+        assert!(!ToolUseContext::default().desktop_interrupted.load(std::sync::atomic::Ordering::Acquire));
+    }
+}
 
 pub fn config() -> DesktopConfig {
     let handle = super::system_ops::APP_HANDLE.read().clone();

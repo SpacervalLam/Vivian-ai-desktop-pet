@@ -224,8 +224,9 @@ mod companion_quiet {pub fn active()->bool{false}}
  struct ProactiveState {last_interaction_time:f64}
  #[derive(Clone)] struct TickContext {now:f64,idle_seconds:f64,user_present:bool,user_contact_blocked:bool,is_user_chatting:bool,lay_low:bool}
  impl TickContext {fn can_address_user(&self)->bool{self.user_present && !self.user_contact_blocked}}
- struct Orchestrator {mind:RwLock<Option<Mind>>,since_own_speech:Option<f64>}
+ struct Orchestrator {mind:RwLock<Option<Mind>>,since_own_speech:Option<f64>,meeting:bool}
  impl Orchestrator {
+  fn in_meeting(&self)->bool{self.meeting}
   fn seconds_since_own_utterance(&self,_:f64)->Option<f64>{self.since_own_speech}
   ${proactive.slice(opportunityStart, opportunityEnd)}
  }
@@ -233,7 +234,7 @@ mod companion_quiet {pub fn active()->bool{false}}
   let mut opportunities=conversation::ConversationOpportunities::default();
   opportunities.replace(Some(conversation::ConversationOpportunity{intent:ConversationIntent::Greet,source:ConversationSource::None,
     topic:"轻声问候".into(),evidence:String::new(),reason:"确认这次相遇".into(),meaning_key:"encounter_acknowledgment".into(),event_id:String::new(),generated_at:1000.0}));
-  (Orchestrator{mind:RwLock::new(Some(Mind(RwLock::new(opportunities)))),since_own_speech:Some(600.0)},
+  (Orchestrator{mind:RwLock::new(Some(Mind(RwLock::new(opportunities)))),since_own_speech:Some(600.0),meeting:false},
    TickContext{now:1010.0,idle_seconds:400.0,user_present:true,user_contact_blocked:false,is_user_chatting:false,lay_low:false},
    ProactiveState{last_interaction_time:600.0})
  }
@@ -250,14 +251,41 @@ mod companion_quiet {pub fn active()->bool{false}}
   orchestrator.since_own_speech=Some(1.0);assert!(orchestrator.thought_opportunity(&ctx,&state).is_some());
   changed=ctx.clone();changed.idle_seconds=0.0;assert!(orchestrator.thought_opportunity(&changed,&state).is_some());
   changed.now=1800.0;assert!(orchestrator.thought_opportunity(&changed,&state).is_some());
+  changed.user_present=false;assert!(orchestrator.thought_opportunity(&changed,&state).is_none());
+  orchestrator.meeting=true;assert!(orchestrator.thought_opportunity(&ctx,&state).is_none());
  }
 }
 #[cfg(test)] mod integration {
  use super::*;
  use triggers::ProactiveTrigger;
- #[test] fn rich_events_refresh_thought_and_an_unchanged_scene_waits_for_an_actual_event() {
-  assert!(should_refresh_thought(true), "a real event wakes thought immediately");
-  assert!(!should_refresh_thought(false), "clock ticks alone never poll current_thought");
+ #[test] fn events_wake_thought_immediately_and_quiet_sessions_get_a_later_review() {
+  assert!(should_refresh_thought(true,false,false), "a real event wakes thought immediately");
+  assert!(!should_refresh_thought(false,false,false));
+  assert!(!should_refresh_thought(false,false,gentle_checkin_due(1899.0,1000.0,1000.0,0.5)));
+  assert!(should_refresh_thought(false,false,gentle_checkin_due(1900.0,1000.0,1000.0,0.5)));
+ }
+ #[test] fn a_personal_interest_can_ground_one_private_message_without_user_history() {
+  let mut opportunities=conversation::ConversationOpportunities::default();
+  let interest="很喜欢收集各地的邮票";
+  assert!(opportunities.observe_material("personal_interest",interest.into(),1900.0));
+  let id=opportunities.events()[0].id.clone();
+  let raw=serde_json::json!({
+   "thought":"想聊聊邮票", "primary_intention":"engage_user",
+   "conversation_intent":"share", "conversation_source":"scene_event",
+   "conversation_event_id":id, "conversation_evidence":"各地的邮票",
+   "conversation_topic":"邮票图案", "conversation_reason":"想分享一个邮票设计点子",
+   "conversation_key":"stamp_design"
+  }).to_string();
+  let mut output=parse_thought_output(&raw,60).unwrap();
+  let proposal=output.validated_opportunity(&[],&[],opportunities.events(),false,1900.0).unwrap();
+  opportunities.replace(Some(proposal));
+  assert_eq!(opportunities.take(1905.0).unwrap().intent,ConversationIntent::Share);
+  assert!(!opportunities.observe_material("personal_interest",interest.into(),2800.0));
+  let repeated=output.validated_opportunity(&[],&[],opportunities.events(),false,2800.0);
+  opportunities.replace(repeated);
+  assert!(opportunities.fresh(2801.0).is_none());
+  output.conversation_evidence="不存在的经历".into();
+  assert!(output.validated_opportunity(&[],&[],opportunities.events(),false,2801.0).is_none());
  }
  #[test] fn malformed_unknown_and_legacy_model_outputs_cannot_trigger_speech() {
   for raw in ["想安静待着", r#"{"thought":"想聊聊","social_urge":1.0}"#,

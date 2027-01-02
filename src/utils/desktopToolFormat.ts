@@ -224,7 +224,7 @@ export function sanitizeDesktopArgs(args: unknown): unknown {
   if (!obj) return args;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
-    if ((key === 'text' || key === 'expected' || key === 'target') && typeof value === 'string') {
+    if (['text', 'expected', 'target', 'query', 'until_text'].includes(key) && typeof value === 'string') {
       const len = [...value].length;
       out[key] = `••• (${len})`;
     } else if (key === 'screenshot_id' && typeof value === 'string' && value.length > 14) {

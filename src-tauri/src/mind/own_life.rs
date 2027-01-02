@@ -136,6 +136,9 @@ pub struct FreshDiscovery {
     pub discovered_at: i64,
     #[serde(default)]
     pub shared_with_user: bool,
+    /// 已投入用户侧思考素材池（避免重复入队，但不提前对室友触发话题冷却）
+    #[serde(default)]
+    pub queued_for_user_thought: bool,
     #[serde(default)]
     pub shared_with_peers: Vec<String>,
 }
@@ -650,6 +653,7 @@ impl OwnLifeEngine {
                 tags: tags.into_iter().take(6).collect(),
                 discovered_at: now,
                 shared_with_user: false,
+                queued_for_user_thought: false,
                 shared_with_peers: Vec::new(),
             },
         );
@@ -716,7 +720,7 @@ impl OwnLifeEngine {
         self.persist_snapshot(&snap);
     }
 
-    /// 取出一条尚未向用户分享过、且话题不在冷却期内的新鲜发现
+    /// 取出一条尚未向用户分享或送入思考池、且话题不在冷却期内的新鲜发现
     pub fn unshared_discovery_for_user(&self, now: i64) -> Option<FreshDiscovery> {
         let state = self.state.read();
         state
@@ -725,9 +729,27 @@ impl OwnLifeEngine {
             .find(|d| {
                 now.saturating_sub(d.discovered_at) <= DISCOVERY_TTL_SECS
                     && !d.shared_with_user
+                    && !d.queued_for_user_thought
                     && !topic_on_cooldown(&state, now, &extract_topic_keys(&d.title, &d.takeaway))
             })
             .cloned()
+    }
+
+    /// 标记新鲜发现已送入用户侧思考素材池，避免重复入队，但尚未实际说出口，
+    /// 不提前触发跨室友的话题冷却（让 PeerSocialOrchestrator 仍可分享给室友）。
+    pub fn mark_discovery_queued_for_user(&self, discovery_id: &str) {
+        let mut state = self.state.write();
+        if let Some(d) = state.discoveries.iter_mut().find(|d| d.id == discovery_id) {
+            if d.queued_for_user_thought {
+                return;
+            }
+            d.queued_for_user_thought = true;
+        } else {
+            return;
+        }
+        let snap = state.clone();
+        drop(state);
+        self.persist_snapshot(&snap);
     }
 
     pub fn mark_discovery_shared_with_user(&self, discovery_id: &str, now: i64) {
@@ -737,6 +759,7 @@ impl OwnLifeEngine {
         };
         if let Some(d) = state.discoveries.iter_mut().find(|d| d.id == discovery_id) {
             d.shared_with_user = true;
+            d.queued_for_user_thought = true;
         }
         cool_down_topics(&mut state, &extract_topic_keys(&shared.title, &shared.takeaway), now);
         let snap = state.clone();
@@ -987,6 +1010,24 @@ mod tests {
 
         engine.mark_discovery_shared_with_user(&d_nana.id, later);
         assert!(engine.unshared_discovery_for_user(later + 1).is_none());
+    }
+
+    #[test]
+    fn queuing_discovery_for_user_thought_does_not_block_peer_sharing() {
+        let engine = OwnLifeEngine::in_memory("vivian");
+        let now = 1_700_000_000;
+        engine.record_discovery(
+            LifeEventKind::Reading,
+            "合成器音色小笔记",
+            "加一点微弱合唱效果特别温柔",
+            vec!["music".into()],
+            now,
+        );
+        let disc = engine.unshared_discovery_for_user(now + 10).unwrap();
+        engine.mark_discovery_queued_for_user(&disc.id);
+        // 不会重复送入用户思考池，但室友侧仍可拿到这条新鲜发现
+        assert!(engine.unshared_discovery_for_user(now + 20).is_none());
+        assert!(engine.unshared_discovery_for_peer("nana", now + 20).is_some());
     }
 
     #[test]

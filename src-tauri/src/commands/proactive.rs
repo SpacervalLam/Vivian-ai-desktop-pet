@@ -19,6 +19,21 @@ use crate::state::AppState;
 use crate::types::response::ChatMessage;
 
 mod delivery;
+
+// Only the author can express a personal thought. Keep one such presentation
+// in flight across all pet windows, including slow model calls.
+static USER_THOUGHT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn claim_user_thought(char_id: &str, now: f64) -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    let permit = USER_THOUGHT.try_lock().ok()?;
+    if LAST_SPOKEN.read().iter().any(|(other, at)| {
+        other != char_id && now - at < CROSS_ROLE_COOLDOWN_SECS
+    }) {
+        return None;
+    }
+    Some(permit)
+}
+
 use delivery::{deliver_user_messages_merged, prepare_user_delivery, proactive_speech_metadata};
 #[cfg(test)]
 use delivery::{presentation_turns, retain_topic_channel};
@@ -625,14 +640,24 @@ async fn proactive_tick_inner(
         )
     };
     ctx.is_speaking_leader = is_speaking_leader;
-    // Shared nomination can give this observed event to a character other than the leader.
-    if let Some(nominated) = state.world_provider.environment.nominated_user_speaker(&state, ctx.now) {
-        ctx.is_speaking_leader = nominated == char_id && !ctx.user_contact_blocked;
+    // A shared event has one nominated speaker. Otherwise a personal thought
+    // may take this turn even if another window owns the regular heartbeat.
+    let nomination = state.world_provider.environment.nominated_user_speaker(&state, ctx.now);
+    if let Some(nominated) = &nomination {
+        ctx.is_speaking_leader = nominated == &char_id && !ctx.user_contact_blocked;
     }
+    let _thought_permit = if (nomination.is_none() || ctx.is_speaking_leader)
+        && *instance.online.read() && brain.proactive.has_user_thought(&ctx)
+    {
+        let permit = claim_user_thought(&char_id, ctx.now);
+        ctx.is_speaking_leader = permit.is_some();
+        permit
+    } else {
+        None
+    };
     let is_speaking_leader = ctx.is_speaking_leader;
 
-    // Only the author of a promise can deliver it. Normal speech still
-    // belongs to the leader, and all speakers share collision arbitration.
+    // Promises also belong to their authors. All speakers share collision arbitration.
     let promise_due = brain.proactive.has_due_promise(ctx.now);
     let nomination_active = brain.proactive.has_active_nomination(ctx.now);
     if !is_speaking_leader && !callback_due && !promise_due && !nomination_active {
@@ -1301,6 +1326,15 @@ pub fn export_proactive_admission(
 mod topic_transport_tests {
     use super::*;
     use crate::proactive::{DeliveryChannel, ProactiveAction, ProactiveTrigger};
+
+    #[test]
+    fn concurrent_personal_openings_have_one_speaker_and_release_on_drop() {
+        let now = chrono::Utc::now().timestamp() as f64 + 600.0;
+        let permit = claim_user_thought("first", now).unwrap();
+        assert!(claim_user_thought("second", now + 30.0).is_none());
+        drop(permit);
+        assert!(claim_user_thought("second", now + 31.0).is_some());
+    }
 
     #[test]
     fn presentation_merges_duplicate_reminders_without_mixing_audiences() {

@@ -182,7 +182,7 @@
   overflow-wrap: anywhere;
   transition: background-color .15s, box-shadow .15s;
 }
-.toast-consent button.consent-once {
+.toast-consent button.consent-primary {
   color: var(--silver-blue);
   background-color: color-mix(in srgb, #788cff 20%, var(--silver-wash));
   border-color: color-mix(in srgb, var(--silver-blue) 20%, transparent);

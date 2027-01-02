@@ -139,6 +139,30 @@ pub(crate) fn is_default_computer_action_ask(
         && equivalence_conflict(tool_name, context).is_none()
 }
 
+pub(crate) fn is_default_browser_click_ask(name: &str, context: &PermissionContext) -> bool {
+    name == "mcp__browser__click"
+        && context.access_level == AgentAccessLevel::FullControl
+        && !context.is_ask_mode() && !context.is_bypass_mode()
+        && !matches_tool_pattern(name, &context.always_ask)
+        && !explicitly_denied(name, &context.always_deny)
+        && equivalence_conflict(name, context).is_none()
+}
+
+#[test]
+fn explicit_browser_click_rules_outrank_routine_links() {
+    let name = "mcp__browser__click";
+    let mut ctx = PermissionContext::default().with_access_level(AgentAccessLevel::FsWrite);
+    assert!(!is_default_browser_click_ask(name, &ctx));
+    ctx.access_level = AgentAccessLevel::FullControl;
+    assert!(is_default_browser_click_ask(name, &ctx));
+    assert!(!is_default_browser_click_ask("mcp__browser__type", &ctx));
+    ctx.always_ask.push("browser_click".into());
+    assert!(!is_default_browser_click_ask(name, &ctx));
+    ctx.always_ask.clear();
+    ctx.always_deny.push(name.into());
+    assert!(!is_default_browser_click_ask(name, &ctx));
+}
+
 #[tokio::test]
 async fn computer_action_requests_confirmation_at_fs_write() {
     use super::builtin::{computer_action::ComputerActionTool, input_control_tools::ClickMouseTool};

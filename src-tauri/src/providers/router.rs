@@ -204,6 +204,7 @@ pub struct ModelRouter {
     /// 热重载共享内核：`Some(snapshot)` 时所有派生的角色句柄统一从最新快照解析路由
     live_core: Arc<RwLock<Option<Arc<LiveRouterSnapshot>>>>,
     ambient_daily_tokens: Arc<std::sync::atomic::AtomicU64>,
+    ambient_hourly_calls: Arc<std::sync::atomic::AtomicU32>,
     /// 工作智能体模型热切换覆盖
     reasoning_override: Arc<RwLock<Option<Arc<Box<dyn BaseProvider>>>>>,
     /// 是否启用路由矩阵（关闭时所有请求走主 LLM API）
@@ -512,6 +513,7 @@ impl ModelRouter {
             jev_decision: snapshot.jev_decision,
             live_core: Arc::new(RwLock::new(None)),
             ambient_daily_tokens: Arc::new(std::sync::atomic::AtomicU64::new(config.world.ambient_daily_tokens)),
+            ambient_hourly_calls: Arc::new(std::sync::atomic::AtomicU32::new(config.world.ambient_hourly_calls)),
             reasoning_override: Arc::new(RwLock::new(reasoning_override)),
             enable_routing_matrix: snapshot.enable_routing_matrix,
             default_character: None,
@@ -731,6 +733,7 @@ impl ModelRouter {
             }
         }
         self.ambient_daily_tokens.store(config.world.ambient_daily_tokens, std::sync::atomic::Ordering::Relaxed);
+        self.ambient_hourly_calls.store(config.world.ambient_hourly_calls, std::sync::atomic::Ordering::Relaxed);
         *self.live_core.write() = Some(Arc::new(snapshot));
         let handle = self.app_handle.read().clone();
         super::quota_alerts::prune_quota_alerts_not_in(handle.as_ref(), &configured_endpoints);
@@ -1818,6 +1821,7 @@ impl ModelRouter {
         Err(last_error)
     }
 
+    #[cfg(test)]
     async fn query_stream(
         &self,
         task_type: &str,
@@ -1825,6 +1829,19 @@ impl ModelRouter {
         json_schema: Option<serde_json::Value>,
         character_id: &str,
         usage_tag: &str,
+    ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
+        self.query_stream_reserved(task_type, messages, json_schema, character_id, usage_tag, None)
+            .await
+    }
+
+    async fn query_stream_reserved(
+        &self,
+        task_type: &str,
+        messages: Vec<ChatMessage>,
+        json_schema: Option<serde_json::Value>,
+        character_id: &str,
+        usage_tag: &str,
+        ambient_reservation: Option<usage_store::AmbientReservation>,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
         Self::log_llm_request(task_type, &messages, &[]);
         let effective_char = self.effective_character(character_id);
@@ -1854,6 +1871,7 @@ impl ModelRouter {
                         usage_tag.to_string(),
                         task_type.to_string(),
                         effective_char.to_string(),
+                        ambient_reservation,
                     ));
                 }
                 Err(error) => {
@@ -1895,6 +1913,7 @@ impl ModelRouter {
             usage_tag,
             route,
             String::new(),
+            None,
         )
     }
 
@@ -1905,6 +1924,7 @@ impl ModelRouter {
         usage_tag: String,
         route: String,
         character_id: String,
+        mut ambient_reservation: Option<usage_store::AmbientReservation>,
     ) -> mpsc::Receiver<StreamEvent> {
         let (tx, rx) = mpsc::channel(32);
         let timing = crate::voice_diagnostics::capture_chat();
@@ -1961,6 +1981,11 @@ impl ModelRouter {
                 route, character_id, usage_tag, model, outcome, content_bytes, content_hash);
             let char_opt = (!character_id.is_empty()).then_some(character_id.as_str());
             usage.record_with_character(Some(&usage_tag), Some(&route), char_opt, &model);
+            if let Some(reservation) = ambient_reservation.take() {
+                if outcome == "completed" {
+                    reservation.complete();
+                }
+            }
         });
         rx
     }
@@ -2267,7 +2292,7 @@ impl ModelRouter {
         .await
     }
     async fn generate_observed(&self, mut request: LLMRequest) -> VivianResult<String> {
-        self.prepare_request(&mut request)?;
+        let reservation = self.prepare_request(&mut request)?;
         Self::repair_request_history(&mut request);
         let options = self.call_options(&request);
         let usage_tag = request
@@ -2299,7 +2324,14 @@ impl ModelRouter {
                 if stream {
                     // 流式:累积所有 chunk 返回完整文本
                     let mut rx = self
-                        .query_stream(&task_type, messages, effective_schema, char_id, &usage_tag)
+                        .query_stream_reserved(
+                            &task_type,
+                            messages,
+                            effective_schema,
+                            char_id,
+                            &usage_tag,
+                            reservation,
+                        )
                         .await?;
                     let mut buf = String::new();
                     let mut web_sources = Vec::new();
@@ -2318,8 +2350,13 @@ impl ModelRouter {
                     }
                     Ok(crate::providers::web_citations::attach(&buf, &web_sources))
                 } else {
-                    self.query_with_fallback(&task_type, messages, effective_schema, char_id)
-                        .await
+                    let output = self
+                        .query_with_fallback(&task_type, messages, effective_schema, char_id)
+                        .await?;
+                    if let Some(reservation) = reservation {
+                        reservation.complete();
+                    }
+                    Ok(output)
                 }
             }),
         )
@@ -2342,7 +2379,7 @@ impl ModelRouter {
         &self,
         mut request: LLMRequest,
     ) -> VivianResult<tokio::sync::mpsc::Receiver<StreamEvent>> {
-        self.prepare_request(&mut request)?;
+        let reservation = self.prepare_request(&mut request)?;
         Self::repair_request_history(&mut request);
         let options = self.call_options(&request);
         let usage_tag = request
@@ -2366,12 +2403,13 @@ impl ModelRouter {
         let effective_schema = json_schema.clone();
         let rx = scope_provider_call(
             options,
-            self.query_stream(
+            self.query_stream_reserved(
                 &task_type,
                 messages,
                 effective_schema,
                 character_id.as_deref().unwrap_or(""),
                 &usage_tag,
+                reservation,
             ),
         )
         .await;
@@ -2393,7 +2431,7 @@ impl ModelRouter {
         &self,
         mut request: LLMRequest,
     ) -> VivianResult<ChatResponse> {
-        self.prepare_request(&mut request)?;
+        let reservation = self.prepare_request(&mut request)?;
         Self::repair_request_history(&mut request);
         let options = self.call_options(&request);
         let usage_tag = request
@@ -2420,6 +2458,11 @@ impl ModelRouter {
             ),
         )
         .await;
+        if result.is_ok() {
+            if let Some(reservation) = reservation {
+                reservation.complete();
+            }
+        }
         result
     }
 
@@ -2441,7 +2484,7 @@ impl ModelRouter {
         &self,
         mut request: LLMRequest,
     ) -> VivianResult<tokio::sync::mpsc::Receiver<crate::providers::base::StreamEvent>> {
-        self.prepare_request(&mut request)?;
+        let reservation = self.prepare_request(&mut request)?;
         Self::repair_request_history(&mut request);
         let options = self.call_options(&request);
         let usage_tag = request
@@ -2459,12 +2502,13 @@ impl ModelRouter {
         } = request;
         let rx = scope_provider_call(
             options,
-            self.query_stream_with_tools(
+            self.query_stream_with_tools_reserved(
                 &task_type,
                 messages,
                 tools,
                 character_id.as_deref().unwrap_or(""),
                 &usage_tag,
+                reservation,
             ),
         )
         .await;
@@ -2472,10 +2516,13 @@ impl ModelRouter {
     }
 
     pub(crate) fn ambient_available(&self) -> bool {
-        usage_store::ambient_available(self.ambient_daily_tokens.load(std::sync::atomic::Ordering::Relaxed))
+        usage_store::ambient_available(
+            self.ambient_daily_tokens.load(std::sync::atomic::Ordering::Relaxed),
+            self.ambient_hourly_calls.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
-    fn prepare_request(&self, request: &mut LLMRequest) -> VivianResult<()> {
+    fn prepare_request(&self, request: &mut LLMRequest) -> VivianResult<Option<usage_store::AmbientReservation>> {
         if request.character_id.as_deref().is_none_or(str::is_empty){request.character_id=self.default_character.clone();}
         if crate::companion_quiet::blocks_route(&request.task_type) {
             return Err(VivianError::Provider("陪伴侧发言已因勿扰模式暂停".into()));
@@ -2508,6 +2555,7 @@ impl ModelRouter {
                 messages, tools, schema, total = messages + tools + schema,
                 "Estimated request tokens before provider serialization");
         }
+        let mut reservation = None;
         let tag = request.usage_tag.as_deref().unwrap_or(&request.task_type);
         if let Some(cap) = usage_store::ambient_output_limit(tag) {
             let output = request.max_tokens_override.unwrap_or(cap).min(cap);
@@ -2515,13 +2563,20 @@ impl ModelRouter {
             let schema = request.json_schema.as_ref().map_or(0, |value|
                 crate::utils::token_estimate::estimate_tokens(&value.to_string()));
             let limit = self.ambient_daily_tokens.load(std::sync::atomic::Ordering::Relaxed);
-            if !usage_store::reserve_ambient((input + schema) as u64 + u64::from(output), limit) {
-                tracing::debug!(tag, input, output, limit, "Ambient request deferred by budget");
+            let hourly_cap = self.ambient_hourly_calls.load(std::sync::atomic::Ordering::Relaxed);
+            let Some(guard) = usage_store::reserve_ambient(
+                tag,
+                (input + schema) as u64 + u64::from(output),
+                limit,
+                hourly_cap,
+            ) else {
+                tracing::debug!(tag, input, output, limit, hourly_cap, "Ambient request deferred by budget");
                 return Err(VivianError::Provider("后台陪伴预算不足或已达小时上限".into()));
-            }
+            };
+            reservation = Some(guard);
             request.max_tokens_override = Some(output);
         }
-        Ok(())
+        Ok(reservation)
     }
 
     /// 四个请求入口统一治理历史，文本收尾请求也可能携带此前的工具调用。
@@ -2803,6 +2858,7 @@ impl ModelRouter {
     }
 
     /// 带原生 function calling 的流式对话查询
+    #[cfg(test)]
     async fn query_stream_with_tools(
         &self,
         task_type: &str,
@@ -2810,6 +2866,19 @@ impl ModelRouter {
         tools: Vec<ToolDefinition>,
         character_id: &str,
         usage_tag: &str,
+    ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
+        self.query_stream_with_tools_reserved(task_type, messages, tools, character_id, usage_tag, None)
+            .await
+    }
+
+    async fn query_stream_with_tools_reserved(
+        &self,
+        task_type: &str,
+        messages: Vec<ChatMessage>,
+        tools: Vec<ToolDefinition>,
+        character_id: &str,
+        usage_tag: &str,
+        ambient_reservation: Option<usage_store::AmbientReservation>,
     ) -> VivianResult<mpsc::Receiver<StreamEvent>> {
         Self::log_llm_request(task_type, &messages, &tools);
         let effective_char = self.effective_character(character_id);
@@ -2841,6 +2910,7 @@ impl ModelRouter {
                         usage_tag.to_string(),
                         task_type.to_string(),
                         effective_char.to_string(),
+                        ambient_reservation,
                     ));
                 }
                 Err(error) => {
